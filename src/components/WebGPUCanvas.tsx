@@ -1286,6 +1286,9 @@ export default function WebGPUCanvas({
                 { id: 'ornament', label: 'Ornament (.vib)' },
                 { id: 'humanize', label: 'Humanize Vel' },
                 { id: 'negative_harmony', label: 'Negative Harmony (.neg_harm)' },
+                { id: 'vip_fakeout', label: 'VIP Fakeout' },
+                { id: 'triplet_groove', label: 'Triplet Groove' },
+                { id: 'double_time_drums', label: '2x Time Drums' },
               ] as const
             ).map((tr) => (
               <button
@@ -1310,6 +1313,10 @@ export default function WebGPUCanvas({
                 { id: 'seed_melody', label: '+ Gen Seed Melody' },
                 { id: 'rhythm_groove', label: '+ Gen Rhythm' },
                 { id: 'krell_patch', label: '+ Gen Krell' },
+                { id: 'dubstep_brostep', label: '+ Gen Brostep' },
+                { id: 'dubstep_riddim', label: '+ Gen Riddim' },
+                { id: 'dubstep_tearout', label: '+ Gen Tearout' },
+                { id: 'dubstep_color_bass', label: '+ Gen Color Bass' },
               ] as const
             ).map((gen) => (
               <button

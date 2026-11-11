@@ -46,6 +46,7 @@ The `meta` block configures global timing and mix behavior:
 | `time` | String | `"4/4"` | Time signature (`"4/4"`, `"3/4"`, `"6/8"`, `"5/4"`). |
 | `key` | String | `"Am"` | Optional key signature metadata. |
 | `sidechain` | String | `"drums"` | Automatically ducks non-drum tracks whenever a kick (`k` or `bd`) hits on the specified track. |
+| `sidechain_mode` | String | `"ghost_vca"` | Enables dual-curve lookahead Ghost VCA ducking (`2ms` pre-ramp, `75ms` kick & `115ms` snare cosine recovery, `40ms` fast recovery on high-passed leads/chords). |
 
 ---
 
@@ -201,8 +202,9 @@ Chain dot modifiers directly onto any note or chord:
   * `.rlpf(cutoffHz, res)`, `.dfm1(cutoffHz, res)`, `.moog_ff(cutoffHz, res)`, `.klank(mode, decayPct)` — SuperCollider (`sc:*`) resonant low-pass, self-oscillating diode/ladder filter, and modal bank decay modifiers.
   * `.ply(N)` — Subdivides a note/chord into `N` rapid Strudel-style re-triggers; `.degrade(pct)` applies stochastic drop probability (`100 - pct%` chance).
   * `.galactic(mixPct)`, `.dattorro(mixPct)`, `.paulstretch(ratioX)`, `.totape(slamPct)`, `.fdn_reverb(mixPct)` — Per-note inline FX shorthands.
+  * `.disperser(stages, freqHz, pinch)`, `.freq_shift(hz, mixPct)`, `.chord_res("major"|"minor"|"sus2"|"sus4"|"min7"|"maj7"|"power", mixPct, decayPct)`, `.lr4_highpass(cutoffHz)`, `.lr4_lowpass(cutoffHz)` — Dubstep & Color Bass phase-disperser, SSB frequency-shifter, 6-voice chord resonator, and Linkwitz-Riley 24 dB/oct crossover modifiers.
 * **DSP Effects (`.fx(<type>, @{ ... })`):**
-  * **Core & Creative FX:** `reverb`, `hybrid_reverb`, `true_stereo_hall_reverb`, `gated_reverb`, `delay`, `echo`, `chorus`, `eq_eight`, `auto_filter`, `compressor`, `glue_compressor`, `multiband_dynamics` (`ott`), `drum_buss`, `roar`, `saturator`, `tape_degrade`, `vocoder`, `spectral_resonator`, `auto_shift`, `utility`, `limiter`.
+  * **Core & Creative FX:** `reverb`, `hybrid_reverb`, `true_stereo_hall_reverb`, `gated_reverb`, `delay`, `echo`, `chorus`, `eq_eight`, `auto_filter`, `compressor`, `glue_compressor`, `multiband_dynamics`, `ott`, `disperser`, `freq_shifter`, `chord_resonator`, `lr4_crossover`, `drum_buss`, `roar`, `saturator`, `tape_degrade`, `vocoder`, `spectral_resonator`, `auto_shift`, `utility`, `limiter`.
   * **MIT Signalsmith, Airwindows, Dattorro, PaulStretch & ChowDSP FX:** `signalsmith_reverb`, `signalsmith_stretch`, `signalsmith_chorus`, `aw_galactic`, `aw_totape6`, `aw_console7`, `aw_pressure4`, `dattorro_plate`, `paulstretch`, `chow_tape`.
   * **Outboard Mastering FX:** `transformer_color_adc`, `dual_bus_silk_sum`, `fet_fast_limiter`, `vari_mu_tube_comp`, `mastering_clip_limiter`, `spectral_pitch_harmonizer`.
 
@@ -219,6 +221,16 @@ To ensure `measure 1`, `measure 2`, `measure 3`, etc. in your code line up 1-to-
   * `8` eighth notes (`:8` × 8) = **4 beats**
   * `16` sixteenth notes (`:16` × 16) = **4 beats**
 * Never pack 8 beats (such as two `:1` whole-note chords or 32 `:16` notes) into a single `measure` block—split them into `measure 1 { ... }` and `measure 2 { ... }`.
+
+### 8.1 Non-Measure Containers & Chronometric Time (`flow`, `timeline`, `loop`, `box`, `cue`)
+
+When composing chant, Baroque *préludes non mesurés*, ambient tape loops, Buchla Krell patches, or electroacoustic timelines, you can step outside fixed `measure N` bars:
+
+* **Chronometric Durations (`:350ms`, `:4.5s`, `:2m`, `:open`):** Exact wall-clock durations backed by 64-bit `BigInt` Decaflicks (`7,056,000,000 Hz`) that remain invariant when `meta.tempo` changes.
+* **`flow { ... }` (Unmetered Chant & Baroque Free Rhythm):** Supports `.episema`, `.mora`, breath/phrase divisions (`'` *divisio minima*, `|` *divisio maior*, `||` *divisio finalis*), and Couperin `<( d3:8 a3:8 d4:8 f4:4 )>` sustain-liaisons (each note sustains until the closing `)>`).
+* **`timeline { ... }` & DAG Temporal Anchors (`%id` / `@id+250ms`):** Schedules chronometric streams and resolves relative `%anchor` / `@anchor+offset` causal dependencies (`E3008` rejects circular anchor cycles).
+* **`loop 5.3s repeats=4 { ... }`:** Unrolls incommensurable Eno-style phasing tape loops or `:open.eoc_cycle(420ms, 18%)` self-cycling voices.
+* **`cue <id> "<Label>" at 8.0s` & `box seed=42 until=@<id> { ... }`:** Deterministic Lutosławski *aleatory counterpoint* repeating unsynchronized cells until a conductor `@cue`.
 
 ---
 
@@ -237,13 +249,13 @@ Follow these strict Tenuto rules:
    }
 2. Define instruments using `def <id> "<Name>" style=<standard|synth|scsynth|eurorack|daisy|stk|soundpipe|grid> patch="<patch>"`:
    - Acoustic/Orchestral (`style=standard`): "salamander_grand", "electric_piano_1", "violin", "viola", "cello", "contrabass", "string_ensemble_1", "orchestral_harp", "flute", "oboe", "clarinet", "french_horn", "trumpet", "choir_aahs", "timpani".
-   - Studio Synths (`style=synth`): "supersaw", "reese_bass", "flutter_pad", "pluck_lead", "saw_lead", "morph_analog_12", "vintage_ladder_8", "hybrid_motor_12", "binaural_hybrid_20", "west_coast_200", "tape_nostalgia_pad", "ribbon_cluster_8".
+   - Studio Synths (`style=synth`): "supersaw", "reese_bass", "flutter_pad", "pluck_lead", "saw_lead", "morph_analog_12", "vintage_ladder_8", "hybrid_motor_12", "binaural_hybrid_20", "west_coast_200", "tape_nostalgia_pad", "ribbon_cluster_8", "operator", "wavetable", "808_sub".
    - SuperCollider UGen Synths (`style=scsynth`): "sc:default", "sc:prophet", "sc:tb303", "sc:jp8000", "sc:modal_bell", "sc:klank_resonator", "sc:dx7_brass", "sc:formant_choir", "sc:karplus_pluck", "sc:gendy_stochastic", "sc:pulsar_train", "sc:hoover".
    - Eurorack Plaits/Rings/Clouds (`style=eurorack`): "mi:plaits_va", "mi:plaits_waveshaper", "mi:plaits_fm", "mi:plaits_grain", "mi:plaits_additive", "mi:plaits_swarm", "mi:plaits_chord", "mi:plaits_speech", "mi:plaits_karplus", "mi:plaits_modal", "mi:rings_sympathetic", "mi:clouds_texture".
    - DaisySP & Stanford STK Waveguides (`style=daisy` or `style=stk`): "daisy:vosim", "daisy:formant", "daisy:harmonic", "daisy:string_voice", "daisy:modal_voice", "stk:flute", "stk:clarinet", "stk:brass", "stk:bowed", "stk:sitar", "stk:stif_karp", "stk:banded_wg".
    - Soundpipe / Csound (`style=soundpipe`): "sp:fof_choir", "sp:gbuzz", "sp:pdhalf", "sp:widesaw", "sp:bar_model", "sp:drip_water".
    - Drum Kit (`style=grid`): "tenuto_808_kit" (tokens: k, s, cp, rim, h, oh, lt, mt, ht, cr, rd).
-3. Use `measure 1 { ... }`, `measure 2 { ... }`, etc.
+3. Use `measure 1 { ... }`, `measure 2 { ... }` for metered bars, OR non-measure containers (`flow { ... }`, `timeline { ... }`, `loop 5.3s repeats=3 { ... }`, `box seed=42 until=@cue { ... }`) with chronometric durations (`:350ms`, `:2.5s`, `:open`), `%anchor`/`@anchor+250ms`, and `<( ... )>` sustain-liaisons.
 4. CRITICAL MEASURE MATH: In 4/4 time, every track/voice line inside a single `measure N` block MUST sum to exactly 4 quarter-note beats (1 whole note = :1, two :2 notes, four :4 notes, eight :8 notes, or sixteen :16 notes). When attaching a modifier to a dotted duration (`:2.`, `:4.`, `:8.`), write two dots (`a4:2..mp.legato`).
-5. Pattern Combinators & Expressive Modifiers: `repeat N { ... }`, `fast N { ... }`, `slow N { ... }`, `rev { ... }`, `.stacc`, `.legato`, `.vib`, `.pp..ff`, `.cresc`, `.dim`, `.glide(180ms)`, `.detune(75%, 0.2..0.85)`, `.filter(600, 4200)`, `.open_voice`, `.rootless`, `.plane("m9")`, `.lpg("both", 360ms)`, `.timbre(70%)`, `.structure(65%)`, `.damping(80%)`, `.jawari(75%)`, `.breath(65%)`, `.jet(52%)`, `.pdhalf(75%)`, `.gbuzz(70%)`, `.fof("a")`, `.rlpf(2400, 1.8)`, `.dfm1(1800, 2.5)`, `.ply(2)`, `.degrade(25%)`, `.galactic(45%)`, `.dattorro(38%)`, `.paulstretch(4.0)`, `.totape(50%)`, `.fdn_reverb(40%)`.
+5. Pattern Combinators, Dubstep DSP & Expressive Modifiers: `repeat N { ... }`, `fast N { ... }`, `slow N { ... }`, `rev { ... }`, `.stacc`, `.legato`, `.vib`, `.pp..ff`, `.cresc`, `.dim`, `.glide(180ms)`, `.detune(75%, 0.2..0.85)`, `.filter(600, 4200)`, `.open_voice`, `.rootless`, `.plane("m9")`, `.lpg("both", 360ms)`, `.timbre(70%)`, `.structure(65%)`, `.damping(80%)`, `.jawari(75%)`, `.breath(65%)`, `.jet(52%)`, `.pdhalf(75%)`, `.gbuzz(70%)`, `.fof("a")`, `.rlpf(2400, 1.8)`, `.dfm1(1800, 2.5)`, `.disperser(24, 220, 75%)`, `.freq_shift(45, 55%)`, `.chord_res("F", "min9", 85%)`, `.lr4_lowpass(100)`, `.lr4_highpass(100)`, `.ply(2)`, `.degrade(25%)`, `.galactic(45%)`, `.dattorro(38%)`, `.paulstretch(4.0)`, `.totape(50%)`, `.fdn_reverb(40%)`.
 ```

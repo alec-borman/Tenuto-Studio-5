@@ -8,6 +8,7 @@ export interface AutomationEnvelopeSpec {
   controller?: number;
   values: number[];
   curve: string;
+  loopSeconds?: number;
 }
 
 export interface WindowedModulationSpec {
@@ -162,6 +163,11 @@ export interface EventPhysics {
   discreteDrive?: number;
   structure?: number;
   damping?: number;
+  episema?: boolean;
+  mora?: boolean;
+  eocCycleMs?: number;
+  eocJitterPct?: number;
+  automationLoopSeconds?: number;
 }
 
 export interface AtomicEvent {
@@ -243,6 +249,11 @@ export interface AtomicEvent {
   pdhalfAmount?: number;
   gbuzzAmount?: number;
   continuousSynth?: Record<string, any>;
+  containerType?: 'measure' | 'flow' | 'timeline' | 'loop' | 'box' | 'scene' | 'clip';
+  barArticulator?: 'divisio_minima' | 'divisio_maior' | 'divisio_finalis';
+  anchorId?: string;
+  startTimeChronoSec?: number;
+  durationChronoSec?: number;
 }
 
 export class ASTSerializer {
@@ -297,7 +308,7 @@ export class ASTSerializer {
         const isDottedDuration =
           core === null &&
           current.includes(':') &&
-          (nextChar === '' || nextChar === '.' || nextChar === '*');
+          (nextChar === '' || nextChar === '.' || nextChar === '*' || /\d/.test(nextChar));
 
         if (isDottedDuration) {
           current += ch;
@@ -904,8 +915,22 @@ export class ASTSerializer {
         mod.endsWith(')')
       ) {
         const prefixLen = mod.startsWith('eoc_cycle(') ? 10 : 6;
-        const count = parseInt(mod.slice(prefixLen, -1).trim(), 10);
-        physics.krellEvents = !isNaN(count) && count >= 2 ? Math.min(16, count) : 5;
+        const innerArgs = mod.slice(prefixLen, -1).trim();
+        const chronoEocMatch = innerArgs.match(
+          /^([0-9]+(?:\.[0-9]+)?)(ms|s)(?:\s*,\s*([0-9]+(?:\.[0-9]+)?)%?)?$/i
+        );
+        if (chronoEocMatch) {
+          const rawVal = parseFloat(chronoEocMatch[1]);
+          const unit = chronoEocMatch[2].toLowerCase();
+          const periodMs = unit === 's' ? rawVal * 1000 : rawVal;
+          const jitter = chronoEocMatch[3] !== undefined ? parseFloat(chronoEocMatch[3]) : 15;
+          physics.eocCycleMs = Math.max(40, Math.min(10000, periodMs));
+          physics.eocJitterPct = Math.max(0, Math.min(80, Number.isFinite(jitter) ? jitter : 15));
+          physics.krellEvents = Math.max(2, Math.min(16, Math.round(2000 / physics.eocCycleMs)));
+        } else {
+          const count = parseInt(innerArgs, 10);
+          physics.krellEvents = !isNaN(count) && count >= 2 ? Math.min(16, count) : 5;
+        }
       } else if (mod === 'eoc_cycle' || mod === 'krell') {
         physics.krellEvents = 5;
       } else if (mod.startsWith('lpg(') && mod.endsWith(')')) {
@@ -1093,6 +1118,91 @@ export class ASTSerializer {
           physics.structure = Math.max(physics.structure ?? 0, 62);
           physics.structureAmount = Math.max(physics.structureAmount ?? 0, 62);
         }
+      } else if (mod === 'episema') {
+        physics.episema = true;
+      } else if (mod === 'mora') {
+        physics.mora = true;
+      } else if (mod.startsWith('loop(') && mod.endsWith(')')) {
+        const inner = mod.slice(5, -1).trim();
+        const m = inner.match(/^([0-9]+(?:\.[0-9]+)?)(ms|s|m)?$/i);
+        if (m) {
+          const v = parseFloat(m[1]);
+          const u = (m[2] || 's').toLowerCase();
+          const loopSec = u === 'ms' ? v / 1000 : u === 'm' ? v * 60 : v;
+          if (Number.isFinite(loopSec) && loopSec > 0) {
+            physics.automationLoopSeconds = loopSec;
+            if (physics.automations && physics.automations.length > 0) {
+              physics.automations[physics.automations.length - 1].loopSeconds = loopSec;
+            }
+          }
+        }
+      } else if (mod.startsWith('disperser(') && mod.endsWith(')')) {
+        const parts = mod
+          .slice(10, -1)
+          .split(',')
+          .map((s) => parseFloat(s.trim().replace(/hz|%/gi, '')));
+        const freq = !isNaN(parts[0]) ? Math.max(40, Math.min(8000, parts[0])) : 210;
+        const pinch = parts[1] !== undefined && !isNaN(parts[1]) ? Math.max(0.25, Math.min(4.0, parts[1])) : 0.78;
+        const stages = parts[2] !== undefined && !isNaN(parts[2]) ? Math.max(4, Math.min(32, Math.round(parts[2]))) : 12;
+        if (!physics.fx) physics.fx = [];
+        physics.fx.push({ type: 'disperser', params: { freq, pinch, stages, mix: 0.9 } });
+      } else if (
+        (mod.startsWith('freq_shift(') || mod.startsWith('freq_shifter(')) &&
+        mod.endsWith(')')
+      ) {
+        const openIdx = mod.indexOf('(');
+        const parts = mod
+          .slice(openIdx + 1, -1)
+          .split(',')
+          .map((s) => parseFloat(s.trim().replace(/hz|%/gi, '')));
+        const shift_hz = !isNaN(parts[0]) ? Math.max(-2000, Math.min(2000, parts[0])) : 24;
+        const mix =
+          parts[1] !== undefined && !isNaN(parts[1])
+            ? parts[1] > 1
+              ? parts[1] / 100
+              : parts[1]
+            : 0.55;
+        if (!physics.fx) physics.fx = [];
+        physics.fx.push({ type: 'freq_shifter', params: { shift_hz, mix } });
+      } else if (
+        (mod.startsWith('chord_res(') || mod.startsWith('chord_resonator(')) &&
+        mod.endsWith(')')
+      ) {
+        const openIdx = mod.indexOf('(');
+        const inner = mod.slice(openIdx + 1, -1).trim();
+        let notesStr = 'f3,ab3,c4,eb4,g4,c5';
+        let restArgs = inner;
+        const bracketMatch = inner.match(/^\[([^\]]+)\]\s*(?:,\s*(.*))?$/);
+        if (bracketMatch) {
+          notesStr = bracketMatch[1]
+            .replace(/["']/g, '')
+            .split(/[,\s]+/)
+            .filter(Boolean)
+            .join(',');
+          restArgs = bracketMatch[2] || '';
+        }
+        const numParts = restArgs
+          .split(',')
+          .map((s) => parseFloat(s.trim().replace(/%/g, '')))
+          .filter((n) => !isNaN(n));
+        const feedback = numParts[0] !== undefined ? (numParts[0] > 1 ? numParts[0] / 100 : numParts[0]) : 0.84;
+        const damp = numParts[1] !== undefined ? (numParts[1] > 1 ? numParts[1] / 100 : numParts[1]) : 0.28;
+        if (!physics.fx) physics.fx = [];
+        physics.fx.push({ type: 'chord_resonator', params: { notes: notesStr, feedback, damp, mix: 0.68 } });
+      } else if (mod.startsWith('lr4_highpass(') && mod.endsWith(')')) {
+        const hz = parseFloat(mod.slice(13, -1).replace(/hz/gi, '').trim());
+        if (!physics.fx) physics.fx = [];
+        physics.fx.push({
+          type: 'lr4_crossover',
+          params: { freq: !isNaN(hz) && hz > 0 ? hz : 100, mode: 'highpass' },
+        });
+      } else if (mod.startsWith('lr4_lowpass(') && mod.endsWith(')')) {
+        const hz = parseFloat(mod.slice(12, -1).replace(/hz/gi, '').trim());
+        if (!physics.fx) physics.fx = [];
+        physics.fx.push({
+          type: 'lr4_crossover',
+          params: { freq: !isNaN(hz) && hz > 0 ? hz : 100, mode: 'lowpass' },
+        });
       }
     }
 
@@ -1282,12 +1392,48 @@ export class ASTSerializer {
 
     const pitch = this.pitchEngine.parsePitch(pitchStr, style);
     const physics = this.parseModifiersToPhysics(modifiers);
-    if (hasTie) {
-      const mergedPhysics = physics || { modifiers: [] };
-      mergedPhysics.tie = true;
-      return this.mirrorPhysicsToTopLevelEvent({ pitch, duration, physics: mergedPhysics });
+
+    // Apply plainchant neume rhythmic modifiers `.episema` (~1.35x = 27/20) and `.mora` (2.0x = 2/1)
+    if (physics && !duration.isGrace) {
+      if (physics.mora) {
+        duration = {
+          ...duration,
+          numerator: duration.numerator * 2,
+          chronoSeconds: duration.chronoSeconds
+            ? {
+                numerator: duration.chronoSeconds.numerator * 2,
+                denominator: duration.chronoSeconds.denominator,
+              }
+            : undefined,
+        };
+      } else if (physics.episema) {
+        duration = {
+          ...duration,
+          numerator: duration.numerator * 27,
+          denominator: duration.denominator * 20,
+          chronoSeconds: duration.chronoSeconds
+            ? {
+                numerator: duration.chronoSeconds.numerator * 27,
+                denominator: duration.chronoSeconds.denominator * 20,
+              }
+            : undefined,
+        };
+      }
     }
 
-    return this.mirrorPhysicsToTopLevelEvent(physics ? { pitch, duration, physics } : { pitch, duration });
+    const baseEv: AtomicEvent = physics ? { pitch, duration, physics } : { pitch, duration };
+    if (duration.timebase === 'seconds' && duration.chronoSeconds) {
+      baseEv.durationChronoSec =
+        duration.chronoSeconds.numerator / Math.max(1, duration.chronoSeconds.denominator);
+    }
+
+    if (hasTie) {
+      const mergedPhysics = baseEv.physics || { modifiers: [] };
+      mergedPhysics.tie = true;
+      baseEv.physics = mergedPhysics;
+      return this.mirrorPhysicsToTopLevelEvent(baseEv);
+    }
+
+    return this.mirrorPhysicsToTopLevelEvent(baseEv);
   }
 }

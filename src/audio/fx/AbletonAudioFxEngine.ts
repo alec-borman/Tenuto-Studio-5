@@ -109,6 +109,13 @@ export class AbletonAudioFxEngine {
       norm === 'paulstretch' ||
       norm === 'aw_galactic' ||
       norm === 'aw_totape6' ||
+      norm === 'aw_console7' ||
+      norm === 'aw_pressure4' ||
+      norm === 'chow_tape' ||
+      norm === 'disperser' ||
+      norm === 'freq_shifter' ||
+      norm === 'chord_resonator' ||
+      norm === 'lr4_crossover' ||
       norm === 'phaser' ||
       norm === 'flanger'
     );
@@ -654,6 +661,138 @@ export class AbletonAudioFxEngine {
 
       case 'multiband_dynamics': {
         // 3-Band OTT Upward + Downward Dynamics Processor
+        // When `depth` / `low_db` / `time` or explicit `ott` alias is used, runs true Linkwitz-Riley 4th-Order
+        // (24 dB/oct, two cascaded Q = 0.7071 Butterworth SVF stages) crossovers at 88.3 Hz and 2500 Hz
+        // with +5.2 dB input drive, upward (4:1) + downward (66.7:1) transfer curve, and OTT band makeup gains.
+        const isTrueOtt =
+          (fx.type || '').trim().toLowerCase() === 'ott' ||
+          p.depth !== undefined ||
+          p.low_db !== undefined ||
+          p.mid_db !== undefined ||
+          p.high_db !== undefined ||
+          p.time !== undefined;
+
+        if (isTrueOtt) {
+          const depth = clamp(Number(p.depth ?? p.amount ?? 0.65), 0, 1);
+          const timeScale = clamp(Number(p.time ?? 1.0), 0.1, 10.0);
+          const inDrive = dbToLinear(clamp(Number(p.in_gain_db ?? 5.2), -12, 18));
+          const lowMakeup = dbToLinear(clamp(Number(p.low_db ?? p.low_gain ?? 10.3), -18, 24));
+          const midMakeup = dbToLinear(clamp(Number(p.mid_db ?? p.mid_gain ?? 5.7), -18, 24));
+          const highMakeup = dbToLinear(clamp(Number(p.high_db ?? p.high_gain ?? 10.3), -18, 24));
+
+          // LR-4 24 dB/oct crossover coefficients (2 cascaded 2-pole SVF stages at Q = 0.7071 -> R = 1.4142)
+          const fLow = clamp(2 * Math.sin((Math.PI * 88.3) / sampleRate), 0.002, 0.45);
+          const fHigh = clamp(2 * Math.sin((Math.PI * 2500.0) / sampleRate), 0.02, 0.85);
+          const rButter = Math.SQRT2;
+
+          // Band thresholds (linear) for upward (4:1 below) and downward (66.7:1 above)
+          const upLow = dbToLinear(-32.8);
+          const dnLow = dbToLinear(-21.5);
+          const upMid = dbToLinear(-30.5);
+          const dnMid = dbToLinear(-19.2);
+          const upHigh = dbToLinear(-30.5);
+          const dnHigh = dbToLinear(-18.5);
+
+          const attLow = Math.exp(-1 / (Math.max(0.001, 0.0478 * timeScale) * sampleRate));
+          const relLow = Math.exp(-1 / (Math.max(0.005, 0.282 * timeScale) * sampleRate));
+          const attMid = Math.exp(-1 / (Math.max(0.001, 0.0224 * timeScale) * sampleRate));
+          const relMid = Math.exp(-1 / (Math.max(0.005, 0.282 * timeScale) * sampleRate));
+          const attHigh = Math.exp(-1 / (Math.max(0.0005, 0.0135 * timeScale) * sampleRate));
+          const relHigh = Math.exp(-1 / (Math.max(0.005, 0.132 * timeScale) * sampleRate));
+
+          let l1LpL = 0, l1BpL = 0, l2LpL = 0, l2BpL = 0;
+          let l1LpR = 0, l1BpR = 0, l2LpR = 0, l2BpR = 0;
+          let h1LpL = 0, h1BpL = 0, h2LpL = 0, h2BpL = 0;
+          let h1LpR = 0, h1BpR = 0, h2LpR = 0, h2BpR = 0;
+
+          let envL = 0.02;
+          let envM = 0.02;
+          let envH = 0.02;
+
+          const computeOttBandGain = (
+            env: number,
+            upThresh: number,
+            dnThresh: number,
+            makeup: number
+          ): number => {
+            const safeEnv = Math.max(1e-5, env);
+            let gainDb = 0;
+            if (safeEnv > dnThresh) {
+              const overDb = 20 * Math.log10(safeEnv / dnThresh);
+              gainDb = overDb * (1 / 66.7 - 1);
+            } else if (safeEnv < upThresh && safeEnv > 0.0003) {
+              // Noise-gated upward compression (4:1) so silence isn't boosted infinitely
+              const underDb = Math.min(24, 20 * Math.log10(upThresh / safeEnv));
+              gainDb = underDb * (1 - 1 / 4.0);
+            }
+            return clamp(dbToLinear(gainDb) * makeup * 0.42, 0.15, 3.2);
+          };
+
+          for (let i = startFrame; i < endFrame; i++) {
+            const dryL = left[i];
+            const dryR = right[i];
+            const xL = dryL * inDrive;
+            const xR = dryR * inDrive;
+
+            // Low/Mid+High LR-4 split at 88.3 Hz
+            const hp1L = xL - l1LpL - rButter * l1BpL;
+            l1BpL += fLow * hp1L;
+            l1LpL += fLow * l1BpL;
+            const hp2L = l1LpL - l2LpL - rButter * l2BpL;
+            l2BpL += fLow * hp2L;
+            l2LpL += fLow * l2BpL;
+            const lowBandL = l2LpL;
+            const upperL = xL - lowBandL;
+
+            const hp1R = xR - l1LpR - rButter * l1BpR;
+            l1BpR += fLow * hp1R;
+            l1LpR += fLow * l1BpR;
+            const hp2R = l1LpR - l2LpR - rButter * l2BpR;
+            l2BpR += fLow * hp2R;
+            l2LpR += fLow * l2BpR;
+            const lowBandR = l2LpR;
+            const upperR = xR - lowBandR;
+
+            // Mid/High LR-4 split at 2500 Hz
+            const mhp1L = upperL - h1LpL - rButter * h1BpL;
+            h1BpL += fHigh * mhp1L;
+            h1LpL += fHigh * h1BpL;
+            const mhp2L = h1LpL - h2LpL - rButter * h2BpL;
+            h2BpL += fHigh * mhp2L;
+            h2LpL += fHigh * h2BpL;
+            const midBandL = h2LpL;
+            const highBandL = upperL - midBandL;
+
+            const mhp1R = upperR - h1LpR - rButter * h1BpR;
+            h1BpR += fHigh * mhp1R;
+            h1LpR += fHigh * h1BpR;
+            const mhp2R = h1LpR - h2LpR - rButter * h2BpR;
+            h2BpR += fHigh * mhp2R;
+            h2LpR += fHigh * h2BpR;
+            const midBandR = h2LpR;
+            const highBandR = upperR - midBandR;
+
+            const pkL = Math.max(Math.abs(lowBandL), Math.abs(lowBandR));
+            const pkM = Math.max(Math.abs(midBandL), Math.abs(midBandR));
+            const pkH = Math.max(Math.abs(highBandL), Math.abs(highBandR));
+
+            envL = pkL > envL ? attLow * envL + (1 - attLow) * pkL : relLow * envL + (1 - relLow) * pkL;
+            envM = pkM > envM ? attMid * envM + (1 - attMid) * pkM : relMid * envM + (1 - relMid) * pkM;
+            envH = pkH > envH ? attHigh * envH + (1 - attHigh) * pkH : relHigh * envH + (1 - relHigh) * pkH;
+
+            const gL = computeOttBandGain(envL, upLow, dnLow, lowMakeup);
+            const gM = computeOttBandGain(envM, upMid, dnMid, midMakeup);
+            const gH = computeOttBandGain(envH, upHigh, dnHigh, highMakeup);
+
+            const wetL = fastTanh(lowBandL * gL + midBandL * gM + highBandL * gH);
+            const wetR = fastTanh(lowBandR * gL + midBandR * gM + highBandR * gH);
+
+            left[i] = dryL * (1 - depth) + wetL * depth;
+            right[i] = dryR * (1 - depth) + wetR * depth;
+          }
+          break;
+        }
+
         const amount = clamp(Number(p.amount ?? 0.5), 0, 1);
         const lowGain = dbToLinear(clamp(Number(p.low_gain ?? 2.0), -12, 12));
         const midGain = dbToLinear(clamp(Number(p.mid_gain ?? 1.0), -12, 12));
@@ -690,7 +829,6 @@ export class AbletonAudioFxEngine {
           envMid = 0.995 * envMid + 0.005 * (Math.abs(midL) + Math.abs(midR) + 1e-4);
           envHigh = 0.995 * envHigh + 0.005 * (Math.abs(highL) + Math.abs(highR) + 1e-4);
 
-          // Upward boost for quiet signals + downward ceiling for hot peaks
           const ottScaleLow = clamp(Math.pow(0.18 / envLow, amount * 0.35), 0.5, 2.2) * lowGain;
           const ottScaleMid = clamp(Math.pow(0.16 / envMid, amount * 0.35), 0.5, 2.2) * midGain;
           const ottScaleHigh = clamp(Math.pow(0.12 / envHigh, amount * 0.4), 0.5, 2.5) * highGain;
@@ -1555,6 +1693,344 @@ export class AbletonAudioFxEngine {
           const wetR = fastTanh((dryR + lowR * bump * 0.45) * drive);
           left[startFrame + i] = dryL * (1 - mix) + wetL * mix;
           right[startFrame + i] = dryR * (1 - mix) + wetR * mix;
+        }
+        break;
+      }
+
+      case 'disperser': {
+        // Cascaded 2nd-Order All-Pass Phase Disperser (4..32 stages):
+        // Preserves flat |H(e^{jw})| = 1 magnitude while smearing group delay around `freq` Hz
+        // into Tearout/Riddim "laser" pitch-down sweeps and lowering peak crest factor.
+        const freqHz = clamp(Number(p.freq ?? p.cutoff ?? 210), 40, 8000);
+        const pinchQ = clamp(Number(p.pinch ?? p.q ?? 0.75), 0.25, 4.0);
+        const stages = Math.max(4, Math.min(32, Math.round(Number(p.stages ?? p.amount ?? 12))));
+        const mix = clamp(Number(p.mix ?? 1.0), 0, 1);
+
+        const w0 = (2 * Math.PI * freqHz) / sampleRate;
+        const cosW0 = Math.cos(w0);
+        const alpha = Math.sin(w0) / (2 * pinchQ);
+        const invA0 = 1.0 / (1.0 + alpha);
+        const b0 = (1.0 - alpha) * invA0;
+        const b1 = (-2.0 * cosW0) * invA0;
+        // For a canonical 2nd-order all-pass: b2 = 1.0, a1 = b1, a2 = b0
+        const z1L = new Float64Array(stages);
+        const z2L = new Float64Array(stages);
+        const z1R = new Float64Array(stages);
+        const z2R = new Float64Array(stages);
+
+        for (let i = startFrame; i < endFrame; i++) {
+          const dryL = left[i];
+          const dryR = right[i];
+          let xL = dryL;
+          let xR = dryR;
+          for (let s = 0; s < stages; s++) {
+            const yL = b0 * xL + z1L[s];
+            z1L[s] = b1 * xL - b1 * yL + z2L[s];
+            z2L[s] = xL - b0 * yL;
+            xL = yL;
+
+            const yR = b0 * xR + z1R[s];
+            z1R[s] = b1 * xR - b1 * yR + z2R[s];
+            z2R[s] = xR - b0 * yR;
+            xR = yR;
+          }
+          left[i] = dryL * (1 - mix) + xL * mix;
+          right[i] = dryR * (1 - mix) + xR * mix;
+        }
+        break;
+      }
+
+      case 'freq_shifter': {
+        // Broadband Hilbert Quadrature 4-Stage All-Pass IIR Single-Sideband (SSB) Frequency Shifter:
+        // Shifts every harmonic linearly by `f_k + shift_hz` (`y[n] = I[n]*cos(dw*n) - Q[n]*sin(dw*n)`),
+        // producing inharmonic metallic pan snares, barberpole risers, and Tearout screeches.
+        const shiftHz = clamp(Number(p.shift_hz ?? p.freq ?? p.hz ?? 24), -2000, 2000);
+        const mix = clamp(Number(p.mix ?? 0.55), 0, 1);
+        const dOmega = (2 * Math.PI * shiftHz) / sampleRate;
+
+        // Olli Niemitalo broadband 90-degree quadrature all-pass coefficient pairs
+        const cI = [0.6923878, 0.9360654322959, 0.988229522686, 0.9987488452737];
+        const cQ = [0.4021921162426, 0.856171088242, 0.9722909545651, 0.9952884791278];
+        const x1IL = new Float64Array(4), x2IL = new Float64Array(4), y1IL = new Float64Array(4), y2IL = new Float64Array(4);
+        const x1QL = new Float64Array(4), x2QL = new Float64Array(4), y1QL = new Float64Array(4), y2QL = new Float64Array(4);
+        const x1IR = new Float64Array(4), x2IR = new Float64Array(4), y1IR = new Float64Array(4), y2IR = new Float64Array(4);
+        const x1QR = new Float64Array(4), x2QR = new Float64Array(4), y1QR = new Float64Array(4), y2QR = new Float64Array(4);
+        let prevInL = 0;
+        let prevInR = 0;
+        let oscPhase = 0;
+
+        for (let i = startFrame; i < endFrame; i++) {
+          const dryL = left[i];
+          const dryR = right[i];
+
+          // Branch I takes 1-sample delayed input for exact 90-deg phase alignment across 20Hz..20kHz
+          let sIL = prevInL;
+          let sQL = dryL;
+          let sIR = prevInR;
+          let sQR = dryR;
+          prevInL = dryL;
+          prevInR = dryR;
+
+          for (let k = 0; k < 4; k++) {
+            const a2I = cI[k] * cI[k];
+            const outIL = a2I * (sIL + y2IL[k]) - x2IL[k];
+            x2IL[k] = x1IL[k]; x1IL[k] = sIL; y2IL[k] = y1IL[k]; y1IL[k] = outIL;
+            sIL = outIL;
+
+            const outIR = a2I * (sIR + y2IR[k]) - x2IR[k];
+            x2IR[k] = x1IR[k]; x1IR[k] = sIR; y2IR[k] = y1IR[k]; y1IR[k] = outIR;
+            sIR = outIR;
+
+            const a2Q = cQ[k] * cQ[k];
+            const outQL = a2Q * (sQL + y2QL[k]) - x2QL[k];
+            x2QL[k] = x1QL[k]; x1QL[k] = sQL; y2QL[k] = y1QL[k]; y1QL[k] = outQL;
+            sQL = outQL;
+
+            const outQR = a2Q * (sQR + y2QR[k]) - x2QR[k];
+            x2QR[k] = x1QR[k]; x1QR[k] = sQR; y2QR[k] = y1QR[k]; y1QR[k] = outQR;
+            sQR = outQR;
+          }
+
+          const cosP = Math.cos(oscPhase);
+          const sinP = Math.sin(oscPhase);
+          oscPhase += dOmega;
+          if (oscPhase > Math.PI * 2) oscPhase -= Math.PI * 2;
+          else if (oscPhase < -Math.PI * 2) oscPhase += Math.PI * 2;
+
+          const sidebandSign =
+            String(p.sideband ?? 'upper').toLowerCase() === 'lower' ? -1 : 1;
+          const wetL = sIL * cosP + sidebandSign * sQL * sinP;
+          const wetR = sIR * cosP + sidebandSign * sQR * sinP;
+          left[i] = dryL * (1 - mix) + wetL * mix;
+          right[i] = dryR * (1 - mix) + wetR * mix;
+        }
+        break;
+      }
+
+      case 'chord_resonator': {
+        // Pitch-Independent 6-Voice Fractional-Delay Feedback Comb Resonator Bank (Color Bass):
+        // Imprints a glistening polyphonic chord onto noisy/atonal mid-bass growls regardless of input pitch.
+        const chordQualityIntervals: Record<string, number[]> = {
+          min9: [0, 3, 7, 10, 14, 19],
+          maj9: [0, 4, 7, 11, 14, 19],
+          min11: [0, 3, 7, 10, 14, 17],
+          min7: [0, 3, 7, 10, 12, 15],
+          maj7: [0, 4, 7, 11, 12, 16],
+          minor: [0, 3, 7, 12, 15, 19],
+          major: [0, 4, 7, 12, 16, 19],
+          sus2: [0, 2, 7, 12, 14, 19],
+          sus4: [0, 5, 7, 12, 17, 19],
+          power: [0, 7, 12, 19, 24, 31],
+        };
+        const baseMap: Record<string, number> = { c: 0, d: 2, e: 4, f: 5, g: 7, a: 9, b: 11 };
+        const parseNoteToHz = (tok: string): number => {
+          const asNum = Number(tok);
+          if (Number.isFinite(asNum) && asNum > 0) {
+            return asNum > 127 ? asNum : 440 * Math.pow(2, (asNum - 69) / 12);
+          }
+          const m = tok.match(/^([a-gA-G])([#b]?)(-?\d+)$/);
+          if (!m) return 220;
+          let semi = baseMap[m[1].toLowerCase()] ?? 0;
+          if (m[2] === '#') semi += 1;
+          else if (m[2] === 'b') semi -= 1;
+          const oct = parseInt(m[3], 10);
+          const midi = (oct + 1) * 12 + semi;
+          return 440 * Math.pow(2, (midi - 69) / 12);
+        };
+
+        let freqs: number[] = [];
+        const chordName = typeof p.chord === 'string' ? p.chord.trim().toLowerCase() : '';
+        if (p.notes === undefined && chordName && chordQualityIntervals[chordName]) {
+          const rootStr = String(p.root ?? 'F').trim();
+          const rm = rootStr.match(/^([a-gA-G])([#b]?)(?:(-?\d+))?$/);
+          let rootSemi = rm ? (baseMap[rm[1].toLowerCase()] ?? 5) : 5;
+          if (rm?.[2] === '#') rootSemi += 1;
+          else if (rm?.[2] === 'b') rootSemi -= 1;
+          const rootOct = rm?.[3] !== undefined ? parseInt(rm[3], 10) : 3;
+          const rootMidi = (rootOct + 1) * 12 + rootSemi;
+          freqs = chordQualityIntervals[chordName].map((iv) =>
+            clamp(440 * Math.pow(2, (rootMidi + iv - 69) / 12), 55, 4000)
+          );
+        } else {
+          const rawNotes = p.notes ?? p.chord ?? 'f3,ab3,c4,eb4,g4,c5';
+          const noteList: string[] = Array.isArray(rawNotes)
+            ? rawNotes.map((s) => String(s).trim())
+            : String(rawNotes)
+                .replace(/[\[\]"']/g, '')
+                .split(/[,\s]+/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+          freqs = (noteList.length > 0 ? noteList : ['f3', 'ab3,c4,eb4,g4,c5'.split(',')].flat())
+            .slice(0, 8)
+            .map((t) => clamp(parseNoteToHz(String(t)), 55, 4000));
+        }
+
+        const feedback = clamp(Number(p.feedback ?? p.decay ?? 0.84), 0.1, 0.94);
+        const damp = clamp(Number(p.damp ?? p.damping ?? 0.28), 0.02, 0.85);
+        const mix = clamp(Number(p.mix ?? 0.65), 0, 1);
+
+        const numVoices = freqs.length;
+        const maxDelaySamples = Math.max(64, Math.ceil(sampleRate / 50) + 8);
+        const bufL = freqs.map(() => new Float32Array(maxDelaySamples));
+        const bufR = freqs.map(() => new Float32Array(maxDelaySamples));
+        const lpStateL = new Float64Array(numVoices);
+        const lpStateR = new Float64Array(numVoices);
+        const dampGroupDelay = damp / Math.max(0.1, 1 - damp);
+        const delaysL = freqs.map((f, vIdx) =>
+          clamp(
+            sampleRate / (f * (1 - (vIdx % 2 === 0 ? 0.0008 : -0.0008))) - dampGroupDelay,
+            4,
+            maxDelaySamples - 3
+          )
+        );
+        const delaysR = freqs.map((f, vIdx) =>
+          clamp(
+            sampleRate / (f * (1 + (vIdx % 2 === 0 ? 0.0008 : -0.0008))) - dampGroupDelay,
+            4,
+            maxDelaySamples - 3
+          )
+        );
+        const normVoice = 1.0 / Math.sqrt(Math.max(1, numVoices));
+        let writePtr = 0;
+
+        for (let i = startFrame; i < endFrame; i++) {
+          const dryL = left[i];
+          const dryR = right[i];
+          let sumL = 0;
+          let sumR = 0;
+
+          for (let v = 0; v < numVoices; v++) {
+            const dL = delaysL[v];
+            const dIntL = Math.floor(dL);
+            const fracL = dL - dIntL;
+            const r0L = (writePtr - dIntL + maxDelaySamples) % maxDelaySamples;
+            const r1L = (r0L - 1 + maxDelaySamples) % maxDelaySamples;
+            const delayedL = bufL[v][r0L] * (1 - fracL) + bufL[v][r1L] * fracL;
+            lpStateL[v] = (1 - damp) * delayedL + damp * lpStateL[v];
+            const nextL = clamp(dryL * 0.22 + lpStateL[v] * feedback, -6.0, 6.0);
+            bufL[v][writePtr] = nextL;
+            sumL += delayedL;
+
+            const dR = delaysR[v];
+            const dIntR = Math.floor(dR);
+            const fracR = dR - dIntR;
+            const r0R = (writePtr - dIntR + maxDelaySamples) % maxDelaySamples;
+            const r1R = (r0R - 1 + maxDelaySamples) % maxDelaySamples;
+            const delayedR = bufR[v][r0R] * (1 - fracR) + bufR[v][r1R] * fracR;
+            lpStateR[v] = (1 - damp) * delayedR + damp * lpStateR[v];
+            const nextR = clamp(dryR * 0.22 + lpStateR[v] * feedback, -6.0, 6.0);
+            bufR[v][writePtr] = nextR;
+            sumR += delayedR;
+          }
+
+          writePtr = (writePtr + 1) % maxDelaySamples;
+          const wetL = fastTanh(sumL * normVoice);
+          const wetR = fastTanh(sumR * normVoice);
+          left[i] = dryL * (1 - mix) + wetL * mix;
+          right[i] = dryR * (1 - mix) + wetR * mix;
+        }
+        break;
+      }
+
+      case 'lr4_crossover': {
+        // Linkwitz-Riley 4th-Order (24 dB/oct) Sub/Mid Phase-Coherent Crossover Filter (`100 Hz` default)
+        const freqHz = clamp(Number(p.freq ?? p.cutoff ?? 100), 30, 4000);
+        const mode = String(p.mode ?? 'highpass').toLowerCase();
+        const f = clamp(2 * Math.sin((Math.PI * freqHz) / sampleRate), 0.002, 0.75);
+        const rButter = Math.SQRT2;
+
+        let lp1L = 0, bp1L = 0, lp2L = 0, bp2L = 0;
+        let lp1R = 0, bp1R = 0, lp2R = 0, bp2R = 0;
+
+        for (let i = startFrame; i < endFrame; i++) {
+          const inL = left[i];
+          const inR = right[i];
+
+          const hp1L = inL - lp1L - rButter * bp1L;
+          bp1L += f * hp1L;
+          lp1L += f * bp1L;
+
+          const hp1R = inR - lp1R - rButter * bp1R;
+          bp1R += f * hp1R;
+          lp1R += f * bp1R;
+
+          if (mode === 'lowpass' || mode === 'lp' || mode === 'sub') {
+            const hp2L = lp1L - lp2L - rButter * bp2L;
+            bp2L += f * hp2L;
+            lp2L += f * bp2L;
+
+            const hp2R = lp1R - lp2R - rButter * bp2R;
+            bp2R += f * hp2R;
+            lp2R += f * bp2R;
+
+            // Mono-sum sub below 120 Hz if requested or keep phase-coherent stereo
+            left[i] = lp2L;
+            right[i] = lp2R;
+          } else {
+            const hp2L = hp1L - lp2L - rButter * bp2L;
+            bp2L += f * hp2L;
+            lp2L += f * bp2L;
+
+            const hp2R = hp1R - lp2R - rButter * bp2R;
+            bp2R += f * hp2R;
+            lp2R += f * bp2R;
+
+            left[i] = hp2L;
+            right[i] = hp2R;
+          }
+        }
+        break;
+      }
+
+      case 'aw_console7': {
+        const drive = clamp(Number(p.drive ?? 0.5), 0, 1);
+        const mix = clamp(Number(p.mix ?? 1.0), 0, 1);
+        const gain = 0.85 + drive * 0.65;
+        for (let i = startFrame; i < endFrame; i++) {
+          const dL = left[i];
+          const dR = right[i];
+          const cL = clamp(dL * gain, -1.55, 1.55);
+          const cR = clamp(dR * gain, -1.55, 1.55);
+          left[i] = dL * (1 - mix) + Math.sin(cL) * mix;
+          right[i] = dR * (1 - mix) + Math.sin(cR) * mix;
+        }
+        break;
+      }
+
+      case 'aw_pressure4': {
+        const pressure = clamp(Number(p.pressure ?? p.drive ?? 0.5), 0, 1);
+        const mix = clamp(Number(p.mix ?? 1.0), 0, 1);
+        let env = 0;
+        for (let i = startFrame; i < endFrame; i++) {
+          const dL = left[i];
+          const dR = right[i];
+          const pk = Math.max(Math.abs(dL), Math.abs(dR));
+          env = pk > env ? 0.96 * env + 0.04 * pk : 0.998 * env + 0.002 * pk;
+          const comp = 1.0 / (1.0 + env * pressure * 2.2);
+          const makeup = 1.0 + pressure * 0.65;
+          left[i] = dL * (1 - mix) + fastTanh(dL * comp * makeup) * mix;
+          right[i] = dR * (1 - mix) + fastTanh(dR * comp * makeup) * mix;
+        }
+        break;
+      }
+
+      case 'chow_tape': {
+        const drive = clamp(Number(p.drive ?? 0.6), 0, 1);
+        const sat = clamp(Number(p.saturation ?? 0.58), 0, 1);
+        const gapLoss = clamp(Number(p.gap_loss ?? 0.35), 0, 0.9);
+        const mix = clamp(Number(p.mix ?? 1.0), 0, 1);
+        const g = 1.0 + (drive + sat) * 1.4;
+        const lpAlpha = clamp(1.0 - gapLoss * 0.72, 0.12, 0.95);
+        let hL = 0, hR = 0, lpL = 0, lpR = 0;
+        for (let i = startFrame; i < endFrame; i++) {
+          const dL = left[i];
+          const dR = right[i];
+          hL = 0.22 * hL + 0.78 * fastTanh(dL * g);
+          hR = 0.22 * hR + 0.78 * fastTanh(dR * g);
+          lpL += lpAlpha * (hL - lpL);
+          lpR += lpAlpha * (hR - lpR);
+          left[i] = dL * (1 - mix) + lpL * mix;
+          right[i] = dR * (1 - mix) + lpR * mix;
         }
         break;
       }

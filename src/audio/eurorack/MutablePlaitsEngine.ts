@@ -360,12 +360,21 @@ export class MutablePlaitsEngine {
       80,
       Math.min(18000, Number(phys?.filterSweep?.[1] ?? baseCutoff))
     );
+    const rawRes =
+      phys?.resonance !== undefined
+        ? Number(phys.resonance)
+        : macros.resonance !== undefined
+          ? Number(macros.resonance) / 127
+          : spec.defaultResonance;
+    const mappedRes =
+      phys?.resonance !== undefined && rawRes > 1.0
+        ? 0.28 + 0.64 * (1 - 1 / (1 + (rawRes - 1.0) * 0.45))
+        : rawRes > 1.0
+          ? rawRes / 100
+          : rawRes;
     const resNorm = Math.max(
       0.05,
-      Math.min(
-        0.92,
-        Number(phys?.resonance ?? macros.resonance ?? spec.defaultResonance)
-      )
+      Math.min(0.92, Number.isFinite(mappedRes) ? mappedRes : spec.defaultResonance)
     );
 
     // Normalize Eurorack HARMONICS / TIMBRE / MORPH macros into [0..1]

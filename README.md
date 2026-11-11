@@ -6,7 +6,7 @@
 
   [![Live Web Studio](https://img.shields.io/badge/Try_Live_Web_Studio-tenuto--studio--5--production.up.railway.app-10b981?style=for-the-badge)](https://tenuto-studio-5-production.up.railway.app/)
 
-  [![Release: v5.6.8](https://img.shields.io/badge/Release-v5.6.8-2563eb.svg)](./SPEC.md)
+  [![Release: v5.7.0](https://img.shields.io/badge/Release-v5.7.0-2563eb.svg)](./SPEC.md)
   [![Grammar Guide: TENUTO_GRAMMAR.md](https://img.shields.io/badge/Grammar_Guide-TENUTO__GRAMMAR.md-10b981.svg)](./TENUTO_GRAMMAR.md)
   [![Composition Manual](https://img.shields.io/badge/Composition_Guide-Definitive_Manual-f59e0b.svg)](./Definitive%20Guide%20to%20Tenuto%20Composition.md)
   [![Platform: macOS .pkg | Windows .exe | Web](https://img.shields.io/badge/Platform-macOS_.pkg_%7C_Windows_.exe_%7C_Web-8b5cf6.svg)](#installation--desktop-packaging)
@@ -25,7 +25,7 @@ Launch **Tenuto Studio 5** immediately in your browser with zero installation:
 
 ## What is Tenuto Studio 5?
 
-**Tenuto Studio 5 (`v5.6.8`)** is a bi-directional, code-driven Digital Audio Workstation (DAW), multi-engine synthesizer workstation, and real-time scrolling score player built around the **Tenuto 5.0 / 6.0** domain-specific language (`.ten`).
+**Tenuto Studio 5 (`v5.7.0`)** is a bi-directional, code-driven Digital Audio Workstation (DAW), multi-engine synthesizer workstation, and real-time scrolling score player built around the **Tenuto 5.0 / 6.0** domain-specific language (`.ten`).
 
 In Tenuto Studio 5, **human-readable `.ten` source code is the single Source of Truth**:
 
@@ -45,11 +45,12 @@ In Tenuto Studio 5, **human-readable `.ten` source code is the single Source of 
 | Pillar | Highlights |
 | :--- | :--- |
 | **Multi-Engine Synthesis** | **70+ Native Synth & Physical Modeling Topologies:** Studio Continuous Analog/Hybrid (`supersaw`, `morph_analog_12`, `binaural_hybrid_20`, `west_coast_200`, `ribbon_cluster_8`, `tape_nostalgia_pad`), SuperCollider UGen graphs (`sc:*`), Eurorack Plaits/Rings/Clouds (`mi:*`), DaisySP & Stanford STK Waveguides (`daisy:*`, `stk:*`), Soundpipe/Chant FOF/Casio CZ (`sp:*`), 4-Op FM (`operator`), Wavetable (`wavetable`), Granular (`granulator`), and 128-Instrument HD SoundFonts. |
-| **38 Studio & Mastering FX** | **Track, Group, Return & Inline Note FX:** 20-Band Klatt Talking Vocoder (`vocoder`), Signalsmith 4x4 Hadamard FDN Reverb/Stretch/Chorus (`signalsmith_*`), Airwindows (`aw_galactic`, `aw_totape6`, `aw_console7`, `aw_pressure4`), Jon Dattorro Figure-8 Plate (`dattorro_plate`), PaulStretch (`paulstretch`), ChowTape hysteresis (`chow_tape`), Gated Reverb, Tape Degrade, OTT Multiband Dynamics, and 7 Mastering Outboard Processors. |
-| **4 Projectional Views** | **Piano Roll** (bi-directional drag, `Shift+Click` beat-wide transpose, MPE curves, MIDI Tools), **Tab / Chord Flow** (per-instrument 6-string tab staves, live chord symbol & fretboard analyzer, 6 color themes + hex picker, 9:16 portrait stage), **Session View** (quantized clip/scene launcher & Follow Actions), and **Arrangement View** (stacked lanes, Group folders, Locators, Z-axis Bezier automation lanes). |
+| **42+ Studio, Dubstep & Mastering FX** | **Track, Group, Return & Inline Note FX:** LR-4 (`24 dB/oct`) 3-Band Upward/Downward OTT (`ott`), Cascaded All-Pass Phase Disperser (`disperser`), Hilbert Quadrature SSB Frequency Shifter (`freq_shifter`), 6-Voice Pitch-Independent Chord Resonator (`chord_resonator`), `100 Hz` LR-4 Sub/Mid Crossover (`lr4_crossover`), Dual-Curve Ghost VCA Sidechain (`sidechain_mode: "ghost_vca"`), 20-Band Klatt Talking Vocoder (`vocoder`), Signalsmith FDN, Airwindows, Dattorro Plate, PaulStretch, ChowTape, and 7 Mastering Outboard Processors. |
+| **Dual-Domain & Non-Measure Time** | **Metrical + Chronometric (`64-bit Decaflicks`):** Compose in classical `measure N`, unmetered `flow` (Solesmes `.episema`/`.mora`, `'`, `||`, Couperin `<( ... )>` sustain-liaisons, analytical logarithmic rubato), wall-clock `timeline` (`:350ms`, `:4.5s`, `:open`, `%anchor` / `@anchor+250ms` DAG with `E3008` cycle detection), incommensurable Eno `loop`, and seeded Lutosławski `box` + `cue`. |
+| **4 Projectional Views** | **Piano Roll** (bi-directional drag, Farey rational + chronometric resize, `Shift+Click` beat-wide transpose, Dubstep PCFG & VIP MIDI Tools), **Tab / Chord Flow** (per-instrument 6-string tab staves, live chord symbol & fretboard analyzer, 6 color themes + hex picker, 9:16 portrait stage), **Session View** (quantized clip/scene launcher & Follow Actions), and **Arrangement View** (stacked lanes, Group folders, Locators, Z-axis Bezier automation lanes). |
 | **Zero-Reflow Karaoke Editor** | Custom Monaco `.ten` language mode with surgical core-note playback spotlighting (`tenuto-karaoke-token-active`), a `♫ Now Playing M<N>` progress ticker ribbon, always-centered active measure scrolling, and `500ms` debounced `localStorage` persistence (`DebouncedCodeMemory`). |
 | **VSync-Locked Audio & Video** | Multi-worker off-main-thread synth baking (`VoiceBakePool` + circular `VoicePcmRingBuffer`), `128`-sample `k-rate` control blocks, monotonic Bluetooth/hardware latency guard, and automatic `60Hz–480Hz` native monitor VSync refresh calibration (`useDisplayRefreshRate`). |
-| **Universal Export** | 1-click export to **16-bit Stereo `.wav`**, **SuperCollider `.scd`** (`SynthDef` + `Pbind` + binary OSC 1.1 bundles), **Strudel / TidalCycles `.strudel`**, **MusicXML 4.0 `.musicxml`** (with `DemarcationEngine` physics pruning), and **Faust `.dsp`**. |
+| **Universal Export** | 1-click export to **16-bit Stereo `.wav`**, **SuperCollider `.scd`**, **Strudel / TidalCycles `.strudel`**, **MusicXML 4.0 `.musicxml`** (`strict` `<senza-misura/>` & `compat` modes), **MEI v5.1 Neumes**, **MIDI 2.0 JR (`32 us`) / SMF2 DCTPQ (`40 us`)**, and **Faust `.dsp`**. |
 
 ---
 
@@ -88,11 +89,17 @@ Evaluated in **128-sample Control-Rate (`k-rate`) blocks** with pre-humanization
 
 ---
 
-## 38 Studio, Algorithmic & Mastering Audio Effects (`.fx`)
+## 42+ Studio, Dubstep, Algorithmic & Mastering Audio Effects (`.fx`)
 
 Attach `.fx(<type>, @{ <params> })` to any `def` track, `group` bus, `return` bus, or individual note/chord:
 
 * **Core Studio & Creative FX:** `eq_eight`, `auto_filter`, `compressor`, `glue_compressor`, `multiband_dynamics` (`ott`), `drum_buss`, `roar`, `saturator`, `hybrid_reverb`, `gated_reverb`, `tape_degrade`, `echo`, `reverb`, `delay`, `chorus`, `phaser`, `flanger`, `auto_shift`, `vocoder` (20-Band Klatt Formant Talking Vocoder driven by `.lyric("...")`), `spectral_resonator`, `utility`, `limiter`.
+* **Dubstep Phase-Coherent Bass & Color-Bass DSP Suite:**
+  * `ott` / `multiband_dynamics` (Linkwitz-Riley 4th-order `24 dB/oct` 3-band crossover at `88.3 Hz` and `2500 Hz` with simultaneous upward expansion below `-40.8/-41.8/-40.6 dB` and downward limiting above `-35.5/-30.2/-33.8 dB`).
+  * `disperser` (4–64 stage cascaded 1st-order all-pass phase rotator for sub-transient laser chirp/punch; inline `.disperser(stages, freqHz, pinchPct)`).
+  * `freq_shifter` (4-stage Hilbert quadrature IIR single-sideband $\pm\Delta f\text{ Hz}$ linear frequency shifter; inline `.freq_shift(hz, mixPct)`).
+  * `chord_resonator` (6-voice fractional-delay comb chord bank tuned to pitch-independent MIDI harmonic chords `min9`, `min11`, `maj9`, `quartal`, `sus2`; inline `.chord_res("F", "min9", 88%)`).
+  * `lr4_crossover` (`100 Hz` 4th-order Linkwitz-Riley sub/mid phase-coherent split; inline `.lr4_lowpass(100)` / `.lr4_highpass(100)`).
 * **MIT Signalsmith, Airwindows, Dattorro, PaulStretch & ChowDSP Suite:**
   * `signalsmith_reverb` (4x4 Hadamard FDN stereo diffuser), `signalsmith_stretch` (formant-preserving dual-grain pitch shifter), `signalsmith_chorus` (quadrature 4-tap detuned chorus).
   * `aw_galactic` (12-stage super-ambient diffuser), `aw_totape6` (magnetic head-bump & hysteresis saturator), `aw_console7` (`sin`/`asin` console bus summing), `aw_pressure4` (vari-mu mewiness compressor).
@@ -159,7 +166,7 @@ npm install
 npm run electron:build:mac
 
 # 3. Run the macOS installer
-open release/"Tenuto Studio 5-5.6.8-arm64.pkg"
+open release/"Tenuto Studio 5-5.7.0-arm64.pkg"
 ```
 
 ### Option 1B: Windows Desktop App (`.exe` NSIS Setup Installer)
@@ -176,7 +183,7 @@ npm install
 npm run electron:build:win
 
 # 3. Launch the generated Setup .exe inside the release/ folder
-start "" "release\Tenuto Studio 5 Setup 5.6.8.exe"
+start "" "release\Tenuto Studio 5 Setup 5.7.0.exe"
 ```
 
 ### Option 2: Local Web Development & Verification
@@ -276,11 +283,14 @@ npx repomix
 
 ---
 
-## Release Notes (`v5.6.8`)
+## Release Notes (`v5.7.0`)
 
 ### Latest Releases
 
-* **`v5.6.8` (Current):** Synchronized `TENUTO_GRAMMAR.md`, `Definitive Guide to Tenuto Composition.md`, and `README.md` with the complete MIT Open-Source Synthesis & Waveguide catalog (`sc:*`, `mi:*`, `daisy:*`, `stk:*`, `sp:*`), all 38 `.fx(...)` processors (`signalsmith_*`, `aw_*`, `dattorro_plate`, `paulstretch`, `chow_tape`), Strudel pattern combinators (`fast`, `slow`, `rev`, `.ply`, `.degrade`), and updated AI Composer master prompts; added inline SuperCollider UGen filter/resonator modifiers (`.rlpf(cutoff, res)`, `.dfm1(cutoff, res)`, `.moog_ff(cutoff, res)`, `.klank(mode, decayPct)`) in `ASTSerializer.ts`; and hardened `fast N { ... }` / `slow N { ... }` sticky-duration inheritance in `DocumentParser.ts`.
+* **`v5.7.0` (Current):** Implemented the **Dubstep DSP & Algorithmic PCFG Suite** and **Non-Measure Music Architecture**:
+  * **Dubstep DSP & Ghost VCA Sidechain (`AbletonAudioFxEngine.ts`, `StudioAudioEngine.ts`, `DubstepPcfgEngine.ts`):** Added phase-coherent 4th-order Linkwitz-Riley (`24 dB/oct`) 3-band upward/downward `ott` (`multiband_dynamics`), 4–64 stage all-pass phase `disperser` (`.disperser(...)`), Hilbert quadrature SSB `freq_shifter` (`.freq_shift(...)`), 6-voice pitch-independent fractional-delay `chord_resonator` (`.chord_res(...)`), `100 Hz` `lr4_crossover` (`.lr4_lowpass` / `.lr4_highpass`), Dual-Curve Lookahead Ghost VCA Sidechain (`sidechain_mode: "ghost_vca"` triggered by both kicks and snares with fast `40ms` recovery on high-passed leads/chords), and a 7-subgenre Algorithmic Dubstep PCFG (`uk140`, `brostep`, `riddim`, `tearout`, `deathstep`, `color_bass`, `melodic_dubstep`) with 4 structural invariant auditors and VIP drop mutators (`vip_fakeout`, `triplet_groove`, `double_time_drums`).
+  * **Non-Measure Music Architecture (`TemporalEngine.ts`, `lexer.ts`, `PolyphonicEngine.ts`, `DocumentParser.ts`, `TopologicalMutator.ts`, `StrudelAndMusicXmlExporter.ts`):** Added Dual-Domain `(w, s)` time algebra backed by 64-bit `BigInt` **Decaflicks** (`7,056,000,000 Hz`), analytical logarithmic linear-tempo rubato integration & exponential inversion, chronometric durations (`:350ms`, `:4.5s`, `:2m`, `:open`) with 100% tempo-edit wall-clock invariance, non-measure containers (`flow`, `timeline`, `loop`, `box`, `cue`), Solesmes chant `.episema`/`.mora` & breath divisions (`'`, `|`, `||`), Couperin `<( ... )>` sustain-liaisons, topological DAG `%anchor` / `@anchor` resolution with `E3008` cycle diagnostics, Farey-sequence rational drag snapping (`snapFareyRational`), MusicXML 4.0 `strict` (`<senza-misura/>`) & `compat` modes, MEI v5.1 `<neume>` export, and MIDI 2.0 JR (`32 us`) + SMF2 DCTPQ (`40 us`) timestamp encoders.
+* **`v5.6.8`:** Synchronized `TENUTO_GRAMMAR.md`, `Definitive Guide to Tenuto Composition.md`, and `README.md` with the complete MIT Open-Source Synthesis & Waveguide catalog (`sc:*`, `mi:*`, `daisy:*`, `stk:*`, `sp:*`), all 38 `.fx(...)` processors (`signalsmith_*`, `aw_*`, `dattorro_plate`, `paulstretch`, `chow_tape`), Strudel pattern combinators (`fast`, `slow`, `rev`, `.ply`, `.degrade`), and updated AI Composer master prompts; added inline SuperCollider UGen filter/resonator modifiers (`.rlpf(cutoff, res)`, `.dfm1(cutoff, res)`, `.moog_ff(cutoff, res)`, `.klank(mode, decayPct)`) in `ASTSerializer.ts`; and hardened `fast N { ... }` / `slow N { ... }` sticky-duration inheritance in `DocumentParser.ts`.
 * **`v5.6.6`:** Added first-class `.ten` DSL inline modifiers, Strudel pattern combinators (`fast N { ... }`, `slow N { ... }`, `rev { ... }`, `.ply(N)`, `.degrade(pct)`), track-header macro shorthands (`timbre=`, `harmonics=`, `morph=`, `structure=`, `damping=`, `position=`, `breath=`, `jet=`, `jawari=`), and the built-in showcase score *"The MIT Open-Source Synth & Waveguide Symphony (SC + Plaits/Rings + STK + Soundpipe)"* (`mit_open_source_symphony`): wired `.timbre()`, `.harmonics()`, `.structure()`, `.damping()`, and `.position()` into `MutablePlaitsEngine.ts`; wired `.jawari()`, `.breath()`, `.jet()`, and `.bow()` into `DaisyStkEngine.ts`; wired `.pdhalf()`, `.gbuzz()`, and `.fof()` into `SoundpipeEngine.ts`; added inline note-FX shorthands (`.galactic()`, `.dattorro()`, `.paulstretch()`, `.totape()`, `.fdn_reverb()`) in `ASTSerializer.ts` and `AbletonAudioFxEngine.ts`; and updated the Monaco syntax highlighter (`CodeEditor.tsx`).
 * **`v5.6.2`:** Added MIT **Signalsmith DSP 4x4 Hadamard FDN Reverb, Spectral Pitch Stretch & Quadrature Chorus (`signalsmith_reverb`, `signalsmith_stretch`, `signalsmith_chorus`)** in `AbletonAudioFxEngine.ts`, plus **Strudel / TidalCycles Mini-Notation (`.strudel`), MusicXML 4.0 Partwise Engraving (`.musicxml`), and Faust Functional DSP (`.dsp`) Score Exporters** (`src/audio/export/StrudelAndMusicXmlExporter.ts`): wired `DemarcationEngine` into `compileScoreToMusicXml` to prune unprintable DSP physics prior to XML engraving serialization; added 1-click **`Export .strudel`** (`export-strudel-btn`) and **`Export .musicxml`** (`export-musicxml-btn`) buttons to `Transport.tsx` and `SplitWorkspace.tsx`; registered Signalsmith FX defaults in `DeviceChainDock.tsx`; and documented the new FX processors in `Definitive Guide to Tenuto Composition.md`.
 
@@ -323,4 +333,3 @@ npx repomix
 ## License
 
 MIT License — Copyright (c) 2026 Alec Borman.
-```

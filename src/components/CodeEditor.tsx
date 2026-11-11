@@ -44,14 +44,14 @@ export function extractCoreNoteAndDurationToken(rawToken: string): string {
       const chordPart = trimmed.slice(0, closeBracketIdx + 1);
       const afterChord = trimmed.slice(closeBracketIdx + 1);
       const durMatch = afterChord.match(
-        /^(:(?:grace|\d+(?:\/\d+)?(?:\.(?!\w))?(?:\*\d+)?))/
+        /^(:(?:grace|open|\d+(?:\.\d+)?(?:us|ms|s|m)\b|\d+(?:\/\d+)?(?:\.(?!\w))?(?:\*\d+)?))/i
       );
       return durMatch ? `${chordPart}${durMatch[1]}` : chordPart;
     }
   }
 
   const singleMatch = trimmed.match(
-    /^([a-zA-Z0-9_#b+-]+(?::(?:grace|\d+(?:\/\d+)?(?:\.(?!\w))?(?:\*\d+)?))?)/
+    /^([a-zA-Z0-9_#b+-]+(?::(?:grace|open|\d+(?:\.\d+)?(?:us|ms|s|m)\b|\d+(?:\/\d+)?(?:\.(?!\w))?(?:\*\d+)?))?)/i
   );
   if (singleMatch && singleMatch[1]) {
     return singleMatch[1];
@@ -217,6 +217,11 @@ export function configureTenutoMonaco(monaco: any): void {
         'groove',
         'rack',
         'measure',
+        'flow',
+        'timeline',
+        'loop',
+        'box',
+        'cue',
         'macro',
         'var',
         'import',
@@ -306,23 +311,38 @@ export function configureTenutoMonaco(monaco: any): void {
         'daisy',
         'stk',
         'soundpipe',
+        'sidechain_mode',
+        'rubato',
+        'ott',
+        'disperser',
+        'freq_shifter',
+        'freq_shift',
+        'chord_resonator',
+        'chord_res',
+        'lr4_crossover',
+        'lr4_highpass',
+        'lr4_lowpass',
+        'episema',
+        'mora',
       ],
       tokenizer: {
         root: [
           [/%%.*$/, 'comment'],
           [/\/\/.*$/, 'comment'],
-          [/<\[|\]>|@\{/, 'delimiter.bracket'],
+          [/<\[|\]>|<\(|\)>|@\{/, 'delimiter.bracket'],
           [/"([^"\\]|\\.)*$/, 'string.invalid'],
           [/"([^"\\]|\\.)*"/, 'string'],
           [/[a-zA-Z_][a-zA-Z0-9_]*(?=\s*:)/, 'variable.track'],
+          [/%[a-zA-Z_][a-zA-Z0-9_]*/, 'variable.macro'],
+          [/@[a-zA-Z_][a-zA-Z0-9_]*(?:[+-]\d+(?:\.\d+)?(?:us|ms|s|m))?/, 'variable.macro'],
           [/\$[a-zA-Z_][a-zA-Z0-9_]*/, 'variable.macro'],
           [/\.[a-zA-Z_][a-zA-Z0-9_]*/, 'support.function'],
-          [/:(?:grace|[0-9]+(?:\/[0-9]+|\.+)?(?:\*[0-9]+)?)/, 'constant.numeric'],
+          [/:(?:grace|open|[0-9]+(?:\.[0-9]+)?(?:us|ms|s|m)\b|[0-9]+(?:\/[0-9]+|\.+)?(?:\*[0-9]+)?)/, 'constant.numeric'],
           [/\b[a-gA-G][#b]*[0-9]+\b/, 'type.pitch'],
           [/\b[a-gA-G][#b]+\b/, 'type.pitch'],
           [/\b(?:r|s)\b/, 'keyword.operator'],
           [/\b(?:k|bd|sd|hh|oh|cp|lt|mt|ht|cr|rd|a|b|c|d|e|f|g)\b/, 'type.pitch'],
-          [/\b[0-9]+(?:\.[0-9]+)?(?:ms|s|ticks|%)?\b/, 'number'],
+          [/\b[0-9]+(?:\.[0-9]+)?(?:us|ms|s|m|ticks|%)?\b/, 'number'],
           [
             /[a-zA-Z_][a-zA-Z0-9_]*/,
             {
@@ -333,7 +353,7 @@ export function configureTenutoMonaco(monaco: any): void {
               },
             },
           ],
-          [/[{}()\[\]|~*]/, 'delimiter'],
+          [/\|\||[{}()\[\]|~*']/, 'delimiter'],
         ],
       },
     });

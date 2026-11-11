@@ -1,7 +1,7 @@
 # The Definitive Guide to Music Creation in Tenuto Studio 5 (`.ten`)
-### Complete Grammar Specification, Multi-Engine Synthesis Physics, Compositional Theory & Studio Engineering Manual (`v5.6.8`)
+### Complete Grammar Specification, Multi-Engine Synthesis Physics, Compositional Theory & Studio Engineering Manual (`v5.7.0`)
 
-> **Self-Contained Reference:** This manual contains the complete **Tenuto 6.0 (`.ten`)** formal grammar, compiler rules, 6-family instrument & patch catalog (`synth`, `sc:*`, `mi:*`, `daisy:*`, `stk:*`, `sp:*`, and 128 GM HD SoundFonts), continuous synthesizer & physical-modeling modifiers, Strudel pattern combinators, 38 studio & mastering DSP effects, psychoacoustic voicing laws, and ready-to-run stylistic blueprints. A human composer or AI agent reading **only this document** has 100% of the knowledge required to write studio-mastered, multi-track `.ten` compositions from scratch.
+> **Self-Contained Reference:** This manual contains the complete **Tenuto 6.0 (`.ten`)** formal grammar, compiler rules, 6-family instrument & patch catalog (`synth`, `sc:*`, `mi:*`, `daisy:*`, `stk:*`, `sp:*`, and 128 GM HD SoundFonts), continuous synthesizer & physical-modeling modifiers, Strudel pattern combinators, 42+ studio, Dubstep & mastering DSP effects, Dual-Domain Non-Measure Music containers (`flow`, `timeline`, `loop`, `box`, `cue`), psychoacoustic voicing laws, and ready-to-run stylistic blueprints. A human composer or AI agent reading **only this document** has 100% of the knowledge required to write studio-mastered, multi-track `.ten` compositions from scratch.
 
 ---
 
@@ -26,7 +26,7 @@
 
 ## 1. The Ontological Shift: Sound Design as Composition
 
-In traditional acoustic notation, instrument luthiery and musical composition are separated: a composer writes pitches and rhythms assuming a fixed harmonic overtone spectrum. In **Tenuto Studio 5 (`v5.6.8`)**, that boundary dissolves. Because `.ten` code simultaneously declares the **acoustic physics of the signal path** and the **musical score**, a single held note or chord with evolving intra-note modulation carries the structural weight of an entire orchestral phrase.
+In traditional acoustic notation, instrument luthiery and musical composition are separated: a composer writes pitches and rhythms assuming a fixed harmonic overtone spectrum. In **Tenuto Studio 5 (`v5.7.0`)**, that boundary dissolves. Because `.ten` code simultaneously declares the **acoustic physics of the signal path** and the **musical score**, a single held note or chord with evolving intra-note modulation carries the structural weight of an entire orchestral phrase.
 
 ### The Three Laws of Tenuto Synthesis Composition
 
@@ -601,18 +601,67 @@ tenuto "6.0" {
 }
 ```
 
+### Blueprint 7: Modern Dubstep Hocketed Color-Bass & Brostep Drop (`sidechain_mode: "ghost_vca"`)
+Splits `100 Hz` sub/mid energy via phase-coherent `lr4_crossover`, rotates phase transients with `disperser`, imprints a pitch-independent `Fmin9` harmonic comb bank via `chord_resonator`, and clears the Beat-3 snare pocket `[2.0, 2.5)` with Ghost VCA lookahead ducking:
+
+```tenuto
+tenuto "6.0" {
+  meta @{ title: "Phrygian Color Drop", tempo: 150, time: "4/4", key: "F", scale: "phrygian", scale_lock: false, sidechain: "drums", sidechain_mode: "ghost_vca" }
+
+  def sub   "Dedicated Sub" style=synth patch="808_sub" vol=94 .fx(lr4_crossover, @{ freq_hz: 100, mode: "lowpass" })
+  def growl "FM Growl"      style=synth patch="operator" vol=90 .fx(lr4_crossover, @{ freq_hz: 100, mode: "highpass" }) .fx(disperser, @{ stages: 24, freq: 210, pinch: 0.72 }) .fx(ott, @{ depth: 0.72 })
+  def color "Color Bass"    style=synth patch="wavetable" vol=86 .fx(lr4_crossover, @{ freq_hz: 100, mode: "highpass" }) .fx(chord_resonator, @{ root: "F", chord: "min9", feedback: 0.88, mix: 0.78 })
+  def drums "Half-Time Kit" style=grid  patch="tenuto_808_kit" vol=98
+
+  measure 1 {
+    sub:   f1:4.ff f1:8.f r:8 r:8 f1:8.ff gb1:4.f |
+    growl: f2:4.ff.vowel("oh", "ah", 2.0) f2:8.f.freq_shift(45, 50%) r:8 r:8 r:8 r:4 |
+    color: r:4 r:8 r:8 r:8 f2:8.ff.chord_res("F", "min9", 88%) gb2:4.ff.chord_res("Gb", "maj7", 86%) |
+    drums: <[ v1: k:4 r:4 r:4 r:8 k:8 | v2: r:2 s:4 r:4 ]>
+  }
+}
+```
+
+### Blueprint 8: Non-Measure Multi-Paradigm Composition (`flow`, `loop`, `timeline`, `box`, `cue`)
+Combines unmetered Solesmes chant (`flow`), Couperin `<( ... )>` harpsichord sustain-liaisons, Eno phasing tape loops (`loop 5.2s`), chronometric DAG `%anchor` / `@anchor` timelines, and seeded Lutosławski aleatory (`box`):
+
+```tenuto
+tenuto "6.0" {
+  meta @{ title: "Cathedral, Tape & Gesture", tempo: 72, time: "4/4", key: "D", scale: "dorian", scale_lock: false }
+  def chant "Choir"       style=soundpipe patch="sp:fof_choir" vol=86
+  def harps "Harpsichord" style=standard  patch="harpsichord"  vol=82
+  def tape  "Tape Loop"   style=synth     patch="tape_nostalgia_pad" vol=78
+  cue resolve_arch "Resolution" at 6.5s
+
+  flow {
+    chant: d4:4.mp.fof("a").lyric("Ky") f4:8.mp g4:8.mf.episema ' a4:2.mf.mora ||
+    harps: <( d3:8.mp a3:8 d4:8 f4:4 )> ||
+  }
+  loop 5.2s repeats=2 {
+    tape: [d3 a3 e4 f4]:2.6s.p.open_voice [c3 g3 d4 e4]:2.6s.p.open_voice
+  }
+  timeline {
+    chant: d4:1.2s.mp %entry a4:1.5s.mf
+    harps: @entry+250ms [d4 a4 d5]:2.0s.mf.arp
+  }
+  box seed=42 until=@resolve_arch {
+    harps: d5:8.p f5:16 e5:16 a4:8
+  }
+}
+```
+
 ---
 
 ## 14. Pre-Flight Compiler Checklist & Master AI Composer Prompt
 
 ### 14.1 Pre-Flight Verification Checklist
 Before finalizing any `.ten` file, verify these 6 rules:
-1. **Exact Measure Math:** In `4/4` time, every track line and every `<[ v1: ... | v2: ... ]>` voice inside a `measure N { ... }` block sums to **at most `4.0` quarter-note beats (`1.0` whole note)**.
+1. **Exact Measure Math:** In `4/4` time, every track line and every `<[ v1: ... | v2: ... ]>` voice inside a `measure N { ... }` block sums to **at most `4.0` quarter-note beats (`1.0` whole note)** (or use `flow`, `timeline`, `loop`, or `box` when writing unmetered/chronometric music).
 2. **Dotted Duration + Modifier Double-Dot (`..`):** Whenever a dotted duration (`:2.`, `:4.`, `:8.`) is followed by a modifier, write two dots (`a4:2..mp.legato`, never `a4:2.mp`).
 3. **Explicit `style` on Synthesizer Tracks:** Every synthesizer `def` includes `style=synth` (or `style=scsynth|eurorack|daisy|stk|soundpipe`) so it routes to the native 64-bit DSP synthesizer engines rather than acoustic SoundFont fallback.
 4. **No Dangling Empty Track Labels:** Every `trackId:` inside a `measure` block has valid note/rest tokens on the same line before `|`.
-5. **Spectral Inverse Proportionality:** Chords on dense unison or wavefolded synth tracks use `.open_voice` or `.rootless` so lower-midrange overtones do not collide with `sub` tracks.
-6. **Scale Lock Awareness:** Set `scale_lock: false` in `meta @{ ... }` whenever using chromatic parallel chord planing (`.plane("m9")`), `.neg_harm`, or non-12-TET microtonality.
+5. **Spectral Inverse Proportionality & Sub/Mid Crossover:** Chords on dense unison or wavefolded synth tracks use `.open_voice`, `.rootless`, or `.lr4_highpass(100)` so lower-midrange overtones do not collide with dedicated `.lr4_lowpass(100)` `sub` tracks.
+6. **Scale Lock Awareness:** Set `scale_lock: false` in `meta @{ ... }` whenever using chromatic parallel chord planing (`.plane("m9")`), `.neg_harm`, Phrygian b2 drops, or non-12-TET microtonality.
 
 ### 14.2 Copy-Paste Master Prompt for AI Composers (Gemini / Claude / ChatGPT)
 
@@ -620,16 +669,17 @@ Before finalizing any `.ten` file, verify these 6 rules:
 Write a studio-mastered, multi-track musical composition in Tenuto 6.0 DSL (.ten) and return ONLY the code inside a single ```tenuto code block.
 
 Follow these strict Tenuto 6.0 rules:
-1. Wrap the document in `tenuto "6.0" { ... }` with `meta @{ title: "...", tempo: ..., time: "4/4", key: "...", scale: "...", scale_lock: false, sidechain: "..." }`.
+1. Wrap the document in `tenuto "6.0" { ... }` with `meta @{ title: "...", tempo: ..., time: "4/4", key: "...", scale: "...", scale_lock: false, sidechain: "...", sidechain_mode: "ghost_vca" }`.
 2. Define return buses (`return <id> "<Name>" .fx(...)`), tracks (`def <id> "<Name>" style=<standard|synth|scsynth|eurorack|daisy|stk|soundpipe|grid|simpler> patch="<patch>" ...`), and optional group buses (`group <id> "<Name>" tracks=[...] .fx(...)`).
 3. Available patches by engine family:
-   - Studio Synths (`style=synth`): "supersaw", "flutter_pad", "reese_bass", "pluck_lead", "saw_lead", "acid_lead", "riser", "morph_analog_12", "vintage_ladder_8", "hybrid_motor_12", "binaural_hybrid_20", "state_variable_8", "vintage_poly_10", "stepped_wavetable_24", "spectral_hybrid_16", "granular_workstation_80", "tape_nostalgia_pad", "ribbon_cluster_8", "west_coast_200", "cybernetic_eoc", "wavetable", "operator", "collision", "tension", "electric", "granulator".
+   - Studio Synths (`style=synth`): "supersaw", "flutter_pad", "reese_bass", "808_sub", "pluck_lead", "saw_lead", "acid_lead", "riser", "morph_analog_12", "vintage_ladder_8", "hybrid_motor_12", "binaural_hybrid_20", "state_variable_8", "vintage_poly_10", "stepped_wavetable_24", "spectral_hybrid_16", "granular_workstation_80", "tape_nostalgia_pad", "ribbon_cluster_8", "west_coast_200", "cybernetic_eoc", "wavetable", "operator", "collision", "tension", "electric", "granulator".
    - SuperCollider UGen Synths (`style=scsynth` or `style=synth`): "sc:default", "sc:prophet", "sc:tb303", "sc:jp8000", "sc:modal_bell", "sc:klank_resonator", "sc:dx7_brass", "sc:formant_choir", "sc:karplus_pluck", "sc:gendy_stochastic", "sc:pulsar_train", "sc:hoover".
    - Eurorack Plaits/Rings/Clouds (`style=eurorack` or `style=synth`): "mi:plaits_va", "mi:plaits_waveshaper", "mi:plaits_fm", "mi:plaits_grain", "mi:plaits_additive", "mi:plaits_swarm", "mi:plaits_chord", "mi:plaits_speech", "mi:plaits_karplus", "mi:plaits_modal", "mi:rings_sympathetic", "mi:clouds_texture".
    - DaisySP & Stanford STK Physical Waveguides (`style=daisy` or `style=stk`): "daisy:vosim", "daisy:formant", "daisy:harmonic", "daisy:variable_saw", "daisy:zosc", "daisy:string_voice", "daisy:modal_voice", "daisy:drip", "stk:flute", "stk:clarinet", "stk:blown_bottle", "stk:brass", "stk:bowed", "stk:sitar", "stk:stif_karp", "stk:banded_wg".
    - Soundpipe / Csound DSP (`style=soundpipe`): "sp:fof_choir", "sp:gbuzz", "sp:pdhalf", "sp:widesaw", "sp:bar_model", "sp:drip_water", "sp:bitcrush_lead", "sp:jitter_pad".
    - Acoustic/Orchestral (`style=standard`): "salamander_grand", "electric_piano_1", "harpsichord", "violin", "viola", "cello", "contrabass", "string_ensemble_1", "orchestral_harp", "flute", "oboe", "clarinet", "french_horn", "trumpet", "trombone", "tuba", "choir_aahs", "voice_oohs", "timpani".
    - Drum Rack (`style=grid`): "tenuto_808_kit" (tokens: k, s, cp, rim, h, ch, oh, lt, mt, ht, cr, rd).
-4. Available `.fx(...)` processors: "eq_eight", "auto_filter", "compressor", "glue_compressor", "multiband_dynamics", "drum_buss", "roar", "saturator", "gated_reverb", "tape_degrade", "hybrid_reverb", "echo", "reverb", "delay", "chorus", "vocoder", "spectral_resonator", "utility", "limiter", "signalsmith_reverb", "signalsmith_stretch", "signalsmith_chorus", "aw_galactic", "aw_totape6", "aw_console7", "aw_pressure4", "dattorro_plate", "paulstretch", "chow_tape", "transformer_color_adc", "dual_bus_silk_sum", "fet_fast_limiter", "vari_mu_tube_comp", "mastering_clip_limiter", "spectral_pitch_harmonizer", "true_stereo_hall_reverb".
-5. CRITICAL MEASURE MATH: In 4/4 time, every track/voice line inside a single `measure N { ... }` block MUST sum to exactly 4.0 quarter-note beats (:1 = 4 beats, :2. = 3 beats, :2 = 2 beats, :4. = 1.5 beats, :4 = 1 beat, :8 = 0.5 beats, :16 = 0.25 beats). When attaching a modifier to a dotted duration, always write two dots (e.g. `a4:2..mp.legato`). You can also use pattern combinators `repeat N { ... }`, `fast N { ... }`, `slow N { ... }`, and `rev { ... }`.
-6. Apply Spectral Inverse Proportionality: use `.open_voice` or `.rootless` on dense synth chords, and animate sustained notes using intra-note windowed & physical-modeling modifiers: `.detune(70%, 0.15..0.90)`, `.detune([68, 40, 18])`, `.detune_cents(-16c, 0.15..0.90)`, `.filter(900, 3400)`, `.glide(200ms)`, `.vowel("oh", "ooh", 0.2)`, `.wow_flutter(5, 0.42, 2.5, 9.5)`, `.swarm([0.2, 3.2, 0.4])`, `.fold(75%)`, `.lpg("both", 380ms)`, `.eoc_cycle(5)`, `.plane("m9")`, `.neg_harm`, `.ratchet(3, "up")`, `.ply(2)`, `.degrade(25%)`, `.squeeze(90%)`, `.bend_voice(1, 50c, 0.2..0.8)`, `.binaural(14c)`, `.spin(0.8)`, `.timbre(72%)`, `.harmonics(65%)`, `.structure(68%)`, `.damping(82%)`, `.jawari(75%)`, `.breath(65%)`, `.jet(54%)`, `.bow(75%, 35%)`, `.pdhalf(78%)`, `.gbuzz(72%)`, `.fof("a")`, `.rlpf(2400, 1.8)`, `.dfm1(1800, 2.6)`, `.moog_ff(2200, 2.2)`, `.klank("bell", 80%)`, `.galactic(45%)`, `.dattorro(38%)`, `.paulstretch(4.0)`, `.totape(50%)`, `.fdn_reverb(40%)`.
+4. Available `.fx(...)` processors: "eq_eight", "auto_filter", "compressor", "glue_compressor", "multiband_dynamics", "ott", "disperser", "freq_shifter", "chord_resonator", "lr4_crossover", "drum_buss", "roar", "saturator", "gated_reverb", "tape_degrade", "hybrid_reverb", "echo", "reverb", "delay", "chorus", "vocoder", "spectral_resonator", "utility", "limiter", "signalsmith_reverb", "signalsmith_stretch", "signalsmith_chorus", "aw_galactic", "aw_totape6", "aw_console7", "aw_pressure4", "dattorro_plate", "paulstretch", "chow_tape", "transformer_color_adc", "dual_bus_silk_sum", "fet_fast_limiter", "vari_mu_tube_comp", "mastering_clip_limiter", "spectral_pitch_harmonizer", "true_stereo_hall_reverb".
+5. CRITICAL MEASURE & NON-MEASURE RULES: In 4/4 time, every track/voice line inside `measure N { ... }` MUST sum to 4.0 quarter-note beats (:1 = 4 beats, :2. = 3 beats, :2 = 2 beats, :4. = 1.5 beats, :4 = 1 beat, :8 = 0.5 beats, :16 = 0.25 beats). When attaching a modifier to a dotted duration, always write two dots (e.g. `a4:2..mp.legato`). For unmetered or chronometric passages, use `flow { ... }`, `timeline { ... }`, `loop 5.2s repeats=2 { ... }`, or `box seed=42 until=@cue { ... }` with `:350ms`/`:2.5s`/`:open`, `%anchor`/`@anchor+250ms`, and `<( ... )>` sustain-liaisons.
+6. Apply Spectral Inverse Proportionality: use `.open_voice` or `.rootless` on dense synth chords, and animate sustained notes using intra-note windowed, Dubstep & physical-modeling modifiers: `.detune(70%, 0.15..0.90)`, `.filter(900, 3400)`, `.glide(200ms)`, `.vowel("oh", "ooh", 0.2)`, `.wow_flutter(5, 0.42, 2.5, 9.5)`, `.swarm([0.2, 3.2, 0.4])`, `.fold(75%)`, `.lpg("both", 380ms)`, `.eoc_cycle(5)`, `.plane("m9")`, `.neg_harm`, `.ratchet(3, "up")`, `.ply(2)`, `.degrade(25%)`, `.disperser(24, 220, 75%)`, `.freq_shift(45, 55%)`, `.chord_res("F", "min9", 85%)`, `.lr4_lowpass(100)`, `.lr4_highpass(100)`, `.timbre(72%)`, `.structure(68%)`, `.damping(82%)`, `.jawari(75%)`, `.breath(65%)`, `.jet(54%)`, `.pdhalf(78%)`, `.gbuzz(72%)`, `.fof("a")`, `.rlpf(2400, 1.8)`, `.dfm1(1800, 2.6)`, `.galactic(45%)`, `.dattorro(38%)`, `.paulstretch(4.0)`, `.totape(50%)`, `.fdn_reverb(40%)`.
+```

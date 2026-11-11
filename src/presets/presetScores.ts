@@ -1413,6 +1413,108 @@ export const PRESET_SCORES: PresetScore[] = [
 }`,
   },
   {
+    id: 'dubstep_hybrid_showcase',
+    title: 'Algorithmic Dubstep Hybrid Drop (Brostep / Color Bass)',
+    genre: '150 BPM Dubstep',
+    code: `tenuto "6.0" {
+  meta @{
+    title: "Algorithmic Dubstep Hybrid Drop",
+    tempo: 150,
+    time: "4/4",
+    key: "F",
+    scale: "phrygian",
+    scale_lock: false,
+    sidechain: "drums",
+    sidechain_mode: "ghost_vca"
+  }
+
+  def sub "Phase-Locked Sub" style=synth patch="808_sub" group="bass_bus" vol=94 pan=0.0
+    .fx(lr4_crossover, @{ freq_hz: 100, mode: "lowpass", mix: 1.0 })
+
+  def growl "FM Growl Mid-Bass" style=synth patch="operator" group="bass_bus" vol=90 pan=-0.08 cutoff=2400 resonance=1.6
+    .fx(lr4_crossover, @{ freq_hz: 100, mode: "highpass", mix: 1.0 })
+    .fx(disperser, @{ stages: 24, freq: 210, pinch: 0.72, mix: 1.0 })
+    .fx(freq_shifter, @{ shift_hz: 38, sideband: "upper", mix: 0.45 })
+    .fx(ott, @{ depth: 0.72, time: 1.0, out_gain_db: 1.8 })
+
+  def color_chord "Color Bass Resonator" style=synth patch="wavetable" group="bass_bus" vol=86 pan=0.10 cutoff=4600
+    .fx(lr4_crossover, @{ freq_hz: 100, mode: "highpass", mix: 1.0 })
+    .fx(chord_resonator, @{ root: "F", chord: "min9", feedback: 0.88, mix: 0.78 })
+    .fx(ott, @{ depth: 0.65, time: 0.9, out_gain_db: 1.5 })
+
+  def drums "Half-Time Heavy Kit" style=grid patch="tenuto_808_kit" vol=98
+    .fx(drum_buss, @{ drive: 0.42, crunch: 0.30, boom_amount: 0.38 })
+
+  group bass_bus "Dubstep Bass Bus" tracks=[sub, growl, color_chord]
+    .fx(glue_compressor, @{ threshold: -10, ratio: 4.0, mix: 0.85 })
+    .fx(mastering_clip_limiter, @{ ceiling: -0.3, gain_db: 1.8, odd_even_thd: 0.25 })
+
+  measure 1 {
+    sub:         f1:4.ff f1:8.f r:8 r:8 f1:8.ff gb1:4.f |
+    growl:       f2:4.ff.vowel("oh", "ah", 2.0).disperser(24, 220, 75%) f2:8.f.freq_shift(55, 50%) r:8 r:8 r:8 r:4 |
+    color_chord: r:4 r:8 r:8 r:8 f2:8.ff.chord_res("F", "min9", 88%) [gb2 db3 f3 ab3]:4.ff.open_voice |
+    drums:       <[ v1: k:4 r:4 r:4 r:8 k:8 | v2: r:2 s:4 r:4 | v3: h:8 h:8 h:8 oh:8 r:8 h:8 h:8 h:8 ]>
+  }
+
+  measure 2 {
+    sub:         f1:8.ff f1:8.f eb1:4.ff r:8 f1:8.ff ab1:8.f gb1:8.ff |
+    growl:       f2:8.ff.ratchet(2, "up") f2:8.f eb2:4.ff.filter(420, 3800) r:8 r:8 ab2:8.f.freq_shift(-42, 55%) r:8 |
+    color_chord: r:2 r:8 f2:8.ff.chord_res("F", "min11", 90%) r:8 gb2:8.ff.chord_res("Gb", "maj7", 86%) |
+    drums:       <[ v1: k:4 r:8 k:8 r:2 | v2: r:2 s:4 r:8 cp:8 | v3: (h:8 h:8 h:8):3/2 h:8 h:8 r:8 h:8 oh:8 ]>
+  }
+}`,
+  },
+  {
+    id: 'cathedral_tape_gesture_non_measure',
+    title: 'Cathedral, Tape & Gesture (Non-Measure Multi-Paradigm)',
+    genre: 'Free / Chronometric',
+    code: `tenuto "6.0" {
+  meta @{
+    title: "Cathedral, Tape & Gesture",
+    tempo: 72,
+    time: "4/4",
+    key: "D",
+    scale: "dorian",
+    scale_lock: false
+  }
+
+  def chant "Solesmes Choir" style=soundpipe patch="sp:fof_choir" vol=86 pan=-0.12
+    .fx(dattorro_plate, @{ decay: 0.86, damping: 0.26, mix: 0.52 })
+
+  def harps "Prélude Non Mesuré" style=standard patch="harpsichord" vol=82 pan=0.16
+    .fx(signalsmith_reverb, @{ decay: 3.6, damp_hz: 5400, mix: 0.42 })
+
+  def tape1 "Eno Tape Loop A" style=synth patch="warm_pad" vol=78 pan=-0.28 cutoff=1800
+    .fx(chow_tape, @{ drive: 0.42, sat: 0.5, gap_hz: 5200, mix: 1.0 })
+
+  def krell "Buchla EOC Gesture" style=eurorack patch="mi:plaits_modal" vol=76 pan=0.25 structure=70 damping=82
+    .fx(aw_galactic, @{ replace: 0.65, brightness: 0.55, detune: 0.35, mix: 0.48 })
+
+  cue resolve_arch "Cathedral Resolution" at 13.5s
+
+  %% I. Unmetered Chant & Baroque Sustain-Liaison
+  flow {
+    chant: d4:4.mp.fof("a").lyric("Ky") f4:8.mp.fof("i") g4:8.mf.episema.fof("e") ' a4:4.mf.mora.fof("o") ||
+    harps: <( d3:8.mp a3:8 d4:8 f4:8 a4:4 )> ||
+  }
+
+  %% II. Incommensurable Ambient Tape Loop & Self-Cycling EOC Voice
+  loop 3.6s repeats=2 {
+    tape1: [d3 a3 e4 f4]:1.8s.p.open_voice [c3 g3 d4 e4]:1.8s.p.open_voice
+  }
+
+  %% III. Chronometric Anchor DAG & Seeded Aleatoric Box
+  timeline {
+    krell: d4:600ms.mp.timbre(68%) %bell_hit a4:800ms.mf.structure(74%)
+    chant: @bell_hit+250ms [d4 a4 d5]:1.2s.mf.fof("a").cresc
+  }
+
+  box seed=42 until=@resolve_arch {
+    harps: d5:8.p f5:16 e5:16 a4:8 c5:8
+  }
+}`,
+  },
+  {
     id: 'minimal_sketch',
     title: 'Minimal Piano Sketch (Default)',
     genre: '120 BPM',

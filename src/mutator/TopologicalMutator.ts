@@ -53,6 +53,40 @@ export interface MixerASTMutation {
 const SHARP_NOTES = ['c', 'c#', 'd', 'd#', 'e', 'f', 'f#', 'g', 'g#', 'a', 'a#', 'b'];
 const FLAT_NOTES = ['c', 'db', 'd', 'eb', 'e', 'f', 'gb', 'g', 'ab', 'a', 'bb', 'b'];
 
+function gcdInt(a: number, b: number): number {
+  return b === 0 ? a : gcdInt(b, a % b);
+}
+
+/**
+ * Complexity-Penalized Farey-Sequence Rational Snapping (`v5.7.0`):
+ * Minimizes `|x - p/q| + lambda * q` over clean musical denominators
+ * `D = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32}` (`lambda = 5e-4`) so proportional `flow`
+ * drags never produce pathological fractions like `37/128`.
+ */
+export function snapFareyRational(
+  valWhole: number,
+  lambda: number = 5e-4
+): { numerator: number; denominator: number } {
+  const cleanDenominators = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32];
+  const safeVal = Math.max(1 / 32, valWhole);
+  let bestNum = 1;
+  let bestDen = 4;
+  let bestCost = Infinity;
+
+  for (const q of cleanDenominators) {
+    const p = Math.max(1, Math.round(safeVal * q));
+    const cost = Math.abs(safeVal - p / q) + lambda * q;
+    if (cost < bestCost) {
+      bestCost = cost;
+      bestNum = p;
+      bestDen = q;
+    }
+  }
+
+  const div = gcdInt(Math.abs(bestNum), Math.abs(bestDen));
+  return { numerator: bestNum / div, denominator: bestDen / div };
+}
+
 export class TopologicalMutator {
   private temporalEngine: TemporalEngine;
   private pitchEngine: PitchEngine;
@@ -81,6 +115,19 @@ export class TopologicalMutator {
       }
     }
     return { numerator: bestNum, denominator: bestDen };
+  }
+
+  /**
+   * Complexity-Penalized Farey-Sequence Rational Snapping (`v5.7.0`):
+   * Minimizes `|x - p/q| + lambda * q` over clean musical denominators
+   * `D = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32}` (`lambda = 5e-4`) so proportional `flow`
+   * drags never produce pathological fractions like `37/128`.
+   */
+  public snapFareyRational(
+    valWhole: number,
+    lambda: number = 5e-4
+  ): { numerator: number; denominator: number } {
+    return snapFareyRational(valWhole, lambda);
   }
 
   /**
@@ -128,7 +175,7 @@ export class TopologicalMutator {
         const isDottedDuration =
           core === null &&
           current.includes(':') &&
-          (nextChar === '' || nextChar === '.' || nextChar === '*');
+          (nextChar === '' || nextChar === '.' || nextChar === '*' || /\d/.test(nextChar));
 
         if (isDottedDuration) {
           current += ch;
@@ -187,7 +234,8 @@ export class TopologicalMutator {
     rawToken: string,
     deltaWidth: number,
     zScale: number,
-    fallbackDuration?: { numerator: number; denominator: number }
+    fallbackDuration?: { numerator: number; denominator: number },
+    referenceBpm: number = 120
   ): string {
     const { pitchPart, durationPart, modifiers, hasTie } = this.decomposeToken(rawToken);
 
@@ -195,14 +243,34 @@ export class TopologicalMutator {
       throw new Error(`Invalid token format, missing duration: ${rawToken}`);
     }
 
-    const { numerator: N1, denominator: D1 } = durationPart
-      ? this.temporalEngine.parseDuration(':' + durationPart)
+    const parsedDur = durationPart ? this.temporalEngine.parseDuration(':' + durationPart) : null;
+    const dragRatio = deltaWidth / zScale;
+
+    // Chronometric wall-clock duration resize (`:350ms`, `:4.5s`, `:2m`, `:open`)
+    if (parsedDur && parsedDur.timebase === 'seconds' && parsedDur.chronoSeconds) {
+      const origSec =
+        parsedDur.chronoSeconds.numerator / Math.max(1, parsedDur.chronoSeconds.denominator);
+      const secPerWhole = 240 / Math.max(20, referenceBpm || 120);
+      const nextSec = Math.max(0.02, origSec + dragRatio * secPerWhole);
+      const preferMs = durationPart ? /ms$/i.test(durationPart) && nextSec < 2.0 : nextSec < 1.0;
+      const newChronoPart = preferMs
+        ? `${Math.max(20, Math.round(nextSec * 1000))}ms`
+        : `${Number(nextSec.toFixed(3))}s`;
+      return this.recomposeToken({
+        pitchPart,
+        durationPart: newChronoPart,
+        modifiers,
+        hasTie,
+      });
+    }
+
+    const { numerator: N1, denominator: D1 } = parsedDur
+      ? parsedDur
       : {
           numerator: fallbackDuration!.numerator || 1,
           denominator: fallbackDuration!.denominator || 4,
         };
 
-    const dragRatio = deltaWidth / zScale;
     const { numerator: N2, denominator: D2 } = this.approximateFraction(dragRatio, 128);
 
     let newNum = N1 * D2 + N2 * D1;

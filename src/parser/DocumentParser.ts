@@ -1,6 +1,6 @@
 import { ASTSerializer, AtomicEvent, WarpMode } from './ASTSerializer';
 import { applyTemperamentAndMasterTune, parseKeyRootSemitone } from './PitchEngine';
-import { TemporalResult } from './TemporalEngine';
+import { TemporalResult, parseChronometricLiteralToSeconds } from './TemporalEngine';
 import { AutomationLane, compileAutomationLanes } from '../audio/AutomationEngine';
 import { ContinuousSynthEngine } from '../audio/synths/ContinuousSynthEngine';
 import { playbackDiag } from '../audio/PlaybackDiagnostics';
@@ -131,6 +131,21 @@ export interface GrooveDefinition {
   velocityPercent: number;
 }
 
+export interface CueDefinition {
+  id: string;
+  name: string;
+  atSeconds?: number;
+  atWhole?: number;
+  anchorRef?: string;
+}
+
+export interface RubatoSegment {
+  startWhole: number;
+  endWhole: number;
+  b0: number;
+  b1: number;
+}
+
 export interface ScoreMeta {
   title: string;
   tempo: number;
@@ -147,8 +162,12 @@ export interface ScoreMeta {
   crossfader?: number;
   sidechain: string | null;
   sidechainTap?: 'pre_fx' | 'post_fx' | 'post_mixer' | string;
+  sidechainMode?: 'standard' | 'ghost_vca' | string;
   autoPadVoices: boolean;
   tempoMap?: Array<{ startWhole: number; tempo: number }>;
+  rubato?: RubatoSegment[];
+  cues?: CueDefinition[];
+  anchors?: Record<string, number>;
 }
 
 export interface CompilerDiagnostic {
@@ -220,7 +239,7 @@ export class DocumentParser {
     const rawLines = cleanSource.replace(/\r\n?/g, '\n').split('\n');
     const folded: string[] = [];
     const topLevelStartRegex =
-      /^(?:tenuto|meta|def|def_return|return|group|groove|locator|measure|scene|clip|macro|var|\$[a-zA-Z0-9_]+)(?=\s+(?!=)|\{|$)|^\}/i;
+      /^(?:tenuto|meta|def|def_return|return|group|groove|locator|cue|measure|flow|timeline|loop|box|scene|clip|macro|var|\$[a-zA-Z0-9_]+)(?=\s+(?!=)|\{|"|$)|^\}/i;
 
     for (const rawLine of rawLines) {
       const trimmed = rawLine.trim();
@@ -248,6 +267,8 @@ export class DocumentParser {
     return (
       /\btenuto\b/i.test(cleaned) ||
       /\bmeasure\s+\d+/i.test(cleaned) ||
+      /\b(?:flow|timeline|loop|box)\b[^{]*\{/i.test(cleaned) ||
+      /\bcue\s+[a-zA-Z0-9_]+/i.test(cleaned) ||
       /\bscene\s+\d+/i.test(cleaned) ||
       /\bclip\s+[a-zA-Z0-9_]+/i.test(cleaned) ||
       /\bgroup\s+[a-zA-Z0-9_]+/i.test(cleaned) ||
@@ -389,8 +410,8 @@ export class DocumentParser {
       if (!inQuotes) {
         if (ch === '[') bracketDepth++;
         else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
-        else if (ch === '(') parenDepth++;
-        else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+        else if (ch === '(' && stream[i - 1] !== '<') parenDepth++;
+        else if (ch === ')' && stream[i + 1] !== '>') parenDepth = Math.max(0, parenDepth - 1);
         else if (ch === '{') braceDepth++;
         else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
       }
@@ -424,8 +445,25 @@ export class DocumentParser {
       }
     }
 
+    // Normalize Couperin sustain-liaison brackets `<(` and `)>` so they tokenize cleanly even without spaces
+    const liaisonExpanded: string[] = [];
+    for (const rawTok of merged) {
+      let rest = rawTok;
+      while (rest.startsWith('<(') && rest.length > 2) {
+        liaisonExpanded.push('<(');
+        rest = rest.slice(2);
+      }
+      const trailingCloses: string[] = [];
+      while (rest.endsWith(')>') && rest.length > 2) {
+        trailingCloses.push(')>');
+        rest = rest.slice(0, -2);
+      }
+      if (rest) liaisonExpanded.push(rest);
+      liaisonExpanded.push(...trailingCloses);
+    }
+
     const finalTokens: string[] = [];
-    for (const tok of merged) {
+    for (const tok of liaisonExpanded) {
       const fusedMatch = tok.match(
         /^([a-gA-G][#b]*[0-9]*:[0-9.]+(?:\.(?:pp|p|mp|mf|f|ff|sfz|stacc|staccato|ten|tenuto|marc|accent|legato|vib|trem|pizz|ped|fp|fermata|trill|mordent|cresc|crescendo|dim|diminuendo))+?)([a-gA-G][#b]*[0-9]+:[0-9.].*)$/
       );
@@ -459,11 +497,43 @@ export class DocumentParser {
     voiceId: string,
     measureStartTime: { numerator: number; denominator: number },
     macros: Map<string, string[]>,
-    skipInvalidTokens: boolean = false
-  ): { events: AtomicEvent[]; totalDuration: { numerator: number; denominator: number } } {
+    skipInvalidTokens: boolean = false,
+    nonMeasureOpts?: {
+      containerType?: AtomicEvent['containerType'];
+      baseStartSec?: number;
+      referenceTempo?: number;
+      anchorDefsOut?: Array<{
+        id: string;
+        baseWhole: number;
+        baseSec: number;
+        deltaWholeFromRef: number;
+        deltaSecFromRef: number;
+        refAnchorId?: string;
+      }>;
+      anchorBoundEventsOut?: Array<{
+        event: AtomicEvent;
+        refAnchorId: string;
+        deltaWholeFromRef: number;
+        deltaSecFromRef: number;
+      }>;
+    }
+  ): {
+    events: AtomicEvent[];
+    totalDuration: { numerator: number; denominator: number };
+    totalChronoSec: number;
+  } {
     const events: AtomicEvent[] = [];
     let cursorTime = { ...measureStartTime };
     let voiceDuration = { numerator: 0, denominator: 1 };
+    const refBpm = nonMeasureOpts?.referenceTempo || 120;
+    const secPerWhole = 240 / Math.max(20, refBpm);
+    const containerType = nonMeasureOpts?.containerType || 'measure';
+    const isChronoContainer = containerType === 'timeline' || containerType === 'loop';
+    let chronoCursorSec =
+      nonMeasureOpts?.baseStartSec ??
+      (measureStartTime.numerator / Math.max(1, measureStartTime.denominator)) * secPerWhole;
+    const startChronoBase = chronoCursorSec;
+    (serializer as any).temporalEngine?.setReferenceTempo?.(refBpm);
 
     const expandMacroToken = (token: string, visited: Set<string> = new Set()): string[] => {
       if (token.startsWith('$')) {
@@ -481,7 +551,7 @@ export class DocumentParser {
     const expandedTokens: string[] = [];
     for (let idx = 0; idx < rawTokens.length; idx++) {
       const tok = rawTokens[idx];
-      if (tok === '|') continue;
+      if (tok === '|' && containerType !== 'flow') continue;
 
       const getActiveStickyDenom = (): number => {
         for (let k = expandedTokens.length - 1; k >= 0; k--) {
@@ -595,8 +665,159 @@ export class DocumentParser {
       }
     }
 
+    let activeAnchorRef: {
+      refId: string;
+      refOriginWhole: number;
+      refOriginSec: number;
+      offsetSec: number;
+    } | null = null;
+    let pendingAnchorIdOnNextEvent: string | undefined;
+    let activeLiaisonStartIdx: number | null = null;
+
+    const wholeToRational = (w: number): { numerator: number; denominator: number } => {
+      const clamped = Math.max(0, w);
+      const scale = 1920;
+      const num = Math.round(clamped * scale);
+      const div = this.gcd(num, scale);
+      return { numerator: num / div, denominator: scale / div };
+    };
+
+    const finalizeEmittedEvent = (ev: AtomicEvent, startChronoForEv: number) => {
+      ev.containerType = containerType;
+      if (containerType === 'flow' && ev.duration.timebase !== 'seconds') {
+        ev.duration = { ...ev.duration, timebase: 'beats_pos' };
+      }
+      if (ev.duration.timebase === 'seconds' && ev.duration.chronoSeconds) {
+        ev.durationChronoSec =
+          ev.duration.chronoSeconds.numerator / Math.max(1, ev.duration.chronoSeconds.denominator);
+      }
+      if (isChronoContainer || ev.duration.timebase === 'seconds') {
+        ev.startTimeChronoSec = startChronoForEv;
+      }
+      if (pendingAnchorIdOnNextEvent) {
+        ev.anchorId = pendingAnchorIdOnNextEvent;
+        pendingAnchorIdOnNextEvent = undefined;
+      }
+      if (activeAnchorRef && nonMeasureOpts?.anchorBoundEventsOut) {
+        const curW = ev.startTime
+          ? ev.startTime.numerator / Math.max(1, ev.startTime.denominator)
+          : 0;
+        nonMeasureOpts.anchorBoundEventsOut.push({
+          event: ev,
+          refAnchorId: activeAnchorRef.refId,
+          deltaWholeFromRef:
+            curW - activeAnchorRef.refOriginWhole + activeAnchorRef.offsetSec / secPerWhole,
+          deltaSecFromRef:
+            startChronoForEv - activeAnchorRef.refOriginSec + activeAnchorRef.offsetSec,
+        });
+      }
+    };
+
     for (const token of expandedTokens) {
       try {
+        // 0a. Plainchant / Unmetered Flow BarArticulator (`'`, `|`, `||`) -> zero temporal advance
+        if (token === "'" || token === '|' || token === '||') {
+          if (containerType === 'flow' && events.length > 0) {
+            events[events.length - 1].barArticulator =
+              token === "'"
+                ? 'divisio_minima'
+                : token === '||'
+                  ? 'divisio_finalis'
+                  : 'divisio_maior';
+          }
+          continue;
+        }
+
+        // 0b. Couperin Unmeasured Prelude Sustain-Liaison `<( ... )>`
+        if (token === '<(') {
+          activeLiaisonStartIdx = events.length;
+          continue;
+        }
+        if (token === ')>') {
+          if (activeLiaisonStartIdx !== null && activeLiaisonStartIdx < events.length) {
+            const endWhole = cursorTime.numerator / Math.max(1, cursorTime.denominator);
+            for (let li = activeLiaisonStartIdx; li < events.length; li++) {
+              const lEv = events[li];
+              if (!lEv.startTime || lEv.pitch.isRest || lEv.pitch.isSpacer) continue;
+              const stW = lEv.startTime.numerator / Math.max(1, lEv.startTime.denominator);
+              if (endWhole > stW + 1e-6) {
+                const newDur = wholeToRational(endWhole - stW);
+                lEv.duration = {
+                  ...lEv.duration,
+                  numerator: newDur.numerator,
+                  denominator: newDur.denominator,
+                };
+                if (lEv.startTimeChronoSec !== undefined && chronoCursorSec > lEv.startTimeChronoSec) {
+                  lEv.durationChronoSec = chronoCursorSec - lEv.startTimeChronoSec;
+                }
+              }
+            }
+          }
+          activeLiaisonStartIdx = null;
+          continue;
+        }
+
+        // 0c. Temporal Anchor Declaration `%anchor_id`
+        if (/^%[a-zA-Z_][a-zA-Z0-9_]*$/.test(token)) {
+          const anchorId = token.slice(1);
+          const curW = cursorTime.numerator / Math.max(1, cursorTime.denominator);
+          pendingAnchorIdOnNextEvent = anchorId;
+          if (nonMeasureOpts?.anchorDefsOut) {
+            nonMeasureOpts.anchorDefsOut.push({
+              id: anchorId,
+              baseWhole: curW,
+              baseSec: chronoCursorSec,
+              deltaWholeFromRef: activeAnchorRef
+                ? curW - activeAnchorRef.refOriginWhole + activeAnchorRef.offsetSec / secPerWhole
+                : 0,
+              deltaSecFromRef: activeAnchorRef
+                ? chronoCursorSec - activeAnchorRef.refOriginSec + activeAnchorRef.offsetSec
+                : 0,
+              refAnchorId: activeAnchorRef?.refId,
+            });
+          }
+          continue;
+        }
+
+        // 0d. Temporal Anchor / Chronometric Jump `@4.25s`, `@+250ms`, `@impact`, `@impact+150ms`
+        if (token.startsWith('@') && !token.startsWith('@{')) {
+          const body = token.slice(1);
+          // Relative chronometric shift `@+250ms` or `@-100ms`
+          if (body.startsWith('+') || body.startsWith('-')) {
+            const relSec = parseChronometricLiteralToSeconds(body);
+            if (relSec !== null) {
+              chronoCursorSec = Math.max(0, chronoCursorSec + relSec);
+              const curW = cursorTime.numerator / Math.max(1, cursorTime.denominator);
+              cursorTime = wholeToRational(Math.max(0, curW + relSec / secPerWhole));
+              continue;
+            }
+          }
+          // Absolute chronometric jump `@4.25s`
+          const absSec = parseChronometricLiteralToSeconds(body);
+          if (absSec !== null) {
+            activeAnchorRef = null;
+            chronoCursorSec = (nonMeasureOpts?.baseStartSec ?? 0) + Math.max(0, absSec);
+            cursorTime = wholeToRational(chronoCursorSec / secPerWhole);
+            continue;
+          }
+          // Named anchor reference `@anchor` or `@anchor+250ms` / `@anchor-120ms`
+          const anchorRefMatch = body.match(/^([a-zA-Z_][a-zA-Z0-9_]*)(?:([+-]\d+(?:\.\d+)?(?:us|ms|s|m)))?$/);
+          if (anchorRefMatch) {
+            const refId = anchorRefMatch[1];
+            const offsetSec = anchorRefMatch[2]
+              ? (parseChronometricLiteralToSeconds(anchorRefMatch[2]) ?? 0)
+              : 0;
+            const curW = cursorTime.numerator / Math.max(1, cursorTime.denominator);
+            activeAnchorRef = {
+              refId,
+              refOriginWhole: curW,
+              refOriginSec: chronoCursorSec,
+              offsetSec,
+            };
+            continue;
+          }
+        }
+
         // 1. Euclidean syntax: (c2):3/8 or (k):3/8:16 or k(3,8):16
         const euclidParensMatch = token.match(/^\(([^()\s]+)\):(\d+)\/(\d+)(?::(\d+\.?))?((?:\.[a-zA-Z_].*)?)$/);
         const euclidCallMatch = token.match(/^([a-zA-Z0-9_#b]+)\((\d+)\s*,\s*(\d+)\)(?::(\d+\.?))?((?:\.[a-zA-Z_].*)?)$/);
@@ -826,6 +1047,11 @@ export class DocumentParser {
               : sharedPhysics?.roll && sharedPhysics.roll > 1
                 ? sharedPhysics.roll
                 : 1;
+          const chordStartChrono = chronoCursorSec;
+          for (const cev of chordEvents) {
+            finalizeEmittedEvent(cev, chordStartChrono);
+          }
+
           if (rollSubdiv > 1 && chordDuration && !chordDuration.isGrace) {
             const subNum = chordDuration.numerator;
             const subDen = chordDuration.denominator * rollSubdiv;
@@ -883,6 +1109,14 @@ export class DocumentParser {
           if (chordDuration && !chordDuration.isGrace) {
             cursorTime = this.addFractions(cursorTime, chordDuration);
             voiceDuration = this.addFractions(voiceDuration, chordDuration);
+            if (chordDuration.timebase === 'seconds' && chordDuration.chronoSeconds) {
+              chronoCursorSec +=
+                chordDuration.chronoSeconds.numerator /
+                Math.max(1, chordDuration.chronoSeconds.denominator);
+            } else {
+              chronoCursorSec +=
+                (chordDuration.numerator / Math.max(1, chordDuration.denominator)) * secPerWhole;
+            }
           }
           continue;
         }
@@ -1021,6 +1255,9 @@ export class DocumentParser {
           continue;
         }
 
+        const evStartChrono = chronoCursorSec;
+        finalizeEmittedEvent(ev, evStartChrono);
+
         const ratchetSpec = ev.physics?.ratchet;
         const rollCount =
           ratchetSpec && ratchetSpec.count > 1
@@ -1087,6 +1324,13 @@ export class DocumentParser {
         if (!ev.duration.isGrace) {
           cursorTime = this.addFractions(cursorTime, ev.duration);
           voiceDuration = this.addFractions(voiceDuration, ev.duration);
+          if (ev.duration.timebase === 'seconds' && ev.duration.chronoSeconds) {
+            chronoCursorSec +=
+              ev.duration.chronoSeconds.numerator / Math.max(1, ev.duration.chronoSeconds.denominator);
+          } else {
+            chronoCursorSec +=
+              (ev.duration.numerator / Math.max(1, ev.duration.denominator)) * secPerWhole;
+          }
         }
       } catch (err) {
         playbackDiag.recordParserTokenError(
@@ -1101,8 +1345,16 @@ export class DocumentParser {
       }
     }
 
+    for (const emitted of events) {
+      if (!emitted.containerType) emitted.containerType = containerType;
+    }
+
     this.applyPhraseSwellInterpolation(events);
-    return { events, totalDuration: voiceDuration };
+    return {
+      events,
+      totalDuration: voiceDuration,
+      totalChronoSec: Math.max(0, chronoCursorSec - startChronoBase),
+    };
   }
 
   /**
@@ -1304,6 +1556,9 @@ export class DocumentParser {
       if (typeof parsedMeta.sidechain === 'string') meta.sidechain = parsedMeta.sidechain;
       if (typeof parsedMeta.sidechain_tap === 'string') {
         meta.sidechainTap = parsedMeta.sidechain_tap.toLowerCase();
+      }
+      if (typeof parsedMeta.sidechain_mode === 'string') {
+        meta.sidechainMode = parsedMeta.sidechain_mode.toLowerCase();
       }
       if (typeof parsedMeta.auto_pad_voices === 'boolean') meta.autoPadVoices = parsedMeta.auto_pad_voices;
     }
@@ -1561,8 +1816,9 @@ export class DocumentParser {
       denominator: capDen / capDiv,
     };
 
-    // 5d. Extract Arrangement Locators:
-    // Either `locator "Drop" at measure 17` or `locator drop_id "Drop" measure=17`
+    // 5d. Extract Arrangement Locators & Cue Landmarks:
+    // Either `locator "Drop" at measure 17` or `cue climax "Climax" at 45s` / `at measure 9` / `at @anchor`
+    const cues: CueDefinition[] = [];
     for (const rawLine of lines) {
       const line = rawLine.trim();
       const locAtMatch = line.match(/^locator\s+(?:([a-zA-Z0-9_]+)\s+)?"([^"]+)"\s+(?:at\s+)?measure\s*=?\s*(\d+)/i);
@@ -1572,8 +1828,38 @@ export class DocumentParser {
         const measureNumber = Math.max(1, parseInt(locAtMatch[3], 10));
         const startWhole = (measureNumber - 1) * (measureCapacity.numerator / measureCapacity.denominator);
         locators.push({ id, name, measureNumber, startWhole });
+        continue;
+      }
+
+      const cueMatch = line.match(
+        /^cue\s+([a-zA-Z0-9_]+)\s*(?:"([^"]*)")?\s+(?:at\s+)?(@[a-zA-Z0-9_]+|measure\s+\d+|[0-9]+(?:\.[0-9]+)?(?:us|ms|s|m))/i
+      );
+      if (cueMatch) {
+        const id = cueMatch[1];
+        const name = cueMatch[2] || id;
+        const targetRaw = cueMatch[3].trim();
+        const secPerWhole = 240 / Math.max(20, meta.tempo || 120);
+        if (targetRaw.startsWith('@')) {
+          cues.push({ id, name, anchorRef: targetRaw.slice(1) });
+        } else if (/^measure\s+(\d+)/i.test(targetRaw)) {
+          const mNum = Math.max(1, parseInt(targetRaw.replace(/^measure\s+/i, ''), 10));
+          const stW = (mNum - 1) * (measureCapacity.numerator / measureCapacity.denominator);
+          cues.push({ id, name, atWhole: stW, atSeconds: stW * secPerWhole });
+          locators.push({ id, name, measureNumber: mNum, startWhole: stW });
+        } else {
+          const atSec = parseChronometricLiteralToSeconds(targetRaw) ?? 0;
+          const stW = atSec / secPerWhole;
+          cues.push({ id, name, atSeconds: atSec, atWhole: stW });
+          locators.push({
+            id,
+            name,
+            measureNumber: Math.max(1, Math.floor(stW) + 1),
+            startWhole: stW,
+          });
+        }
       }
     }
+    if (cues.length > 0) meta.cues = cues;
 
     // 6. Parse measure blocks and maintain per-track/voice sticky serializers across measures
     const tuningConfig = {
@@ -1595,6 +1881,21 @@ export class DocumentParser {
       }
       return trackSerializers.get(key)!;
     };
+
+    const anchorDefsCollected: Array<{
+      id: string;
+      baseWhole: number;
+      baseSec: number;
+      deltaWholeFromRef: number;
+      deltaSecFromRef: number;
+      refAnchorId?: string;
+    }> = [];
+    const anchorBoundEventsCollected: Array<{
+      event: AtomicEvent;
+      refAnchorId: string;
+      deltaWholeFromRef: number;
+      deltaSecFromRef: number;
+    }> = [];
 
     const measureHeaderRegex = /\bmeasure\s+(\d+)(?:\s*-\s*(\d+))?\s*\{/gi;
     let measureMatch: RegExpExecArray | null;
@@ -1645,7 +1946,7 @@ export class DocumentParser {
           continue;
         }
         const isDirectiveOrTrack =
-          /^(?:meta\b|locator\b|[a-zA-Z0-9_]+[ \t]*:)/i.test(trimmed);
+          /^(?:meta\b|locator\b|cue\b|[a-zA-Z0-9_]+[ \t]*:)/i.test(trimmed);
         if (
           bracketBalance === 0 &&
           !isDirectiveOrTrack &&
@@ -1705,7 +2006,13 @@ export class DocumentParser {
                 voiceId,
                 measureStartTime,
                 macros,
-                true
+                true,
+                {
+                  containerType: 'measure',
+                  referenceTempo: meta.tempo,
+                  anchorDefsOut: anchorDefsCollected,
+                  anchorBoundEventsOut: anchorBoundEventsCollected,
+                }
               );
               allEvents.push(...events);
               if (
@@ -1733,7 +2040,13 @@ export class DocumentParser {
               'v1',
               measureStartTime,
               macros,
-              true
+              true,
+              {
+                containerType: 'measure',
+                referenceTempo: meta.tempo,
+                anchorDefsOut: anchorDefsCollected,
+                anchorBoundEventsOut: anchorBoundEventsCollected,
+              }
             );
             allEvents.push(...events);
             if (
@@ -1757,6 +2070,28 @@ export class DocumentParser {
         currentScoreTime = this.addFractions(measureStartTime, effectiveMeasureAdvance);
       }
     }
+
+    // 6b. Parse Non-Measure Containers (`flow`, `timeline`, `loop`, `box`)
+    currentScoreTime = this.parseNonMeasureContainers(
+      cleanSource,
+      meta,
+      defsMap,
+      trackVolumes,
+      tuningConfig,
+      macros,
+      currentScoreTime,
+      allEvents,
+      anchorDefsCollected,
+      anchorBoundEventsCollected
+    );
+
+    // 6c. Topological DAG Resolution for Cross-Track `%anchor` / `@anchor` Dependencies
+    this.resolveTemporalAnchorsDAG(
+      meta,
+      anchorDefsCollected,
+      anchorBoundEventsCollected,
+      diagnostics
+    );
 
     // 7. Parse standalone Session/Arrangement `clip` blocks:
     // clip <id> "<Name>" track=<trackId> scene=<N> bars=<B> follow=@{...} { ... }
@@ -2348,5 +2683,598 @@ export class DocumentParser {
     }
 
     return merged;
+  }
+
+  private wholeNumberToFraction(w: number): { numerator: number; denominator: number } {
+    const clamped = Math.max(0, w);
+    const scale = 1920;
+    const num = Math.round(clamped * scale);
+    const div = this.gcd(num, scale);
+    return { numerator: num / div, denominator: scale / div };
+  }
+
+  private hashDeterministicSeed(str: string): number {
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return (h >>> 0) / 4294967296;
+  }
+
+  private parseNonMeasureContainers(
+    cleanSource: string,
+    meta: ScoreMeta,
+    defsMap: Map<string, TrackDefinition>,
+    trackVolumes: Map<string, number>,
+    tuningConfig: any,
+    macros: Map<string, string[]>,
+    initialScoreTime: { numerator: number; denominator: number },
+    allEvents: AtomicEvent[],
+    anchorDefsCollected: Array<{
+      id: string;
+      baseWhole: number;
+      baseSec: number;
+      deltaWholeFromRef: number;
+      deltaSecFromRef: number;
+      refAnchorId?: string;
+    }>,
+    anchorBoundEventsCollected: Array<{
+      event: AtomicEvent;
+      refAnchorId: string;
+      deltaWholeFromRef: number;
+      deltaSecFromRef: number;
+    }>
+  ): { numerator: number; denominator: number } {
+    let currentScoreTime = { ...initialScoreTime };
+    const baseTempo = Math.max(20, meta.tempo || 120);
+    const secPerWhole = 240 / baseTempo;
+
+    const containerRegex =
+      /(?:^|[\r\n;{}])[ \t]*(flow|timeline|loop|box)\b((?:@\{[^}]*\}|"[^"\r\n]*"|[^{\r\n])*)\{/g;
+    let match: RegExpExecArray | null;
+    let syntheticBlockIndex = 100;
+
+    while ((match = containerRegex.exec(cleanSource)) !== null) {
+      const kind = match[1] as 'flow' | 'timeline' | 'loop' | 'box';
+      const rawHeader = (match[2] || '').trim();
+      const titleMatch = rawHeader.match(/"([^"]*)"/);
+      const blockName = titleMatch ? titleMatch[1] : `${kind}_${syntheticBlockIndex}`;
+      const dictMatch = rawHeader.match(/@\{([^}]*)\}/);
+      const headerDict: Record<string, any> = dictMatch ? this.parseDictionary(dictMatch[1]) : {};
+
+      // Also parse inline header attributes (e.g., `loop 5.3s repeats=4`, `box seed=77 until=@stop_cue`)
+      const strippedInline = rawHeader
+        .replace(/@\{[^}]*\}/g, ' ')
+        .replace(/"[^"]*"/g, ' ')
+        .trim();
+      if (strippedInline) {
+        const kvRegex = /([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*([^\s]+)/g;
+        let kv: RegExpExecArray | null;
+        while ((kv = kvRegex.exec(strippedInline)) !== null) {
+          const k = kv[1].trim();
+          const vRaw = kv[2].trim();
+          if (headerDict[k] === undefined) {
+            headerDict[k] = !isNaN(Number(vRaw)) ? Number(vRaw) : vRaw;
+          }
+        }
+        const withoutKv = strippedInline.replace(/[a-zA-Z_][a-zA-Z0-9_]*\s*=\s*[^\s]+/g, ' ').trim();
+        if (withoutKv) {
+          const posChrono = parseChronometricLiteralToSeconds(withoutKv.split(/\s+/)[0]);
+          if (posChrono !== null && Number.isFinite(posChrono)) {
+            if (kind === 'loop' && headerDict.cycle === undefined) {
+              headerDict.cycle = posChrono;
+            } else if (kind === 'box' && headerDict.duration === undefined) {
+              headerDict.duration = posChrono;
+            }
+          }
+        }
+      }
+
+      const bodyStartIdx = match.index + match[0].length;
+      let braceDepth = 1;
+      let cursor = bodyStartIdx;
+      let inQuotes = false;
+
+      while (cursor < cleanSource.length && braceDepth > 0) {
+        const ch = cleanSource[cursor];
+        if (ch === '"' && cleanSource[cursor - 1] !== '\\') inQuotes = !inQuotes;
+        else if (!inQuotes) {
+          if (ch === '{') braceDepth++;
+          else if (ch === '}') braceDepth--;
+        }
+        cursor++;
+      }
+
+      const rawBody = cleanSource.slice(bodyStartIdx, cursor - 1);
+      containerRegex.lastIndex = Math.max(0, cursor - 1);
+      syntheticBlockIndex++;
+
+      // Resolve explicit `start:` in headerDict (`0s`, `12.5s`, or default to sequential `currentScoreTime`)
+      let blockStartWhole = { ...currentScoreTime };
+      let blockStartSec =
+        (currentScoreTime.numerator / Math.max(1, currentScoreTime.denominator)) * secPerWhole;
+      if (headerDict.start !== undefined) {
+        const parsedStartSec =
+          typeof headerDict.start === 'number'
+            ? headerDict.start
+            : parseChronometricLiteralToSeconds(String(headerDict.start));
+        if (parsedStartSec !== null && Number.isFinite(parsedStartSec)) {
+          blockStartSec = Math.max(0, parsedStartSec);
+          blockStartWhole = this.wholeNumberToFraction(blockStartSec / secPerWhole);
+        }
+      }
+
+      // Normalize multiline track lines inside the container
+      const rawBodyLines = rawBody.split(/\r?\n/);
+      const normalizedLines: string[] = [];
+      for (const rl of rawBodyLines) {
+        const trimmed = rl.trim();
+        if (!trimmed) continue;
+        if (
+          !/^(?:meta\b|cue\b|locator\b|[a-zA-Z0-9_]+[ \t]*:)/i.test(trimmed) &&
+          normalizedLines.length > 0 &&
+          /^[ \t]*[a-zA-Z0-9_]+[ \t]*:/.test(normalizedLines[normalizedLines.length - 1])
+        ) {
+          normalizedLines[normalizedLines.length - 1] += ' ' + trimmed;
+        } else {
+          normalizedLines.push(rl);
+        }
+      }
+      const normalizedBody = normalizedLines.join('\n');
+
+      const assignmentRegex =
+        /^[ \t]*([a-zA-Z0-9_]+)[ \t]*:[ \t]*(<\[[\s\S]*?\]>|\{[\s\S]*?\}|[^\r\n]*)$/gm;
+      let assignMatch: RegExpExecArray | null;
+      let maxBlockWholeSpan = { numerator: 0, denominator: 1 };
+
+      // Check optional flow tempo / rubato curve: `tempo: 72` or `tempo: [64, 88, 60]`
+      let flowRefTempo = baseTempo;
+      let rubatoCurve: number[] | null = null;
+      if (kind === 'flow' && headerDict.tempo !== undefined) {
+        if (typeof headerDict.tempo === 'number' && headerDict.tempo > 0) {
+          flowRefTempo = headerDict.tempo;
+          if (!meta.tempoMap) meta.tempoMap = [];
+          meta.tempoMap.push({
+            startWhole: blockStartWhole.numerator / Math.max(1, blockStartWhole.denominator),
+            tempo: flowRefTempo,
+          });
+        } else if (typeof headerDict.tempo === 'string' && headerDict.tempo.startsWith('[')) {
+          const nums = headerDict.tempo
+            .slice(1, -1)
+            .split(',')
+            .map((s) => parseFloat(s.trim()))
+            .filter((n) => Number.isFinite(n) && n > 0);
+          if (nums.length >= 2) {
+            rubatoCurve = nums;
+            flowRefTempo = nums[0];
+          }
+        }
+      }
+
+      while ((assignMatch = assignmentRegex.exec(normalizedBody)) !== null) {
+        const trackId = assignMatch[1].trim();
+        if (trackId.toLowerCase() === 'meta') continue;
+        const rhs = assignMatch[2].trim();
+        if (!rhs) continue;
+
+        const trackDef = this.ensureTrackDefinition(trackId, defsMap, trackVolumes);
+        const serializer = new ASTSerializer();
+        serializer.configureTuning(tuningConfig);
+
+        const cleanRhs =
+          kind === 'flow' ? rhs.trim() : rhs.replace(/\|$/, '').trim();
+        const tokens = this.tokenizeVoiceStream(cleanRhs);
+
+        if (kind === 'flow' || kind === 'timeline') {
+          const { events, totalDuration, totalChronoSec } = this.parseVoiceTokensToEvents(
+            tokens,
+            serializer,
+            trackDef,
+            Math.max(1, Math.floor(blockStartWhole.numerator / Math.max(1, blockStartWhole.denominator)) + 1),
+            'v1',
+            blockStartWhole,
+            macros,
+            true,
+            {
+              containerType: kind,
+              baseStartSec: blockStartSec,
+              referenceTempo: flowRefTempo,
+              anchorDefsOut: anchorDefsCollected,
+              anchorBoundEventsOut: anchorBoundEventsCollected,
+            }
+          );
+          allEvents.push(...events);
+          const spanFrac =
+            kind === 'timeline'
+              ? this.wholeNumberToFraction(totalChronoSec / secPerWhole)
+              : totalDuration;
+          if (
+            spanFrac.numerator * maxBlockWholeSpan.denominator >
+            maxBlockWholeSpan.numerator * spanFrac.denominator
+          ) {
+            maxBlockWholeSpan = spanFrac;
+          }
+        } else if (kind === 'loop') {
+          const explicitCycleSec =
+            headerDict.cycle !== undefined
+              ? typeof headerDict.cycle === 'number'
+                ? headerDict.cycle
+                : parseChronometricLiteralToSeconds(String(headerDict.cycle))
+              : null;
+          const explicitRepeats =
+            headerDict.repeats !== undefined && Number.isFinite(Number(headerDict.repeats))
+              ? Math.max(1, Math.min(64, Number(headerDict.repeats)))
+              : null;
+          const horizonSec =
+            (headerDict.horizon !== undefined
+              ? typeof headerDict.horizon === 'number'
+                ? headerDict.horizon
+                : parseChronometricLiteralToSeconds(String(headerDict.horizon))
+              : explicitRepeats !== null && explicitCycleSec !== null
+                ? explicitCycleSec * explicitRepeats
+                : null) ?? 24.0;
+
+          const { events: baseLoopEvents, totalChronoSec } = this.parseVoiceTokensToEvents(
+            tokens,
+            serializer,
+            trackDef,
+            Math.max(1, Math.floor(blockStartWhole.numerator / Math.max(1, blockStartWhole.denominator)) + 1),
+            'v1',
+            blockStartWhole,
+            macros,
+            true,
+            {
+              containerType: 'loop',
+              baseStartSec: blockStartSec,
+              referenceTempo: baseTempo,
+            }
+          );
+
+          // Check if single `:open` drone with `.eoc_cycle(cycleMs, jitterPct)`
+          const openEocEv = baseLoopEvents.find(
+            (e) => e.duration?.isOpen && e.physics?.eocCycleMs && e.physics.eocCycleMs > 0
+          );
+          if (openEocEv && openEocEv.physics?.eocCycleMs) {
+            const baseCycleSec = Math.max(0.05, openEocEv.physics.eocCycleMs / 1000);
+            const jitterPct = (openEocEv.physics.eocJitterPct ?? 15) / 100;
+            const shSemis = [0, 7, -5, 3, -2, 5, 10, -7, 2];
+            let tCursor = blockStartSec;
+            let stepIdx = 0;
+            while (tCursor < blockStartSec + horizonSec - 0.02 && stepIdx < 256) {
+              const randUnit =
+                this.hashDeterministicSeed(`${trackId}:${blockName}:eoc:${stepIdx}`) * 2 - 1;
+              const durSec = Math.max(0.04, baseCycleSec * (1 + randUnit * jitterPct));
+              const clippedDurSec = Math.min(durSec, blockStartSec + horizonSec - tCursor);
+              const semi = shSemis[stepIdx % shSemis.length];
+              const midi = Math.max(24, Math.min(96, openEocEv.pitch.midi + semi));
+              const freq = 440 * Math.pow(2, (midi - 69) / 12);
+              const stFrac = this.wholeNumberToFraction(tCursor / secPerWhole);
+              const durFrac = this.wholeNumberToFraction(clippedDurSec / secPerWhole);
+              allEvents.push({
+                ...openEocEv,
+                pitch: {
+                  midi,
+                  frequency: freq,
+                  noteName: midiToSharpNoteName(midi),
+                },
+                startTime: stFrac,
+                duration: {
+                  numerator: durFrac.numerator,
+                  denominator: durFrac.denominator,
+                  timebase: 'seconds',
+                  chronoSeconds: {
+                    numerator: Math.round(clippedDurSec * 1000),
+                    denominator: 1000,
+                  },
+                },
+                startTimeChronoSec: tCursor,
+                durationChronoSec: clippedDurSec,
+                containerType: 'loop',
+              });
+              tCursor += durSec;
+              stepIdx++;
+            }
+          } else if (baseLoopEvents.length > 0) {
+            const cycleSec = Math.max(0.25, explicitCycleSec ?? (totalChronoSec || 4.0));
+            let cycleOffsetSec = 0;
+            let rep = 0;
+            while (cycleOffsetSec < horizonSec - 1e-4 && rep < 64) {
+              for (const bev of baseLoopEvents) {
+                const relSec = Math.max(0, (bev.startTimeChronoSec ?? blockStartSec) - blockStartSec);
+                const absSec = blockStartSec + cycleOffsetSec + relSec;
+                if (absSec >= blockStartSec + horizonSec - 1e-4) continue;
+                const bevDurSec =
+                  bev.durationChronoSec ??
+                  (bev.duration.numerator / Math.max(1, bev.duration.denominator)) * secPerWhole;
+                const clippedDurSec = Math.min(
+                  bevDurSec,
+                  blockStartSec + horizonSec - absSec
+                );
+                const stFrac = this.wholeNumberToFraction(absSec / secPerWhole);
+                const durFrac = this.wholeNumberToFraction(clippedDurSec / secPerWhole);
+                allEvents.push({
+                  ...bev,
+                  startTime: stFrac,
+                  duration: {
+                    ...bev.duration,
+                    numerator: durFrac.numerator,
+                    denominator: durFrac.denominator,
+                    timebase: 'seconds',
+                    chronoSeconds: {
+                      numerator: Math.max(1, Math.round(clippedDurSec * 1000)),
+                      denominator: 1000,
+                    },
+                  },
+                  startTimeChronoSec: absSec,
+                  durationChronoSec: clippedDurSec,
+                  containerType: 'loop',
+                });
+              }
+              cycleOffsetSec += cycleSec;
+              rep++;
+            }
+          }
+
+          const horizonFrac = this.wholeNumberToFraction(horizonSec / secPerWhole);
+          if (
+            horizonFrac.numerator * maxBlockWholeSpan.denominator >
+            maxBlockWholeSpan.numerator * horizonFrac.denominator
+          ) {
+            maxBlockWholeSpan = horizonFrac;
+          }
+        } else if (kind === 'box') {
+          // Lutosławski Controlled-Aleatoric Box: unroll cells deterministically up to `until: @cue` or `12s`
+          let targetEndSec = blockStartSec + 12.0;
+          if (headerDict.until !== undefined) {
+            const untilStr = String(headerDict.until).trim();
+            if (untilStr.startsWith('@')) {
+              const cueId = untilStr.slice(1);
+              const matchedCue = meta.cues?.find((c) => c.id === cueId);
+              if (matchedCue?.atSeconds !== undefined) {
+                targetEndSec = Math.max(blockStartSec + 0.5, matchedCue.atSeconds);
+              }
+            } else {
+              const parsedUntil =
+                typeof headerDict.until === 'number'
+                  ? headerDict.until
+                  : parseChronometricLiteralToSeconds(untilStr);
+              if (parsedUntil !== null && Number.isFinite(parsedUntil)) {
+                targetEndSec =
+                  parsedUntil > blockStartSec ? parsedUntil : blockStartSec + parsedUntil;
+              }
+            }
+          } else if (headerDict.duration !== undefined) {
+            const parsedDur =
+              typeof headerDict.duration === 'number'
+                ? headerDict.duration
+                : parseChronometricLiteralToSeconds(String(headerDict.duration));
+            if (parsedDur !== null && parsedDur > 0) {
+              targetEndSec = blockStartSec + parsedDur;
+            }
+          }
+
+          let gapMinSec = 0.08;
+          let gapMaxSec = 0.28;
+          if (typeof headerDict.cell_gap === 'string' && headerDict.cell_gap.includes('..')) {
+            const [g0, g1] = headerDict.cell_gap.split('..');
+            const p0 = parseChronometricLiteralToSeconds(g0.trim());
+            const p1 = parseChronometricLiteralToSeconds(g1.trim());
+            if (p0 !== null && p1 !== null) {
+              gapMinSec = Math.min(p0, p1);
+              gapMaxSec = Math.max(p0, p1);
+            }
+          }
+
+          const { events: cellEvents, totalChronoSec } = this.parseVoiceTokensToEvents(
+            tokens,
+            serializer,
+            trackDef,
+            Math.max(1, Math.floor(blockStartWhole.numerator / Math.max(1, blockStartWhole.denominator)) + 1),
+            'v1',
+            { numerator: 0, denominator: 1 },
+            macros,
+            true,
+            {
+              containerType: 'box',
+              baseStartSec: 0,
+              referenceTempo: baseTempo,
+            }
+          );
+
+          const cellDurSec = Math.max(0.15, totalChronoSec || 1.0);
+          let boxCursorSec = blockStartSec;
+          let iter = 0;
+          while (boxCursorSec < targetEndSec - 0.02 && iter < 128 && cellEvents.length > 0) {
+            for (const cev of cellEvents) {
+              const relSec =
+                cev.startTimeChronoSec ??
+                ((cev.startTime?.numerator || 0) / Math.max(1, cev.startTime?.denominator || 1)) *
+                  secPerWhole;
+              const absSec = boxCursorSec + relSec;
+              if (absSec >= targetEndSec - 0.01) break;
+              const cevDurSec =
+                cev.durationChronoSec ??
+                (cev.duration.numerator / Math.max(1, cev.duration.denominator)) * secPerWhole;
+              const clippedDur = Math.min(cevDurSec, targetEndSec - absSec);
+              const stFrac = this.wholeNumberToFraction(absSec / secPerWhole);
+              const durFrac = this.wholeNumberToFraction(clippedDur / secPerWhole);
+              allEvents.push({
+                ...cev,
+                startTime: stFrac,
+                duration: {
+                  ...cev.duration,
+                  numerator: durFrac.numerator,
+                  denominator: durFrac.denominator,
+                  timebase: 'seconds',
+                  chronoSeconds: {
+                    numerator: Math.max(1, Math.round(clippedDur * 1000)),
+                    denominator: 1000,
+                  },
+                },
+                startTimeChronoSec: absSec,
+                durationChronoSec: clippedDur,
+                containerType: 'box',
+              });
+            }
+            const seedKey =
+              headerDict.seed !== undefined ? `seed_${headerDict.seed}` : blockName;
+            const u = this.hashDeterministicSeed(`${trackId}:${seedKey}:box:${iter}`);
+            const gapSec = gapMinSec + u * (gapMaxSec - gapMinSec);
+            boxCursorSec += cellDurSec + gapSec;
+            iter++;
+          }
+
+          const boxSpanFrac = this.wholeNumberToFraction(
+            Math.max(0, targetEndSec - blockStartSec) / secPerWhole
+          );
+          if (
+            boxSpanFrac.numerator * maxBlockWholeSpan.denominator >
+            maxBlockWholeSpan.numerator * boxSpanFrac.denominator
+          ) {
+            maxBlockWholeSpan = boxSpanFrac;
+          }
+        }
+      }
+
+      if (kind === 'flow' && rubatoCurve && rubatoCurve.length >= 2) {
+        const startW = blockStartWhole.numerator / Math.max(1, blockStartWhole.denominator);
+        const spanW = maxBlockWholeSpan.numerator / Math.max(1, maxBlockWholeSpan.denominator);
+        if (spanW > 0) {
+          if (!meta.rubato) meta.rubato = [];
+          const segCount = rubatoCurve.length - 1;
+          for (let s = 0; s < segCount; s++) {
+            meta.rubato.push({
+              startWhole: startW + (spanW * s) / segCount,
+              endWhole: startW + (spanW * (s + 1)) / segCount,
+              b0: rubatoCurve[s],
+              b1: rubatoCurve[s + 1],
+            });
+          }
+        }
+      }
+
+      if (headerDict.start === undefined) {
+        currentScoreTime = this.addFractions(blockStartWhole, maxBlockWholeSpan);
+      } else {
+        const candEnd = this.addFractions(blockStartWhole, maxBlockWholeSpan);
+        if (
+          candEnd.numerator * currentScoreTime.denominator >
+          currentScoreTime.numerator * candEnd.denominator
+        ) {
+          currentScoreTime = candEnd;
+        }
+      }
+    }
+
+    return currentScoreTime;
+  }
+
+  private resolveTemporalAnchorsDAG(
+    meta: ScoreMeta,
+    anchorDefs: Array<{
+      id: string;
+      baseWhole: number;
+      baseSec: number;
+      deltaWholeFromRef: number;
+      deltaSecFromRef: number;
+      refAnchorId?: string;
+    }>,
+    boundEvents: Array<{
+      event: AtomicEvent;
+      refAnchorId: string;
+      deltaWholeFromRef: number;
+      deltaSecFromRef: number;
+    }>,
+    diagnostics: CompilerDiagnostic[]
+  ): void {
+    if (anchorDefs.length === 0 && boundEvents.length === 0) return;
+
+    const defsById = new Map<string, (typeof anchorDefs)[0]>();
+    for (const d of anchorDefs) {
+      defsById.set(d.id, d);
+    }
+
+    const resolved = new Map<string, { whole: number; sec: number }>();
+    const visitState = new Map<string, 'visiting' | 'visited'>();
+    let hasCycle = false;
+
+    const resolveAnchor = (id: string, chain: string[]): { whole: number; sec: number } | null => {
+      if (resolved.has(id)) return resolved.get(id)!;
+      const state = visitState.get(id);
+      if (state === 'visiting') {
+        hasCycle = true;
+        diagnostics.push({
+          code: 'E3008',
+          message: `E3008: Circular Temporal Anchor Dependency detected (${[...chain, id].join(' -> ')})`,
+          line: 1,
+          col: 1,
+          severity: 'error',
+        });
+        return null;
+      }
+
+      const def = defsById.get(id);
+      if (!def) {
+        return null;
+      }
+
+      visitState.set(id, 'visiting');
+      let res: { whole: number; sec: number };
+      if (def.refAnchorId) {
+        const parent = resolveAnchor(def.refAnchorId, [...chain, id]);
+        if (!parent) {
+          visitState.set(id, 'visited');
+          return null;
+        }
+        res = {
+          whole: Math.max(0, parent.whole + def.deltaWholeFromRef),
+          sec: Math.max(0, parent.sec + def.deltaSecFromRef),
+        };
+      } else {
+        res = { whole: def.baseWhole, sec: def.baseSec };
+      }
+
+      visitState.set(id, 'visited');
+      resolved.set(id, res);
+      return res;
+    };
+
+    for (const d of anchorDefs) {
+      resolveAnchor(d.id, []);
+    }
+
+    if (hasCycle) return;
+
+    const anchorsRecord: Record<string, number> = {};
+    for (const [id, coords] of resolved.entries()) {
+      anchorsRecord[id] = coords.sec;
+    }
+    meta.anchors = anchorsRecord;
+
+    for (const item of boundEvents) {
+      const target = resolved.get(item.refAnchorId);
+      if (!target) continue;
+      const finalWhole = Math.max(0, target.whole + item.deltaWholeFromRef);
+      const finalSec = Math.max(0, target.sec + item.deltaSecFromRef);
+      item.event.startTime = this.wholeNumberToFraction(finalWhole);
+      if (
+        item.event.startTimeChronoSec !== undefined ||
+        item.event.containerType === 'timeline' ||
+        item.event.duration?.timebase === 'seconds'
+      ) {
+        item.event.startTimeChronoSec = finalSec;
+      }
+    }
+
+    if (meta.cues) {
+      for (const cue of meta.cues) {
+        if (cue.anchorRef && resolved.has(cue.anchorRef)) {
+          const coords = resolved.get(cue.anchorRef)!;
+          cue.atSeconds = coords.sec;
+          cue.atWhole = coords.whole;
+        }
+      }
+    }
   }
 }

@@ -177,6 +177,18 @@ const FX_DEVICE_DEFAULTS: Record<string, Record<string, number | string>> = {
   signalsmith_reverb: { decay: 3.4, damp_hz: 5600, mod_depth: 0.35, mix: 0.45 },
   signalsmith_stretch: { semitones: 7, tonality_hz: 3200, mix: 0.35 },
   signalsmith_chorus: { rate: 0.55, depth_ms: 6.5, mix: 0.45 },
+  ott: { depth: 0.65, time: 1.0, in_gain_db: 0, out_gain_db: 1.5 },
+  disperser: { stages: 24, freq: 240, pinch: 0.65, mix: 1.0 },
+  freq_shifter: { shift_hz: 45, sideband: 'upper', mix: 0.55 },
+  chord_resonator: { root: 'F', chord: 'min9', feedback: 0.86, mix: 0.65 },
+  lr4_crossover: { freq_hz: 100, mode: 'highpass', mix: 1.0 },
+  dattorro_plate: { decay: 0.82, damping: 0.3, mix: 0.42 },
+  paulstretch: { stretch: 4.0, window_ms: 120, mix: 0.5 },
+  aw_galactic: { replace: 0.6, brightness: 0.55, detune: 0.4, mix: 0.45 },
+  aw_totape6: { slam: 0.45, head_bump: 0.4, soften: 0.35, mix: 1.0 },
+  aw_console7: { drive: 0.55, mix: 1.0 },
+  aw_pressure4: { pressure: 0.5, speed: 0.4, mewiness: 0.55, mix: 0.9 },
+  chow_tape: { drive: 0.5, sat: 0.55, bias: 0.5, gap_hz: 6200, mix: 1.0 },
 };
 
 function renderDeviceDspCurvePath(fxType: string, params: Record<string, any>): string {
@@ -188,15 +200,27 @@ function renderDeviceDspCurvePath(fxType: string, params: Record<string, any>): 
     const endY = Math.max(6, Math.min(34, 20 - shelfDb * 2));
     return `M 4 34 Q 18 20, 40 20 Q 75 ${midY}, 110 20 L 156 ${endY}`;
   }
+  if (type.includes('lr4_crossover')) {
+    const isLow = String(params.mode || 'highpass').toLowerCase() === 'lowpass';
+    return isLow
+      ? `M 4 10 L 52 10 Q 68 12, 84 35 L 156 35`
+      : `M 4 35 L 48 35 Q 64 12, 82 10 L 156 10`;
+  }
+  if (type.includes('disperser') || type.includes('freq_shifter')) {
+    return `M 4 20 Q 24 6, 44 20 T 84 20 T 124 20 T 156 20`;
+  }
+  if (type.includes('chord_resonator')) {
+    return `M 4 34 L 22 8 L 32 32 L 54 6 L 64 32 L 88 10 L 98 32 L 126 12 L 156 34`;
+  }
   if (type.includes('filter')) {
     const cut = Number(params.cutoff ?? 2400);
     const cutX = Math.max(25, Math.min(135, Math.round((Math.log10(Math.max(80, cut)) - 1.9) * 48)));
     return `M 4 14 L ${cutX - 12} 14 Q ${cutX} 6, ${cutX + 18} 35 L 156 35`;
   }
-  if (type.includes('comp') || type.includes('limiter') || type.includes('dynamics')) {
-    return `M 4 36 L 78 18 L 156 10`;
+  if (type.includes('comp') || type.includes('limiter') || type.includes('dynamics') || type === 'ott' || type.includes('pressure')) {
+    return `M 4 32 L 52 16 L 104 14 L 156 8`;
   }
-  if (type.includes('roar') || type.includes('saturat') || type.includes('drum_buss')) {
+  if (type.includes('roar') || type.includes('saturat') || type.includes('drum_buss') || type.includes('tape') || type.includes('console')) {
     return `M 4 35 C 45 35, 55 6, 156 6`;
   }
   // Reverb / Echo / Delay exponential decay envelope

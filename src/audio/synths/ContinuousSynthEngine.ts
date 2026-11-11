@@ -326,7 +326,18 @@ export class ContinuousSynthEngine {
     if (
       s === 'synth' &&
       (physics?.lyric !== undefined ||
-        physics?.fx?.some((f) => f.type.toLowerCase() === 'vocoder') ||
+        physics?.fx?.some((f) =>
+          [
+            'vocoder',
+            'disperser',
+            'freq_shifter',
+            'chord_resonator',
+            'lr4_crossover',
+            'ott',
+            'multiband_dynamics',
+          ].includes(f.type.toLowerCase())
+        ) ||
+        physics?.eocCycleMs !== undefined ||
         physics?.glideMs !== undefined ||
         physics?.detune !== undefined ||
         physics?.detuneMod !== undefined ||

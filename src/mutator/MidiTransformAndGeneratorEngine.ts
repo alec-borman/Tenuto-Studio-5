@@ -1,4 +1,5 @@
 import { quantizeMidiToScale, parseKeyRootSemitone, SCALE_INTERVALS } from '../parser/PitchEngine';
+import { DubstepPcfgEngine, DubstepSubgenre, VipMutationType } from '../audio/dubstep/DubstepPcfgEngine';
 
 export type MidiTransformType =
   | 'arpeggiate'
@@ -6,9 +7,20 @@ export type MidiTransformType =
   | 'connect_legato'
   | 'ornament'
   | 'humanize'
-  | 'negative_harmony';
+  | 'negative_harmony'
+  | 'vip_fakeout'
+  | 'triplet_groove'
+  | 'double_time_drums';
 
-export type MidiGeneratorType = 'stacks' | 'seed_melody' | 'rhythm_groove' | 'krell_patch';
+export type MidiGeneratorType =
+  | 'stacks'
+  | 'seed_melody'
+  | 'rhythm_groove'
+  | 'krell_patch'
+  | 'dubstep_brostep'
+  | 'dubstep_riddim'
+  | 'dubstep_tearout'
+  | 'dubstep_color_bass';
 
 const SHARP_NAMES = ['c', 'c#', 'd', 'd#', 'e', 'f', 'f#', 'g', 'g#', 'a', 'a#', 'b'];
 const FLAT_NAMES = ['c', 'db', 'd', 'eb', 'e', 'f', 'gb', 'g', 'ab', 'a', 'bb', 'b'];
@@ -65,6 +77,33 @@ export class MidiTransformAndGeneratorEngine {
         scalePool[degIdx % scalePool.length],
         preferFlats
       );
+
+    if (
+      generatorType === 'dubstep_brostep' ||
+      generatorType === 'dubstep_riddim' ||
+      generatorType === 'dubstep_tearout' ||
+      generatorType === 'dubstep_color_bass'
+    ) {
+      const subgenreMap: Record<string, DubstepSubgenre> = {
+        dubstep_brostep: 'brostep',
+        dubstep_riddim: 'riddim',
+        dubstep_tearout: 'tearout',
+        dubstep_color_bass: 'color_bass',
+      };
+      const subgenre = subgenreMap[generatorType] || 'brostep';
+      const role = isGridTrack
+        ? 'drums'
+        : generatorType === 'dubstep_color_bass'
+          ? 'growl'
+          : 'growl';
+      return DubstepPcfgEngine.generateRoleMeasureLine(
+        subgenre,
+        role,
+        'call_a',
+        rootKey,
+        scaleName
+      );
+    }
 
     if (generatorType === 'rhythm_groove' || isGridTrack) {
       if (isGridTrack) {
@@ -174,6 +213,14 @@ export class MidiTransformAndGeneratorEngine {
       );
     }
 
+    if (
+      transformType === 'vip_fakeout' ||
+      transformType === 'triplet_groove' ||
+      transformType === 'double_time_drums'
+    ) {
+      return DubstepPcfgEngine.applyVipMutation(sourceCode, transformType as VipMutationType);
+    }
+
     void targetTrackId;
     return sourceCode;
   }
@@ -212,5 +259,26 @@ export class MidiTransformAndGeneratorEngine {
     }
 
     return `${trackId}: ${pattern.replace(/\|$/, '').trim()}`;
+  }
+
+  public static generatePatternIntoSource(
+    sourceCode: string,
+    generatorType: MidiGeneratorType,
+    opts?: {
+      targetTrackId?: string;
+      rootKey?: string;
+      scaleName?: string;
+      isGridTrack?: boolean;
+      measureNumber?: number;
+    }
+  ): string {
+    return MidiTransformAndGeneratorEngine.injectGeneratedPatternIntoSource(
+      sourceCode,
+      generatorType,
+      opts?.targetTrackId || 'pno',
+      opts?.rootKey || 'C',
+      opts?.scaleName || 'minor',
+      Boolean(opts?.isGridTrack)
+    );
   }
 }

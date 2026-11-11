@@ -1,5 +1,9 @@
-import { CompiledScore, TrackDefinition, ClipDefinition } from '../parser/DocumentParser';
+import { CompiledScore, TrackDefinition, ClipDefinition, RubatoSegment } from '../parser/DocumentParser';
 import { AtomicEvent } from '../parser/ASTSerializer';
+import {
+  integrateLinearTempoRampSeconds,
+  invertLinearTempoRampWhole,
+} from '../parser/TemporalEngine';
 import {
   SoundfontBankLoader,
   resolveSoundfontInstrument,
@@ -517,14 +521,64 @@ export class StudioAudioEngine {
    */
   public computeSidechainDuckScalar(
     noteStartSec: number,
-    triggerEvents: Array<{ timeSec: number; velocity: number; sourceTrackVol: number; sourceMuted: boolean }>,
-    tapMode: 'pre_fx' | 'post_fx' | 'post_mixer' = this.sidechainTapMode
+    triggerEvents: Array<{
+      timeSec: number;
+      velocity: number;
+      sourceTrackVol: number;
+      sourceMuted: boolean;
+      kind?: 'kick' | 'snare';
+    }>,
+    tapMode: 'pre_fx' | 'post_fx' | 'post_mixer' = this.sidechainTapMode,
+    options?: {
+      mode?: 'standard' | 'ghost_vca';
+      isFastHighpassedLead?: boolean;
+    }
   ): number {
     if (triggerEvents.length === 0) return 1.0;
 
+    const isGhostVca = options?.mode === 'ghost_vca';
     let maxDuckDepth = 0;
+
     for (const trig of triggerEvents) {
       const dt = noteStartSec - trig.timeSec;
+      if (isGhostVca) {
+        const recoverySec = options?.isFastHighpassedLead
+          ? 0.04
+          : trig.kind === 'snare'
+            ? 0.115
+            : 0.075;
+        if (dt >= -0.002 && dt <= recoverySec) {
+          if (tapMode === 'post_mixer' && trig.sourceMuted) continue;
+          let triggerStrength = Math.max(0.35, Math.min(1.0, trig.velocity / 127));
+          if (tapMode === 'pre_fx') {
+            triggerStrength = Math.max(0.85, triggerStrength);
+          } else if (tapMode === 'post_mixer') {
+            triggerStrength *= Math.max(0, Math.min(1.27, trig.sourceTrackVol / 100));
+          }
+
+          let envelope = 0;
+          if (dt < 0) {
+            // 2ms linear lookahead pre-transient ramp [-2ms, 0ms]
+            envelope = Math.max(0, Math.min(1, (dt + 0.002) / 0.002));
+          } else if (dt <= 0.004) {
+            envelope = 1.0;
+          } else {
+            const progress = Math.max(
+              0,
+              Math.min(1, (dt - 0.004) / Math.max(0.005, recoverySec - 0.004))
+            );
+            // Smooth S-curve cosine recovery
+            envelope = 0.5 * (1 + Math.cos(Math.PI * progress));
+          }
+
+          const depth = 0.996 * triggerStrength * envelope;
+          if (depth > maxDuckDepth) {
+            maxDuckDepth = depth;
+          }
+        }
+        continue;
+      }
+
       if (dt >= -0.01 && dt <= 0.24) {
         if (tapMode === 'post_mixer' && trig.sourceMuted) continue;
 
@@ -544,7 +598,7 @@ export class StudioAudioEngine {
       }
     }
 
-    return Math.max(0.22, 1.0 - maxDuckDepth);
+    return Math.max(isGhostVca ? 0.004 : 0.22, 1.0 - maxDuckDepth);
   }
 
   public setTrackSend(
@@ -774,9 +828,40 @@ export class StudioAudioEngine {
   public wholeNoteToSeconds(
     wholeNote: number,
     baseTempo: number,
-    tempoMap?: Array<{ startWhole: number; tempo: number }>
+    tempoMap?: Array<{ startWhole: number; tempo: number }>,
+    rubato?: RubatoSegment[]
   ): number {
     if (!Number.isFinite(wholeNote) || wholeNote <= 0) return 0;
+
+    if (rubato && rubato.length > 0) {
+      const sorted = [...rubato].sort((a, b) => a.startWhole - b.startWhole);
+      let elapsed = 0;
+      let cursor = 0;
+      let currentBpm = baseTempo > 0 ? baseTempo : 120;
+
+      for (const seg of sorted) {
+        if (wholeNote <= cursor) break;
+        if (seg.startWhole > cursor) {
+          const preSpan = Math.min(wholeNote, seg.startWhole) - cursor;
+          elapsed += preSpan * (240 / currentBpm);
+          cursor += preSpan;
+        }
+        if (wholeNote <= seg.startWhole) break;
+        const segSpan = Math.max(1e-6, seg.endWhole - seg.startWhole);
+        const wInSeg = Math.min(wholeNote, seg.endWhole) - seg.startWhole;
+        if (wInSeg > 0) {
+          elapsed += integrateLinearTempoRampSeconds(wInSeg, seg.b0, seg.b1, segSpan);
+          cursor = Math.min(wholeNote, seg.endWhole);
+        }
+        currentBpm = seg.b1 > 0 ? seg.b1 : currentBpm;
+      }
+
+      if (wholeNote > cursor) {
+        elapsed += (wholeNote - cursor) * (240 / currentBpm);
+      }
+      return elapsed;
+    }
+
     if (!tempoMap || tempoMap.length === 0) {
       return wholeNote * ((60 / baseTempo) * 4);
     }
@@ -808,15 +893,46 @@ export class StudioAudioEngine {
 
   /**
    * Piecewise inverse of `wholeNoteToSeconds`: converts elapsed playback time (`elapsedSec`)
-   * back into exact whole-note score position across any number of `meta @{ tempo: ... }` changes.
+   * back into exact whole-note score position across any number of `meta @{ tempo: ... }` or `rubato` ramps.
    */
   public secondsToWholeNote(
     elapsedSec: number,
     baseTempo: number,
-    tempoMap?: Array<{ startWhole: number; tempo: number }>
+    tempoMap?: Array<{ startWhole: number; tempo: number }>,
+    rubato?: RubatoSegment[]
   ): number {
     if (!Number.isFinite(elapsedSec) || elapsedSec <= 0) return 0;
     const safeBaseTempo = baseTempo > 0 ? baseTempo : 120;
+
+    if (rubato && rubato.length > 0) {
+      const sorted = [...rubato].sort((a, b) => a.startWhole - b.startWhole);
+      let remainingSec = elapsedSec;
+      let cursorWhole = 0;
+      let currentBpm = safeBaseTempo;
+
+      for (const seg of sorted) {
+        if (seg.startWhole > cursorWhole) {
+          const preSpan = seg.startWhole - cursorWhole;
+          const preSec = preSpan * (240 / currentBpm);
+          if (remainingSec <= preSec) {
+            return cursorWhole + remainingSec / (240 / currentBpm);
+          }
+          remainingSec -= preSec;
+          cursorWhole = seg.startWhole;
+        }
+        const segSpan = Math.max(1e-6, seg.endWhole - seg.startWhole);
+        const segSec = integrateLinearTempoRampSeconds(segSpan, seg.b0, seg.b1, segSpan);
+        if (remainingSec <= segSec) {
+          return seg.startWhole + invertLinearTempoRampWhole(remainingSec, seg.b0, seg.b1, segSpan);
+        }
+        remainingSec -= segSec;
+        cursorWhole = seg.endWhole;
+        currentBpm = seg.b1 > 0 ? seg.b1 : currentBpm;
+      }
+
+      return cursorWhole + remainingSec / (240 / currentBpm);
+    }
+
     if (!tempoMap || tempoMap.length === 0) {
       return elapsedSec / ((60 / safeBaseTempo) * 4);
     }
@@ -872,28 +988,61 @@ export class StudioAudioEngine {
 
   public calculateScoreDuration(score: CompiledScore): { totalQuarterBeats: number; totalSeconds: number } {
     const tempo = Number(score.meta?.tempo) || 120;
+    const rubato = score.meta?.rubato;
     let maxLogicalWhole = 0;
     let maxPhysicalWhole = 0;
+    let maxChronoEndSec = 0;
 
     for (const ev of score.events) {
+      const isChrono =
+        ev.duration?.timebase === 'seconds' ||
+        ev.startTimeChronoSec !== undefined ||
+        ev.durationChronoSec !== undefined;
+      if (isChrono) {
+        const cStart = ev.startTimeChronoSec ?? 0;
+        const cDurBase =
+          ev.durationChronoSec ??
+          (ev.duration?.chronoSeconds
+            ? ev.duration.chronoSeconds.numerator /
+              Math.max(1, ev.duration.chronoSeconds.denominator)
+            : 0.5);
+        const cDur = ev.physics?.fermata ? cDurBase * 1.65 : cDurBase;
+        if (cStart + cDur > maxChronoEndSec) {
+          maxChronoEndSec = cStart + cDur;
+        }
+      }
+
       const start = ev.startTime ? ev.startTime.numerator / ev.startTime.denominator : 0;
       const dur = ev.duration ? ev.duration.numerator / ev.duration.denominator : 0.25;
       if (Number.isFinite(start) && Number.isFinite(dur)) {
         if (start + dur > maxLogicalWhole) {
           maxLogicalWhole = start + dur;
         }
-        const physicalDur = ev.physics?.fermata ? dur * 1.65 : dur;
-        if (start + physicalDur > maxPhysicalWhole) {
-          maxPhysicalWhole = start + physicalDur;
+        if (!isChrono) {
+          const physicalDur = ev.physics?.fermata ? dur * 1.65 : dur;
+          if (start + physicalDur > maxPhysicalWhole) {
+            maxPhysicalWhole = start + physicalDur;
+          }
         }
       }
     }
 
     if (maxLogicalWhole <= 0) maxLogicalWhole = 0.25;
-    if (maxPhysicalWhole <= 0) maxPhysicalWhole = 0.25;
+    const metricalSeconds =
+      maxPhysicalWhole > 0
+        ? this.wholeNoteToSeconds(maxPhysicalWhole, tempo, score.meta?.tempoMap, rubato)
+        : 0;
+    const totalSeconds = Math.max(
+      metricalSeconds,
+      maxChronoEndSec,
+      this.wholeNoteToSeconds(0.25, tempo, score.meta?.tempoMap, rubato)
+    );
     return {
-      totalQuarterBeats: maxLogicalWhole * 4,
-      totalSeconds: this.wholeNoteToSeconds(maxPhysicalWhole, tempo, score.meta?.tempoMap),
+      totalQuarterBeats: Math.max(
+        maxLogicalWhole * 4,
+        this.secondsToWholeNote(maxChronoEndSec, tempo, score.meta?.tempoMap, rubato) * 4
+      ),
+      totalSeconds,
     };
   }
 
@@ -998,6 +1147,8 @@ export class StudioAudioEngine {
     }
     const activeTapMode =
       (score.meta?.sidechainTap as 'pre_fx' | 'post_fx' | 'post_mixer') || this.sidechainTapMode;
+    const activeSidechainMode = score.meta?.sidechainMode || 'standard';
+    const rubato = score.meta?.rubato;
 
     const sidechainSourceId = score.meta?.sidechain?.toLowerCase();
     const sidechainTriggers: Array<{
@@ -1005,6 +1156,7 @@ export class StudioAudioEngine {
       velocity: number;
       sourceTrackVol: number;
       sourceMuted: boolean;
+      kind?: 'kick' | 'snare';
     }> = [];
 
     if (sidechainSourceId) {
@@ -1016,14 +1168,30 @@ export class StudioAudioEngine {
           tId.toLowerCase() === sidechainSourceId ||
           def?.groupId?.toLowerCase() === sidechainSourceId ||
           (sidechainSourceId.includes('drum') && (ev.style === 'grid' || def?.style === 'grid'));
+        const gk = (ev.pitch.gridKey || '').toLowerCase();
+        const isKickHit = ev.pitch.midi === 36 || gk === 'k' || gk === 'bd' || gk === 'kick';
+        const isSnareHit =
+          ev.pitch.midi === 38 ||
+          ev.pitch.midi === 39 ||
+          gk === 's' ||
+          gk === 'sd' ||
+          gk === 'snare' ||
+          gk === 'cp' ||
+          gk === 'clap';
         const isKickOrTrigger =
           ev.style !== 'grid' && def?.style !== 'grid'
             ? true
-            : ev.pitch.midi === 36 || ev.pitch.gridKey === 'k' || ev.pitch.gridKey === 'bd';
+            : activeSidechainMode === 'ghost_vca'
+              ? isKickHit || isSnareHit
+              : isKickHit;
 
         if (matchesSource && isKickOrTrigger) {
+          const isChronoTrig =
+            ev.duration?.timebase === 'seconds' || ev.startTimeChronoSec !== undefined;
           const stW = ev.startTime ? ev.startTime.numerator / ev.startTime.denominator : 0;
-          const trigSec = this.wholeNoteToSeconds(stW, tempo, tempoMap);
+          const trigSec = isChronoTrig
+            ? (ev.startTimeChronoSec ?? 0)
+            : this.wholeNoteToSeconds(stW, tempo, tempoMap, rubato);
           const srcVol = this.trackVolumes.get(tId) ?? def?.volume ?? 100;
           const srcMuted =
             this.mutedTracks.has(tId) ||
@@ -1033,6 +1201,7 @@ export class StudioAudioEngine {
             velocity: ev.physics?.velocity ?? 100,
             sourceTrackVol: srcVol,
             sourceMuted: srcMuted,
+            kind: isSnareHit ? 'snare' : 'kick',
           });
         }
       }
@@ -1066,8 +1235,23 @@ export class StudioAudioEngine {
       const trackIdx = trackOrderById.get(trackId) ?? 0;
       const isGridOrDrum = style === 'grid' || Boolean(ev.pitch.gridKey);
       const seatingOffsetSec = isGridOrDrum ? 0 : (trackIdx % 7) * 0.0014;
-      const rawStartSec = this.wholeNoteToSeconds(startWhole, tempo, tempoMap);
-      const rawEndSec = this.wholeNoteToSeconds(startWhole + durWhole, tempo, tempoMap);
+
+      const isChronoEvent =
+        ev.duration?.timebase === 'seconds' ||
+        ev.startTimeChronoSec !== undefined ||
+        ev.durationChronoSec !== undefined;
+      const rawStartSec = isChronoEvent
+        ? (ev.startTimeChronoSec ?? 0)
+        : this.wholeNoteToSeconds(startWhole, tempo, tempoMap, rubato);
+      const chronoDurSec =
+        ev.durationChronoSec ??
+        (ev.duration?.chronoSeconds
+          ? ev.duration.chronoSeconds.numerator /
+            Math.max(1, ev.duration.chronoSeconds.denominator)
+          : undefined);
+      const rawEndSec = isChronoEvent
+        ? rawStartSec + (chronoDurSec ?? 0.5)
+        : this.wholeNoteToSeconds(startWhole + durWhole, tempo, tempoMap, rubato);
 
       const groupDef = groupId ? groupsById.get(groupId) : undefined;
       const groupVolMidi = groupId
@@ -1081,15 +1265,34 @@ export class StudioAudioEngine {
           groupId?.toLowerCase() === sidechainSourceId ||
           ev.style === 'grid' ||
           def?.style === 'grid');
+      const hasHighpassCrossover =
+        Boolean(
+          def?.fxChain?.some(
+            (f) =>
+              f.type === 'lr4_crossover' &&
+              String(f.params?.mode || 'highpass').toLowerCase() === 'highpass'
+          )
+        ) ||
+        Boolean(
+          ev.physics?.fx?.some(
+            (f) =>
+              f.type === 'lr4_crossover' &&
+              String(f.params?.mode || 'highpass').toLowerCase() === 'highpass'
+          )
+        ) ||
+        /lead|chord|color/i.test(trackId);
       const rawDuckScalar =
         !isSidechainSource && sidechainTriggers.length > 0
-          ? this.computeSidechainDuckScalar(rawStartSec, sidechainTriggers, activeTapMode)
+          ? this.computeSidechainDuckScalar(rawStartSec, sidechainTriggers, activeTapMode, {
+              mode: activeSidechainMode,
+              isFastHighpassedLead: hasHighpassCrossover,
+            })
           : 1.0;
       const noteSpanSec = Math.max(0.05, rawEndSec - rawStartSec);
       // Short notes (<= 0.6s) take the full transient duckScalar; long sustained half/whole notes (> 0.6s)
       // amortize static attenuation so a Beat 1 kick never crushes a 2.5-second hold by 50%.
       const duckScalar =
-        noteSpanSec > 0.6
+        noteSpanSec > 0.6 && activeSidechainMode !== 'ghost_vca'
           ? 1.0 - (1.0 - rawDuckScalar) * Math.min(0.28, 0.2 / noteSpanSec)
           : rawDuckScalar;
 
@@ -3933,7 +4136,12 @@ export class StudioAudioEngine {
       lastMonotonicElapsedSec = rawElapsed;
 
       const audibleScoreSec = Math.max(0, rawElapsed - countInSec);
-      const currentWhole = this.secondsToWholeNote(audibleScoreSec, baseTempo, tempoMap);
+      const currentWhole = this.secondsToWholeNote(
+        audibleScoreSec,
+        baseTempo,
+        tempoMap,
+        score.meta?.rubato
+      );
       const currentBeat = Math.min(this.totalQuarterBeats, currentWhole * 4);
       const activeTempo = this.getTempoAtWholeNote(currentWhole, baseTempo, tempoMap);
 
@@ -4184,7 +4392,8 @@ export class StudioAudioEngine {
       const currentWhole = this.secondsToWholeNote(
         Math.max(0, elapsed - countInSec),
         baseTempo,
-        tempoMap
+        tempoMap,
+        score.meta?.rubato
       );
       const currentMeasure = Math.floor(currentWhole) + 1;
       const currentBeatInBar = (currentWhole - Math.floor(currentWhole)) * beatsPerBar + 1;

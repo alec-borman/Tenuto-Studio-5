@@ -643,12 +643,39 @@ export class SuperColliderEngine {
         Number(phys?.filterSweep?.[1] ?? baseCutoff)
       )
     );
-    const resNorm = Math.max(
-      0.05,
-      Math.min(
-        0.92,
-        Number(phys?.resonance ?? macros.resonance ?? spec.defaultResonance)
-      )
+    const rawRes =
+      phys?.resonance !== undefined
+        ? Number(phys.resonance)
+        : macros.resonance !== undefined
+          ? Number(macros.resonance) / 127
+          : spec.defaultResonance;
+    const mappedRes =
+      phys?.resonance !== undefined && rawRes > 1.0
+        ? 0.28 + 0.64 * (1 - 1 / (1 + (rawRes - 1.0) * 0.45))
+        : rawRes > 1.0
+          ? rawRes / 100
+          : rawRes;
+    const resNorm = Math.max(0.05, Math.min(0.92, Number.isFinite(mappedRes) ? mappedRes : spec.defaultResonance));
+
+    const rawDamping =
+      phys?.damping ?? phys?.dampingAmount ?? macros.damping;
+    const dampingNorm =
+      rawDamping !== undefined
+        ? Math.max(0.05, Math.min(1.0, Number(rawDamping) > 1 ? Number(rawDamping) / 100 : Number(rawDamping)))
+        : 0.65;
+    const modalDecayScale = 0.35 + dampingNorm * 1.45;
+
+    const rawDrive =
+      phys?.steinerDrive ??
+      phys?.bruteFactor ??
+      phys?.discreteDrive ??
+      phys?.cp3Drive ??
+      (Array.isArray(phys?.drive) ? phys.drive[phys.drive.length - 1] : phys?.drive) ??
+      macros.drive ??
+      0;
+    const filterDriveNorm = Math.max(
+      0,
+      Math.min(1.5, Number(rawDrive) > 1.5 ? Number(rawDrive) / 100 : Number(rawDrive))
     );
 
     const basePan = Math.max(-1, Math.min(1, item.pan ?? 0));
@@ -838,7 +865,7 @@ export class SuperColliderEngine {
             for (let m = 0; m < MODAL_BELL_RATIOS.length; m++) {
               const modeFreq = noteFreq * MODAL_BELL_RATIOS[m];
               if (modeFreq >= sampleRate * 0.47) continue;
-              const modeEnv = Math.exp(-tSec / MODAL_BELL_DECAYS[m]);
+              const modeEnv = Math.exp(-tSec / Math.max(0.03, MODAL_BELL_DECAYS[m] * modalDecayScale));
               const ph = 2 * Math.PI * modeFreq * tSec + m * 0.7;
               const partial = Math.sin(ph) * MODAL_BELL_AMPS[m] * modeEnv;
               sumL += partial * (m % 2 === 0 ? 1.0 : 0.75);
@@ -855,7 +882,7 @@ export class SuperColliderEngine {
             for (let m = 0; m < KLANK_RESONATOR_RATIOS.length; m++) {
               const modeFreq = noteFreq * KLANK_RESONATOR_RATIOS[m];
               if (modeFreq >= sampleRate * 0.47) continue;
-              const modeEnv = Math.exp(-tSec / KLANK_RESONATOR_DECAYS[m]);
+              const modeEnv = Math.exp(-tSec / Math.max(0.04, KLANK_RESONATOR_DECAYS[m] * modalDecayScale));
               const shimmer = 1.0 + 0.12 * Math.sin(2 * Math.PI * (1.4 + m * 0.3) * tSec);
               const partial =
                 Math.sin(2 * Math.PI * modeFreq * tSec + m * 1.1) *
@@ -984,29 +1011,37 @@ export class SuperColliderEngine {
         sigR += voiceSampleR;
       }
 
-      // 2-Pole Chamberlin SVF Low-Pass (`RLPF.ar` / `LPF.ar`)
+      // 2-Pole Chamberlin SVF Low-Pass (`RLPF.ar` / `DFM1.ar` / `MoogFF.ar`)
       const fCoeff = Math.min(
         0.78,
         2 * Math.sin(Math.PI * Math.min(0.42, instCutoff * dtBase))
       );
       const qDamp = Math.max(0.14, 1.0 - resNorm * 0.78);
+      const driveGain = 1.0 + filterDriveNorm * 2.1;
+      const drivenInL = filterDriveNorm > 0.01 ? Math.tanh(sigL * driveGain) : sigL;
+      const drivenInR = filterDriveNorm > 0.01 ? Math.tanh(sigR * driveGain) : sigR;
 
       svfLowL += fCoeff * svfBandL;
-      const highL = sigL - svfLowL - qDamp * svfBandL;
+      const highL = drivenInL - svfLowL - qDamp * svfBandL;
       svfBandL += fCoeff * highL;
 
       svfLowR += fCoeff * svfBandR;
-      const highR = sigR - svfLowR - qDamp * svfBandR;
+      const highR = drivenInR - svfLowR - qDamp * svfBandR;
       svfBandR += fCoeff * highR;
+
+      const filteredL =
+        filterDriveNorm > 0.01 ? Math.tanh(svfLowL * (1 + filterDriveNorm * 0.45)) : svfLowL;
+      const filteredR =
+        filterDriveNorm > 0.01 ? Math.tanh(svfLowR * (1 + filterDriveNorm * 0.45)) : svfLowR;
 
       const rawOutL =
         patchId === 'sc:modal_bell' || patchId === 'sc:klank_resonator'
-          ? sigL * 0.65 + svfLowL * 0.35
-          : svfLowL;
+          ? sigL * 0.65 + filteredL * 0.35
+          : filteredL;
       const rawOutR =
         patchId === 'sc:modal_bell' || patchId === 'sc:klank_resonator'
-          ? sigR * 0.65 + svfLowR * 0.35
-          : svfLowR;
+          ? sigR * 0.65 + filteredR * 0.35
+          : filteredR;
 
       const sampleL = rawOutL * env;
       const sampleR = rawOutR * env;
