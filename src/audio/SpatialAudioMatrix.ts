@@ -1,3 +1,13 @@
+import type { StageCoordinates } from './orchestra/types';
+
+export type { StageCoordinates };
+
+export const CONCERT_HALL_BUS_URIS = {
+  STAGE_ER: 'bus://concert_hall_stage',
+  HALL_LATE: 'bus://hall_late_fdn',
+  MASTER: 'bus://master',
+} as const;
+
 export interface AudioBus {
   id: string;
   targets: string[];
@@ -21,6 +31,7 @@ export interface SendRouteConfig {
 export class SpatialAudioMatrix {
   private buses: Map<string, AudioBus> = new Map();
   private sendRoutes: Map<string, SendRouteConfig> = new Map();
+  private stageCoords: Map<string, StageCoordinates> = new Map();
 
   public createBus(id: string): void {
     if (!id.startsWith('bus://')) {
@@ -38,6 +49,7 @@ export class SpatialAudioMatrix {
   public clear(): void {
     this.buses.clear();
     this.sendRoutes.clear();
+    this.stageCoords.clear();
   }
 
   public static toBusUri(trackOrBusId: string): string {
@@ -104,6 +116,131 @@ export class SpatialAudioMatrix {
       }
     }
     return results;
+  }
+
+  public setBusStageCoordinates(
+    trackOrBusId: string,
+    coords: StageCoordinates
+  ): StageCoordinates {
+    if (
+      !Number.isFinite(coords.x) ||
+      !Number.isFinite(coords.y) ||
+      !Number.isFinite(coords.z)
+    ) {
+      throw new Error('Invalid stage coordinates: x, y, and z must be finite numbers.');
+    }
+    const uri = SpatialAudioMatrix.toBusUri(trackOrBusId);
+    this.createBus(uri);
+    const stored: StageCoordinates = {
+      x: coords.x,
+      y: coords.y,
+      z: coords.z,
+      section: coords.section,
+      preset: coords.preset,
+    };
+    this.stageCoords.set(uri, stored);
+    return stored;
+  }
+
+  public getBusStageCoordinates(trackOrBusId: string): StageCoordinates | undefined {
+    return this.stageCoords.get(SpatialAudioMatrix.toBusUri(trackOrBusId));
+  }
+
+  public registerConcertHallBuses(options?: {
+    stageErBusId?: string;
+    lateFdnBusId?: string;
+    masterBusId?: string;
+    erToLateLevel?: number;
+  }): { stageErUri: string; lateFdnUri: string; masterUri: string } {
+    const stageErUri = SpatialAudioMatrix.toBusUri(
+      options?.stageErBusId ?? CONCERT_HALL_BUS_URIS.STAGE_ER
+    );
+    const lateFdnUri = SpatialAudioMatrix.toBusUri(
+      options?.lateFdnBusId ?? CONCERT_HALL_BUS_URIS.HALL_LATE
+    );
+    const masterUri = SpatialAudioMatrix.toBusUri(
+      options?.masterBusId ?? CONCERT_HALL_BUS_URIS.MASTER
+    );
+
+    this.createBus(stageErUri);
+    this.createBus(lateFdnUri);
+    this.createBus(masterUri);
+    this.registerTrackSend(stageErUri, lateFdnUri, options?.erToLateLevel ?? 0.65, 'post');
+    this.route(stageErUri, masterUri);
+    this.route(lateFdnUri, masterUri);
+
+    return { stageErUri, lateFdnUri, masterUri };
+  }
+
+  public registerOrchestralTrackHallSends(
+    trackId: string,
+    coords: StageCoordinates,
+    sends: { erSend: number; lateSend: number },
+    mode: SendTapMode = 'post'
+  ): { erRoute: SendRouteConfig; lateRoute: SendRouteConfig } {
+    this.setBusStageCoordinates(trackId, coords);
+    const erRoute = this.registerTrackSend(
+      trackId,
+      CONCERT_HALL_BUS_URIS.STAGE_ER,
+      sends.erSend,
+      mode
+    );
+    const lateRoute = this.registerTrackSend(
+      trackId,
+      CONCERT_HALL_BUS_URIS.HALL_LATE,
+      sends.lateSend,
+      mode
+    );
+    return { erRoute, lateRoute };
+  }
+
+  public getIncomingSends(targetBusId: string): SendRouteConfig[] {
+    const targetUri = SpatialAudioMatrix.toBusUri(targetBusId);
+    const results: SendRouteConfig[] = [];
+    for (const cfg of this.sendRoutes.values()) {
+      if (cfg.targetBusId === targetUri) {
+        results.push(cfg);
+      }
+    }
+    return results;
+  }
+
+  public getTopologicalOrder(): string[] {
+    const inDegree = new Map<string, number>();
+    for (const busId of this.buses.keys()) {
+      inDegree.set(busId, 0);
+    }
+    for (const bus of this.buses.values()) {
+      for (const target of bus.targets) {
+        inDegree.set(target, (inDegree.get(target) ?? 0) + 1);
+      }
+    }
+
+    const queue: string[] = [];
+    for (const [busId, deg] of inDegree.entries()) {
+      if (deg === 0) queue.push(busId);
+    }
+
+    const order: string[] = [];
+    let head = 0;
+    while (head < queue.length) {
+      const current = queue[head++];
+      order.push(current);
+      const bus = this.buses.get(current);
+      if (!bus) continue;
+      for (const target of bus.targets) {
+        const nextDeg = (inDegree.get(target) ?? 0) - 1;
+        inDegree.set(target, nextDeg);
+        if (nextDeg === 0) {
+          queue.push(target);
+        }
+      }
+    }
+
+    if (order.length < this.buses.size) {
+      throw new Error('E4001: Circular Routing Detected');
+    }
+    return order;
   }
 
   /**

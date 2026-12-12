@@ -5,6 +5,7 @@ import AutomationLaneEditor from './AutomationLaneEditor';
 import { AutomationLane, AutomationCurveType } from '../audio/AutomationEngine';
 import { MidiTransformType, MidiGeneratorType } from '../mutator/MidiTransformAndGeneratorEngine';
 import { usePlaybackAutoHideTopBar } from '../utils/usePlaybackAutoHideTopBar';
+import { IntervalTimeIndex, PlayheadBus, PlayheadSnapshot } from '../utils/IntervalTimeIndex';
 
 export function calculateProjectionCoordinates(
   event: any,
@@ -77,10 +78,31 @@ function isGraphicsUsable(g: any): boolean {
   return true;
 }
 
-export default function WebGPUCanvas({
+const PIXI_SHADOW_EVENT_LIMIT = 256;
+const CULL_OVERSCAN_PX = 200;
+const SCROLL_HYSTERESIS_PX = 100;
+const JSDOM_FALLBACK_VIEWPORT_W = 1200;
+const MAX_MOUNTED_SVG_NOTES = 380;
+const MAX_ACTIVE_OVERLAY_RECTS = 64;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const ACTIVE_POINT_QUERY_OPTS = { inclusiveEnd: true, startEps: 0, endEps: 0 } as const;
+
+interface IndexedPianoRollNote {
+  ev: any;
+  idx: number;
+  midi: number;
+  startWhole: number;
+  durWhole: number;
+  endWhole: number;
+  trackId: string;
+}
+
+const WebGPUCanvas = React.memo(function WebGPUCanvas({
   events = [],
   playheadBeat = 0,
   isPlaying = false,
+  playheadBus,
+  isActiveView = true,
   rootKey,
   scaleName,
   automationLanes = [],
@@ -93,6 +115,8 @@ export default function WebGPUCanvas({
   events?: any[];
   playheadBeat?: number;
   isPlaying?: boolean;
+  playheadBus?: PlayheadBus;
+  isActiveView?: boolean;
   rootKey?: string;
   scaleName?: string;
   automationLanes?: AutomationLane[];
@@ -119,9 +143,25 @@ export default function WebGPUCanvas({
   const appRef = useRef<PIXI.Application | null>(null);
   const poolRef = useRef<PIXI.Graphics[]>([]);
   const gridRef = useRef<PIXI.Graphics | null>(null);
+  const eventsRef = useRef<any[]>(events);
+  eventsRef.current = events;
+  const isMountedRef = useRef<boolean>(false);
+  const pixiInitStartedRef = useRef<boolean>(false);
+  const pixiInitPromiseRef = useRef<Promise<void> | null>(null);
   const onMutationRef = useRef(onMutation);
   const onSelectRef = useRef(onSelect);
-  const touchPinchDistanceRef = useRef<number | null>(null);
+  const playheadGroupRef = useRef<SVGGElement>(null);
+  const activeNotesGroupRef = useRef<SVGGElement>(null);
+  const activeQueryBufRef = useRef<IndexedPianoRollNote[]>([]);
+  const activeOverlayPoolRef = useRef<SVGRectElement[]>([]);
+  const lastActiveHashRef = useRef<number>(-1);
+
+  const [cullWindow, setCullWindow] = useState<{ scrollLeft: number; viewportW: number }>({
+    scrollLeft: 0,
+    viewportW: JSDOM_FALLBACK_VIEWPORT_W,
+  });
+  const cachedViewportWRef = useRef<number>(JSDOM_FALLBACK_VIEWPORT_W);
+  const scrollRafIdRef = useRef<number | null>(null);
 
   const [zoomLevel, setZoomLevel] = useState<number>(1.0);
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
@@ -280,8 +320,82 @@ export default function WebGPUCanvas({
     };
   }, []);
 
+  const commitViewportMetrics = useCallback(
+    (rawScrollLeft: number, rawClientWidth: number, force: boolean = false) => {
+      const nextW = rawClientWidth > 0 ? rawClientWidth : JSDOM_FALLBACK_VIEWPORT_W;
+      cachedViewportWRef.current = nextW;
+      const safeScroll = rawScrollLeft > 0 ? rawScrollLeft : 0;
+      const qScroll =
+        safeScroll <= 0
+          ? 0
+          : Math.floor(safeScroll / SCROLL_HYSTERESIS_PX) * SCROLL_HYSTERESIS_PX;
+
+      setCullWindow((prev) => {
+        const widthChanged = Math.abs(nextW - prev.viewportW) >= 16;
+        const scrollReset = safeScroll === 0 && prev.scrollLeft !== 0;
+        const scrollMoved = Math.abs(safeScroll - prev.scrollLeft) >= SCROLL_HYSTERESIS_PX;
+        if (!force && !widthChanged && !scrollReset && !scrollMoved) {
+          return prev;
+        }
+        if (prev.scrollLeft === qScroll && prev.viewportW === nextW) {
+          return prev;
+        }
+        return { scrollLeft: qScroll, viewportW: nextW };
+      });
+    },
+    []
+  );
+
+  // Quantized horizontal scroll listener & ResizeObserver for SVG frustum culling
   useEffect(() => {
-    let isMounted = true;
+    const viewport = scrollViewportRef.current;
+    if (!viewport) return;
+
+    commitViewportMetrics(viewport.scrollLeft, viewport.clientWidth, true);
+
+    const handleScroll = () => {
+      if (scrollRafIdRef.current !== null) return;
+      if (typeof requestAnimationFrame === 'function') {
+        scrollRafIdRef.current = requestAnimationFrame(() => {
+          scrollRafIdRef.current = null;
+          const el = scrollViewportRef.current;
+          if (!el) return;
+          commitViewportMetrics(el.scrollLeft, cachedViewportWRef.current);
+        });
+      } else {
+        commitViewportMetrics(viewport.scrollLeft, cachedViewportWRef.current);
+      }
+    };
+
+    viewport.addEventListener('scroll', handleScroll, { passive: true });
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      try {
+        resizeObserver = new ResizeObserver((entries) => {
+          const entry = entries[0];
+          const w = entry?.contentRect?.width || viewport.clientWidth;
+          commitViewportMetrics(viewport.scrollLeft, w, true);
+        });
+        resizeObserver.observe(viewport);
+      } catch {
+        resizeObserver = null;
+      }
+    }
+
+    return () => {
+      viewport.removeEventListener('scroll', handleScroll);
+      if (scrollRafIdRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(scrollRafIdRef.current);
+        scrollRafIdRef.current = null;
+      }
+      resizeObserver?.disconnect();
+    };
+  }, [commitViewportMetrics]);
+
+  const initPixiApp = useCallback(() => {
+    if (pixiInitStartedRef.current || !isMountedRef.current) return;
+    pixiInitStartedRef.current = true;
     const app = new PIXI.Application();
     appRef.current = app;
     gridRef.current = null;
@@ -297,11 +411,23 @@ export default function WebGPUCanvas({
         console.error(e);
       });
 
+    pixiInitPromiseRef.current = initPromise;
+
     initPromise
       .then(() => {
         (app as any).ticker?.stop?.();
         (app as any).render = () => {};
-        if (!isMounted || appRef.current !== app) return;
+        if (!isMountedRef.current || appRef.current !== app) {
+          try {
+            app.stage?.removeChildren?.();
+            if (app.canvas && app.canvas.parentNode) {
+              app.canvas.parentNode.removeChild(app.canvas);
+            }
+          } catch {
+            // Ignore cleanup error in tests
+          }
+          return;
+        }
         try {
           if (containerRef.current && app.canvas) {
             app.canvas.style.position = 'absolute';
@@ -315,35 +441,50 @@ export default function WebGPUCanvas({
         renderEvents();
       })
       .catch(console.error);
-
-    return () => {
-      isMounted = false;
-      if (appRef.current === app) {
-        appRef.current = null;
-      }
-      gridRef.current = null;
-      poolRef.current = [];
-
-      initPromise.then(() => {
-        try {
-          (app as any).ticker?.stop?.();
-          (app as any).render = () => {};
-          app.stage?.removeChildren?.();
-          if (app.canvas && app.canvas.parentNode) {
-            app.canvas.parentNode.removeChild(app.canvas);
-          }
-        } catch {
-          // Ignore cleanup error in tests
-        }
-      });
-    };
   }, []);
 
   useEffect(() => {
+    isMountedRef.current = true;
+    if (eventsRef.current.length <= PIXI_SHADOW_EVENT_LIMIT) {
+      initPixiApp();
+    }
+
+    return () => {
+      isMountedRef.current = false;
+      pixiInitStartedRef.current = false;
+      const app = appRef.current;
+      const initPromise = pixiInitPromiseRef.current;
+      appRef.current = null;
+      gridRef.current = null;
+      poolRef.current = [];
+      pixiInitPromiseRef.current = null;
+
+      if (app && initPromise) {
+        initPromise.then(() => {
+          try {
+            (app as any).ticker?.stop?.();
+            (app as any).render = () => {};
+            app.stage?.removeChildren?.();
+            if (app.canvas && app.canvas.parentNode) {
+              app.canvas.parentNode.removeChild(app.canvas);
+            }
+          } catch {
+            // Ignore cleanup error in tests
+          }
+        });
+      }
+    };
+  }, [initPixiApp]);
+
+  useEffect(() => {
+    if (events.length <= PIXI_SHADOW_EVENT_LIMIT && !pixiInitStartedRef.current && isMountedRef.current) {
+      initPixiApp();
+      return;
+    }
     if (appRef.current && appRef.current.stage) {
       renderEvents();
     }
-  }, [events]);
+  }, [events, initPixiApp]);
 
   function bindGraphicEvents(g: PIXI.Graphics) {
     g.eventMode = 'dynamic';
@@ -380,6 +521,22 @@ export default function WebGPUCanvas({
       const app = appRef.current;
       if (!app || !app.stage) return;
 
+      const currentEvents = eventsRef.current;
+      if (currentEvents.length > PIXI_SHADOW_EVENT_LIMIT) {
+        if (isGraphicsUsable(gridRef.current)) {
+          gridRef.current!.visible = false;
+          gridRef.current!.renderable = false;
+        }
+        const pool = poolRef.current;
+        for (let i = 0; i < pool.length; i++) {
+          if (isGraphicsUsable(pool[i])) {
+            pool[i].visible = false;
+            pool[i].renderable = false;
+          }
+        }
+        return;
+      }
+
       const zScale = 100;
       const rowHeight = 10;
       const pianoRollWidth = 40;
@@ -394,6 +551,8 @@ export default function WebGPUCanvas({
       }
 
       const grid = gridRef.current!;
+      grid.visible = true;
+      grid.renderable = true;
       grid.clear();
 
       const maxX = 2000;
@@ -420,7 +579,7 @@ export default function WebGPUCanvas({
 
       const pool = poolRef.current;
 
-      events.forEach((event, index) => {
+      currentEvents.forEach((event, index) => {
         const startTime = event.startTime || { numerator: 0, denominator: 1 };
         const { x, y, width } = calculateProjectionCoordinates(event, startTime, zScale, rowHeight);
 
@@ -450,7 +609,7 @@ export default function WebGPUCanvas({
         g.fill({ color });
       });
 
-      for (let i = events.length; i < pool.length; i++) {
+      for (let i = currentEvents.length; i < pool.length; i++) {
         if (isGraphicsUsable(pool[i])) {
           pool[i].visible = false;
           pool[i].renderable = false;
@@ -461,24 +620,49 @@ export default function WebGPUCanvas({
     }
   }
 
-  // Compute auto-centered pitch range and measure span around visible events
-  const { minMidi, maxMidi, maxEndWhole } = useMemo(() => {
+  // Single-pass pitch range, measure span, and O(log N + K) IntervalTimeIndex over visible events
+  const { minMidi, maxMidi, maxEndWhole, noteIndex, indexedByOrigIdx } = useMemo(() => {
     if (!visibleEvents || visibleEvents.length === 0) {
-      return { minMidi: 36, maxMidi: 84, maxEndWhole: 4 };
+      return {
+        minMidi: 36,
+        maxMidi: 84,
+        maxEndWhole: 4,
+        noteIndex: IntervalTimeIndex.empty<IndexedPianoRollNote>(),
+        indexedByOrigIdx: new Map<number, IndexedPianoRollNote>(),
+      };
     }
     let min = 127;
     let max = 0;
     let maxWhole = 1;
+    const entries: IndexedPianoRollNote[] = [];
+    const byIdx = new Map<number, IndexedPianoRollNote>();
 
-    for (const ev of visibleEvents) {
+    for (let idx = 0; idx < visibleEvents.length; idx++) {
+      const ev = visibleEvents[idx];
       const m = ev.pitch?.midi ?? 60;
+      const st = ev.startTime
+        ? ev.startTime.numerator / Math.max(1, ev.startTime.denominator)
+        : 0;
+      const dur = ev.duration
+        ? ev.duration.numerator / Math.max(1, ev.duration.denominator)
+        : 0.25;
+      const endW = st + dur;
+      if (endW > maxWhole) maxWhole = endW;
       if (m > 0) {
         if (m < min) min = m;
         if (m > max) max = m;
+        const entry: IndexedPianoRollNote = {
+          ev,
+          idx,
+          midi: m,
+          startWhole: st,
+          durWhole: dur,
+          endWhole: endW,
+          trackId: ev.trackId || 'pno',
+        };
+        entries.push(entry);
+        byIdx.set(idx, entry);
       }
-      const st = ev.startTime ? ev.startTime.numerator / ev.startTime.denominator : 0;
-      const dur = ev.duration ? ev.duration.numerator / ev.duration.denominator : 0.25;
-      if (st + dur > maxWhole) maxWhole = st + dur;
     }
 
     if (min > max) {
@@ -495,6 +679,12 @@ export default function WebGPUCanvas({
       minMidi: paddedMin,
       maxMidi: paddedMax,
       maxEndWhole: Math.max(4, maxWhole),
+      noteIndex: new IntervalTimeIndex(
+        entries,
+        (n) => n.startWhole,
+        (n) => n.endWhole
+      ),
+      indexedByOrigIdx: byIdx,
     };
   }, [visibleEvents, selectedTrackId]);
 
@@ -711,24 +901,164 @@ export default function WebGPUCanvas({
     [visibleEvents, selectedBeatWhole, selectedBeatAnchorMidi, wholeNoteScale]
   );
 
-  // Smoothly auto-scroll container horizontally to follow playhead during playback
+  // Smoothly auto-scroll container horizontally in prop-driven fallback mode (`!playheadBus`)
   useEffect(() => {
+    if (playheadBus) return;
     const el = scrollViewportRef.current;
     if (!el) return;
     if (!isPlaying && playheadBeat === 0) {
       if (el.scrollLeft !== 0) {
         el.scrollLeft = 0;
+        commitViewportMetrics(0, cachedViewportWRef.current);
       }
       return;
     }
     if (isPlaying) {
-      const viewportW = el.clientWidth || 600;
+      const viewportW = cachedViewportWRef.current || 600;
       const targetScroll = Math.max(0, playheadX - viewportW * 0.35);
       if (Math.abs(el.scrollLeft - targetScroll) > 0.25) {
         el.scrollLeft = targetScroll;
+        commitViewportMetrics(targetScroll, viewportW);
       }
     }
-  }, [playheadX, isPlaying, playheadBeat]);
+  }, [playheadBus, playheadX, isPlaying, playheadBeat, commitViewportMetrics]);
+
+  // Refs synced for zero-allocation imperative PlayheadBus updates (60-240 Hz, 0 React re-renders)
+  const wholeNoteScaleRef = useRef(wholeNoteScale);
+  wholeNoteScaleRef.current = wholeNoteScale;
+  const rowHRef = useRef(rowH);
+  rowHRef.current = rowH;
+  const minMidiRef = useRef(minMidi);
+  minMidiRef.current = minMidi;
+  const maxMidiRef = useRef(maxMidi);
+  maxMidiRef.current = maxMidi;
+  const noteIndexRef = useRef(noteIndex);
+  noteIndexRef.current = noteIndex;
+
+  useEffect(() => {
+    if (!playheadBus || !isActiveView) {
+      return;
+    }
+
+    lastActiveHashRef.current = -1;
+
+    const updateFromSnapshot = (snap: Readonly<PlayheadSnapshot>) => {
+      const wScale = wholeNoteScaleRef.current;
+      const x = keyWidth + snap.wholeNote * wScale;
+      const visible = snap.isPlaying || snap.quarterBeat > 0;
+
+      const phGroup = playheadGroupRef.current;
+      if (phGroup) {
+        phGroup.setAttribute('transform', `translate(${x}, 0)`);
+        phGroup.style.display = visible ? '' : 'none';
+      }
+
+      const scrollEl = scrollViewportRef.current;
+      if (scrollEl) {
+        if (!snap.isPlaying && snap.quarterBeat === 0) {
+          if (scrollEl.scrollLeft !== 0) {
+            scrollEl.scrollLeft = 0;
+            commitViewportMetrics(0, cachedViewportWRef.current);
+          }
+        } else if (snap.isPlaying) {
+          const vw = cachedViewportWRef.current;
+          const targetScroll = Math.max(0, x - vw * 0.35);
+          if (Math.abs(scrollEl.scrollLeft - targetScroll) > 0.25) {
+            scrollEl.scrollLeft = targetScroll;
+            commitViewportMetrics(targetScroll, vw);
+          }
+        }
+      }
+
+      const overlayGroup = activeNotesGroupRef.current;
+      if (!overlayGroup) return;
+
+      if (!visible) {
+        if (lastActiveHashRef.current !== 0) {
+          overlayGroup.style.display = 'none';
+          lastActiveHashRef.current = 0;
+        }
+        return;
+      }
+
+      const buf = activeQueryBufRef.current;
+      const count = noteIndexRef.current.queryPointInto(
+        snap.wholeNote,
+        buf,
+        ACTIVE_POINT_QUERY_OPTS
+      );
+
+      // 32-bit FNV-1a hash over (count, idx list, scale, rowH, minMidi, maxMidi)
+      let hash = 2166136261;
+      hash = Math.imul(hash ^ count, 16777619);
+      hash = Math.imul(hash ^ wScale, 16777619);
+      hash = Math.imul(hash ^ rowHRef.current, 16777619);
+      const visibleCount = Math.min(count, MAX_ACTIVE_OVERLAY_RECTS);
+      for (let i = 0; i < visibleCount; i++) {
+        hash = Math.imul(hash ^ buf[i].idx, 16777619);
+      }
+      hash = hash >>> 0;
+
+      if (hash === lastActiveHashRef.current) {
+        return;
+      }
+      lastActiveHashRef.current = hash;
+
+      if (visibleCount === 0) {
+        overlayGroup.style.display = 'none';
+        return;
+      }
+
+      overlayGroup.style.display = '';
+      const pool = activeOverlayPoolRef.current;
+      const curRowH = rowHRef.current;
+      const curMinMidi = minMidiRef.current;
+      const curMaxMidi = maxMidiRef.current;
+      const noteH = Math.max(5, curRowH - 3);
+      const rxStr = String(Math.min(4, Math.max(2, curRowH / 4)));
+      const noteHStr = String(noteH);
+
+      while (pool.length < visibleCount) {
+        const rect = document.createElementNS(SVG_NS, 'rect');
+        rect.setAttribute('fill', '#34D399');
+        rect.setAttribute('fill-opacity', '0.85');
+        rect.setAttribute('stroke', '#FFFFFF');
+        rect.setAttribute('stroke-width', '1.5');
+        overlayGroup.appendChild(rect);
+        pool.push(rect);
+      }
+
+      for (let i = 0; i < visibleCount; i++) {
+        const entry = buf[i];
+        const rect = pool[i];
+        const nx = keyWidth + entry.startWhole * wScale;
+        const nw = Math.max(4, entry.durWhole * wScale - 1.5);
+        const clampedMidi = Math.max(curMinMidi, Math.min(curMaxMidi, entry.midi));
+        const ny = (curMaxMidi - clampedMidi) * curRowH + 1.5;
+        rect.setAttribute('x', String(nx));
+        rect.setAttribute('y', String(ny));
+        rect.setAttribute('width', String(nw));
+        rect.setAttribute('height', noteHStr);
+        rect.setAttribute('rx', rxStr);
+        rect.style.display = '';
+      }
+
+      for (let i = visibleCount; i < pool.length; i++) {
+        pool[i].style.display = 'none';
+      }
+    };
+
+    const unsub = playheadBus.subscribeFrame(updateFromSnapshot, true);
+    return () => {
+      unsub();
+      const pool = activeOverlayPoolRef.current;
+      for (let i = 0; i < pool.length; i++) {
+        pool[i].remove();
+      }
+      pool.length = 0;
+      lastActiveHashRef.current = -1;
+    };
+  }, [playheadBus, isActiveView, noteIndex, wholeNoteScale, rowH, minMidi, maxMidi, commitViewportMetrics]);
 
   const trackIndexMap = useMemo(() => {
     const m = new Map<string, number>();
@@ -736,8 +1066,52 @@ export default function WebGPUCanvas({
     return m;
   }, [availableTracks]);
 
-  // Memoize static grid and note blocks so 60 FPS playhead updates never re-render 1,000+ SVG nodes
+  const pinnedDragEventIndex = dragState ? dragState.eventIndex : null;
+
+  // Horizontal viewport frustum culling `[scrollLeft - 200, scrollLeft + viewportW + 200]`
+  const { cullMinX, cullMaxX, culledNotes } = useMemo(() => {
+    const minX = Math.max(0, cullWindow.scrollLeft - CULL_OVERSCAN_PX);
+    const maxX = cullWindow.scrollLeft + cullWindow.viewportW + CULL_OVERSCAN_PX;
+    const minWhole = Math.max(0, (minX - keyWidth) / wholeNoteScale);
+    const maxWhole = Math.max(0, (maxX - keyWidth) / wholeNoteScale);
+
+    const rawVisible = noteIndex.queryRange(minWhole, maxWhole);
+    let selected: IndexedPianoRollNote[];
+
+    if (rawVisible.length <= MAX_MOUNTED_SVG_NOTES) {
+      selected = rawVisible;
+    } else {
+      selected = new Array<IndexedPianoRollNote>(MAX_MOUNTED_SVG_NOTES);
+      const ratio = rawVisible.length / MAX_MOUNTED_SVG_NOTES;
+      for (let k = 0; k < MAX_MOUNTED_SVG_NOTES; k++) {
+        selected[k] = rawVisible[Math.floor(k * ratio)];
+      }
+    }
+
+    if (pinnedDragEventIndex !== null) {
+      const pinned = indexedByOrigIdx.get(pinnedDragEventIndex);
+      if (pinned && !selected.some((n) => n.idx === pinnedDragEventIndex)) {
+        selected = [...selected, pinned];
+      }
+    }
+
+    return { cullMinX: minX, cullMaxX: maxX, culledNotes: selected };
+  }, [cullWindow, wholeNoteScale, noteIndex, indexedByOrigIdx, pinnedDragEventIndex]);
+
+  // Memoize static culled grid & note blocks (decoupled from `dragState` mousemove & 60 FPS playhead!)
   const staticPianoRollContent = useMemo(() => {
+    const { rootSemitone } = parseKeyRootSemitone(rootKey || 'C');
+    const beatStep = wholeNoteScale / 4;
+    const totalBeats = Math.ceil((totalWidthPx - keyWidth) / beatStep);
+    const firstBeat = Math.max(0, Math.floor((cullMinX - keyWidth) / beatStep));
+    const lastBeat = Math.min(totalBeats - 1, Math.ceil((cullMaxX - keyWidth) / beatStep));
+    const culledBeats: number[] = [];
+    for (let bIdx = firstBeat; bIdx <= lastBeat; bIdx++) {
+      const isMeasureStart = bIdx % 4 === 0;
+      if (!isMeasureStart && wholeNoteScale < 90) continue;
+      culledBeats.push(bIdx);
+    }
+
     return (
       <>
         {/* Horizontal Pitch Rows & Left Piano Keys */}
@@ -750,7 +1124,6 @@ export default function WebGPUCanvas({
           const octave = Math.floor(midi / 12) - 1;
           const noteLabel = `${NOTE_NAMES[noteMod]}${octave}`;
 
-          const { rootSemitone } = parseKeyRootSemitone(rootKey || 'C');
           const isRootRow = Boolean(rootKey) && noteMod === rootSemitone;
           const inScale = isMidiInScale(midi, rootKey || 'C', scaleName || 'chromatic');
           const rowFill = isRootRow
@@ -813,11 +1186,10 @@ export default function WebGPUCanvas({
           );
         })}
 
-        {/* Vertical Beat & Measure Grid Lines */}
-        {Array.from({ length: Math.ceil((totalWidthPx - keyWidth) / (wholeNoteScale / 4)) }).map((_, bIdx) => {
-          const x = keyWidth + bIdx * (wholeNoteScale / 4);
+        {/* Culled Vertical Beat & Measure Grid Lines */}
+        {culledBeats.map((bIdx) => {
+          const x = keyWidth + bIdx * beatStep;
           const isMeasureStart = bIdx % 4 === 0;
-          if (!isMeasureStart && wholeNoteScale < 90) return null;
           return (
             <g key={bIdx}>
               <line
@@ -837,39 +1209,19 @@ export default function WebGPUCanvas({
           );
         })}
 
-        {/* Projected Note Blocks (Interactive Bi-Directional Dragging for Pitch & Duration) */}
-        {visibleEvents.map((ev, idx) => {
-          const baseMidi = ev.pitch?.midi ?? 60;
-          if (baseMidi <= 0) return null;
-
-          const startWhole = ev.startTime ? ev.startTime.numerator / ev.startTime.denominator : 0;
-          const durWhole = ev.duration ? ev.duration.numerator / ev.duration.denominator : 0.25;
-          const isSameBeatAsDrag =
-            Boolean(dragState?.isBeatWide) &&
-            dragState?.beatStartWhole !== undefined &&
-            Math.abs(startWhole - dragState.beatStartWhole) < 1e-4 &&
-            ev.style !== 'grid' &&
-            !ev.pitch?.gridKey;
-          const isBeingDragged = dragState?.eventIndex === idx || isSameBeatAsDrag;
+        {/* Frustum-Culled Projected Note Blocks (Original visibleEvents `idx` preserved) */}
+        {culledNotes.map((entry) => {
+          const { ev, idx, midi: baseMidi, startWhole, durWhole, trackId: tId } = entry;
           const isBeatLocked =
             selectedBeatWhole !== null &&
             Math.abs(startWhole - selectedBeatWhole) < 1e-4 &&
             ev.style !== 'grid' &&
             !ev.pitch?.gridKey;
-          const effectiveMidi = Math.max(
-            12,
-            Math.min(108, baseMidi + (isBeingDragged && dragState ? dragState.semitoneDelta : 0))
-          );
 
           const x = keyWidth + startWhole * wholeNoteScale;
-          const baseW = Math.max(4, durWhole * wholeNoteScale - 1.5);
-          const w = Math.max(
-            6,
-            baseW + (dragState?.eventIndex === idx ? dragState.deltaWidthPx : 0)
-          );
-          const clampedMidi = Math.max(minMidi, Math.min(maxMidi, effectiveMidi));
+          const w = Math.max(6, Math.max(4, durWhole * wholeNoteScale - 1.5));
+          const clampedMidi = Math.max(minMidi, Math.min(maxMidi, baseMidi));
           const y = (maxMidi - clampedMidi) * rowH + 1.5;
-          const tId = ev.trackId || 'pno';
           const baseColor = getTrackColor(tId, ev.style, trackIndexMap.get(tId) ?? 0);
           const swell = ev.physics?.swell;
           const noteH = Math.max(5, rowH - 3);
@@ -888,21 +1240,56 @@ export default function WebGPUCanvas({
                         ? ' >'
                         : '';
           const pitchName =
-            isBeingDragged && dragState.semitoneDelta !== 0
-              ? `${NOTE_NAMES[effectiveMidi % 12]}${Math.floor(effectiveMidi / 12) - 1}`
-              : ev.pitch?.noteName ||
-                `${NOTE_NAMES[baseMidi % 12]}${Math.floor(baseMidi / 12) - 1}`;
+            ev.pitch?.noteName ||
+            `${NOTE_NAMES[baseMidi % 12]}${Math.floor(baseMidi / 12) - 1}`;
           const lyricText = ev.physics?.lyric ? `"${ev.physics.lyric}" ` : '';
           const label = `${lyricText}${pitchName}${badge}`;
+
+          const orn = ev.physics?.trill
+            ? 'trill'
+            : ev.physics?.tremolo || (ev.physics?.roll && ev.physics.roll > 1)
+              ? 'trem'
+              : ev.physics?.vibrato === true
+                ? 'vib'
+                : ev.physics?.mordent
+                  ? 'mordent'
+                  : ev.physics?.arp
+                    ? 'arp'
+                    : ev.physics?.pedal
+                      ? 'ped'
+                      : ev.physics?.fermata
+                        ? 'fermata'
+                        : ev.physics?.portamento
+                          ? 'portamento'
+                          : '';
 
           const selectPayload = {
             type: 'PitchLit',
             duration: `${ev.duration?.numerator || 1}/${ev.duration?.denominator || 4}`,
             velocity: ev.physics?.velocity ?? 80,
             articulation: ev.physics?.articulation || '',
+            mute: ev.physics?.mute && ev.physics.mute !== 'none' ? ev.physics.mute : '',
+            bowTechnique:
+              ev.physics?.bowTechnique && ev.physics.bowTechnique !== 'arco'
+                ? ev.physics.bowTechnique
+                : '',
+            dynamicAccent:
+              ev.physics?.dynamicAccent && ev.physics.dynamicAccent !== 'none'
+                ? ev.physics.dynamicAccent
+                : '',
+            vibratoMode: ev.physics?.vibratoMode || 'auto',
+            niente: Boolean(ev.physics?.niente),
+            flutterTongue: Boolean(ev.physics?.flutterTongue),
+            harmonics: Boolean(ev.physics?.harmonics),
+            portamento: Boolean(ev.physics?.portamento),
+            fromMacro: ev.fromMacro,
             chance: ev.physics?.chance ?? 100,
             pan: ev.physics?.pan ?? 0,
             lyric: ev.physics?.lyric || '',
+            swell: ev.physics?.swell || '',
+            ornament: orn,
+            pullMs: ev.physics?.pullMs ?? (ev.physics?.pushMs ? -ev.physics.pushMs : 0),
+            detune: ev.physics?.detune ?? 0,
             line: ev.line ?? 1,
             col: ev.col ?? 1,
             rawToken: ev.rawToken,
@@ -963,11 +1350,11 @@ export default function WebGPUCanvas({
                 width={w}
                 height={noteH}
                 rx={Math.min(4, Math.max(2, rowH / 4))}
-                fill={isBeingDragged ? '#38BDF8' : baseColor}
-                fillOpacity={isBeingDragged ? 0.92 : swell ? 0.65 : 1}
-                stroke={isBeingDragged ? '#FFFFFF' : isBeatLocked ? '#FBBF24' : '#F8FAFC'}
-                strokeOpacity={isBeingDragged || isBeatLocked ? 1 : 0.35}
-                strokeWidth={isBeingDragged || isBeatLocked ? 1.8 : 0.8}
+                fill={baseColor}
+                fillOpacity={swell ? 0.65 : 1}
+                stroke={isBeatLocked ? '#FBBF24' : '#F8FAFC'}
+                strokeOpacity={isBeatLocked ? 1 : 0.35}
+                strokeWidth={isBeatLocked ? 1.8 : 0.8}
               />
               {swell === 'crescendo' && w > 12 && (
                 <polygon
@@ -1048,7 +1435,9 @@ export default function WebGPUCanvas({
       </>
     );
   }, [
-    visibleEvents,
+    culledNotes,
+    cullMinX,
+    cullMaxX,
     minMidi,
     maxMidi,
     totalWidthPx,
@@ -1059,22 +1448,106 @@ export default function WebGPUCanvas({
     trackIndexMap,
     rootKey,
     scaleName,
-    dragState,
+    pinnedDragEventIndex,
     selectedBeatWhole,
     handleShiftRepitchBeatToMidi,
   ]);
 
+  // Isolated lightweight drag preview overlay (diffs only 1-12 dragged notes instead of entire SVG)
+  const dragPreviewOverlay = useMemo(() => {
+    if (!dragState) return null;
+    const targets: IndexedPianoRollNote[] = [];
+
+    if (dragState.isBeatWide && dragState.beatStartWhole !== undefined) {
+      const bWhole = dragState.beatStartWhole;
+      const nearby = noteIndex.queryRange(bWhole - 1e-4, bWhole + 1e-4);
+      for (let i = 0; i < nearby.length; i++) {
+        const n = nearby[i];
+        if (
+          Math.abs(n.startWhole - bWhole) < 1e-4 &&
+          n.ev.style !== 'grid' &&
+          !n.ev.pitch?.gridKey
+        ) {
+          targets.push(n);
+        }
+      }
+    } else {
+      const pinned = indexedByOrigIdx.get(dragState.eventIndex);
+      if (pinned) {
+        targets.push(pinned);
+      } else if (dragState.event) {
+        const ev = dragState.event;
+        const st = ev.startTime
+          ? ev.startTime.numerator / Math.max(1, ev.startTime.denominator)
+          : 0;
+        const dur = ev.duration
+          ? ev.duration.numerator / Math.max(1, ev.duration.denominator)
+          : 0.25;
+        targets.push({
+          ev,
+          idx: dragState.eventIndex,
+          midi: ev.pitch?.midi ?? 60,
+          startWhole: st,
+          durWhole: dur,
+          endWhole: st + dur,
+          trackId: ev.trackId || 'pno',
+        });
+      }
+    }
+
+    if (targets.length === 0) return null;
+    const noteH = Math.max(5, rowH - 3);
+    const rx = Math.min(4, Math.max(2, rowH / 4));
+
+    return (
+      <g data-testid="drag-preview-overlay" className="pointer-events-none">
+        {targets.map((entry) => {
+          const effectiveMidi = Math.max(12, Math.min(108, entry.midi + dragState.semitoneDelta));
+          const x = keyWidth + entry.startWhole * wholeNoteScale;
+          const baseW = Math.max(4, entry.durWhole * wholeNoteScale - 1.5);
+          const w = Math.max(
+            6,
+            baseW + (dragState.eventIndex === entry.idx ? dragState.deltaWidthPx : 0)
+          );
+          const clampedMidi = Math.max(minMidi, Math.min(maxMidi, effectiveMidi));
+          const y = (maxMidi - clampedMidi) * rowH + 1.5;
+          const pitchName = `${NOTE_NAMES[effectiveMidi % 12]}${Math.floor(effectiveMidi / 12) - 1}`;
+
+          return (
+            <g key={`preview-${entry.idx}`}>
+              <rect
+                x={x}
+                y={y}
+                width={w}
+                height={noteH}
+                rx={rx}
+                fill="#38BDF8"
+                fillOpacity={0.92}
+                stroke="#FFFFFF"
+                strokeWidth={1.8}
+              />
+              {w > 26 && rowH >= 14 && (
+                <text
+                  x={x + 5}
+                  y={y + rowH - 5}
+                  className="fill-white font-mono text-[10px] font-semibold pointer-events-none"
+                >
+                  {pitchName}
+                </text>
+              )}
+            </g>
+          );
+        })}
+      </g>
+    );
+  }, [dragState, noteIndex, indexedByOrigIdx, wholeNoteScale, rowH, minMidi, maxMidi]);
+
   const currentWholeTime = playheadBeat / 4;
   const activeNotesAtPlayhead = useMemo(() => {
+    if (playheadBus) return [];
     if (!isPlaying && playheadBeat <= 0) return [];
-    return visibleEvents.filter((ev) => {
-      const midi = ev.pitch?.midi ?? 60;
-      if (midi <= 0) return false;
-      const startWhole = ev.startTime ? ev.startTime.numerator / ev.startTime.denominator : 0;
-      const durWhole = ev.duration ? ev.duration.numerator / ev.duration.denominator : 0.25;
-      return currentWholeTime >= startWhole && currentWholeTime <= startWhole + durWhole;
-    });
-  }, [visibleEvents, isPlaying, playheadBeat, currentWholeTime]);
+    return noteIndex.queryPoint(currentWholeTime, ACTIVE_POINT_QUERY_OPTS);
+  }, [playheadBus, noteIndex, isPlaying, playheadBeat, currentWholeTime]);
 
   return (
     <div
@@ -1338,30 +1811,6 @@ export default function WebGPUCanvas({
         ref={scrollViewportRef}
         data-testid="piano-roll-scroll-viewport"
         className="flex-1 w-full overflow-auto relative touch-pan-x touch-pan-y no-scrollbar [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
-        onTouchStart={(e) => {
-          if (e.touches && e.touches.length === 2) {
-            const dx = e.touches[1].clientX - e.touches[0].clientX;
-            const dy = e.touches[1].clientY - e.touches[0].clientY;
-            touchPinchDistanceRef.current = Math.hypot(dx, dy);
-          }
-        }}
-        onTouchMove={(e) => {
-          if (e.touches && e.touches.length === 2 && touchPinchDistanceRef.current) {
-            const dx = e.touches[1].clientX - e.touches[0].clientX;
-            const dy = e.touches[1].clientY - e.touches[0].clientY;
-            const nextDist = Math.hypot(dx, dy);
-            if (touchPinchDistanceRef.current > 10 && nextDist > 10) {
-              const ratio = nextDist / touchPinchDistanceRef.current;
-              touchPinchDistanceRef.current = nextDist;
-              setZoomLevel((prev) =>
-                Math.max(0.2, Math.min(3.0, Number((prev * ratio).toFixed(2))))
-              );
-            }
-          }
-        }}
-        onTouchEnd={() => {
-          touchPinchDistanceRef.current = null;
-        }}
       >
         <svg
           width={totalWidthPx}
@@ -1370,46 +1819,55 @@ export default function WebGPUCanvas({
           aria-label="Tenuto Piano Roll"
         >
           {staticPianoRollContent}
+          {dragPreviewOverlay}
 
-          {activeNotesAtPlayhead.length > 0 && (
-            <g data-testid="active-notes-overlay" className="pointer-events-none">
-              {activeNotesAtPlayhead.map((ev, idx) => {
-                const midi = ev.pitch?.midi ?? 60;
-                const startWhole = ev.startTime ? ev.startTime.numerator / ev.startTime.denominator : 0;
-                const durWhole = ev.duration ? ev.duration.numerator / ev.duration.denominator : 0.25;
-                const x = keyWidth + startWhole * wholeNoteScale;
-                const w = Math.max(4, durWhole * wholeNoteScale - 1.5);
-                const clampedMidi = Math.max(minMidi, Math.min(maxMidi, midi));
-                const y = (maxMidi - clampedMidi) * rowH + 1.5;
-                const noteH = Math.max(5, rowH - 3);
-                return (
-                  <rect
-                    key={idx}
-                    x={x}
-                    y={y}
-                    width={w}
-                    height={noteH}
-                    rx={Math.min(4, Math.max(2, rowH / 4))}
-                    fill="#34D399"
-                    fillOpacity={0.85}
-                    stroke="#FFFFFF"
-                    strokeWidth={1.5}
-                  />
-                );
-              })}
-            </g>
+          {playheadBus ? (
+            <g
+              key="bus-active"
+              ref={activeNotesGroupRef}
+              data-testid="active-notes-overlay"
+              className="pointer-events-none"
+              style={{ display: 'none' }}
+            />
+          ) : (
+            activeNotesAtPlayhead.length > 0 && (
+              <g key="prop-active" data-testid="active-notes-overlay" className="pointer-events-none">
+                {activeNotesAtPlayhead.map((entry) => {
+                  const x = keyWidth + entry.startWhole * wholeNoteScale;
+                  const w = Math.max(4, entry.durWhole * wholeNoteScale - 1.5);
+                  const clampedMidi = Math.max(minMidi, Math.min(maxMidi, entry.midi));
+                  const y = (maxMidi - clampedMidi) * rowH + 1.5;
+                  const noteH = Math.max(5, rowH - 3);
+                  return (
+                    <rect
+                      key={entry.idx}
+                      x={x}
+                      y={y}
+                      width={w}
+                      height={noteH}
+                      rx={Math.min(4, Math.max(2, rowH / 4))}
+                      fill="#34D399"
+                      fillOpacity={0.85}
+                      stroke="#FFFFFF"
+                      strokeWidth={1.5}
+                    />
+                  );
+                })}
+              </g>
+            )
           )}
 
-          {/* Glowing Scrolling Playhead */}
-          {(isPlaying || playheadBeat > 0) && (
-            <g>
-              <line x1={playheadX} y1={0} x2={playheadX} y2={svgHeight} stroke="#10B981" strokeWidth={2.5} />
-              <polygon
-                points={`${playheadX - 6},0 ${playheadX + 6},0 ${playheadX},8`}
-                fill="#10B981"
-              />
-            </g>
-          )}
+          {/* Glowing Scrolling Playhead (always-mounted local origin for imperative 60-240 Hz transform) */}
+          <g
+            ref={playheadGroupRef}
+            data-testid="piano-roll-playhead"
+            transform={`translate(${playheadX}, 0)`}
+            style={{ display: isPlaying || playheadBeat > 0 ? undefined : 'none' }}
+            className="pointer-events-none"
+          >
+            <line x1={0} y1={0} x2={0} y2={svgHeight} stroke="#10B981" strokeWidth={2.5} />
+            <polygon points="-6,0 6,0 0,8" fill="#10B981" />
+          </g>
         </svg>
       </div>
 
@@ -1423,4 +1881,6 @@ export default function WebGPUCanvas({
       )}
     </div>
   );
-}
+});
+
+export default WebGPUCanvas;

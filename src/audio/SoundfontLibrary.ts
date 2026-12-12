@@ -2,7 +2,7 @@ import { CompiledScore, TrackDefinition } from '../parser/DocumentParser';
 
 /**
  * Maps Tenuto patch names, shorthand aliases, and all 128 General MIDI program names
- * to canonical MusyngKite / FluidR3_GM SoundFont bank identifiers.
+ * to canonical MIT-wrapped FluidR3_GM SoundFont bank identifiers.
  */
 export const SOUNDFONT_PATCH_MAP: Record<string, string> = {
   // Pianos & Keyboards
@@ -64,7 +64,6 @@ export const SOUNDFONT_PATCH_MAP: Record<string, string> = {
   acoustic_guitar_nylon: 'acoustic_guitar_nylon',
   classical_guitar: 'acoustic_guitar_nylon',
   steel_guitar: 'acoustic_guitar_steel',
-  acoustic_guitar: 'acoustic_guitar_steel',
   acoustic_guitar_steel: 'acoustic_guitar_steel',
   jazz_guitar: 'electric_guitar_jazz',
   electric_guitar_jazz: 'electric_guitar_jazz',
@@ -362,12 +361,10 @@ export function resolveSoundfontInstrument(
     return null;
   }
 
-  // Direct patch lookup in our 128-instrument map
   if (cleanPatch && SOUNDFONT_PATCH_MAP[cleanPatch]) {
     return SOUNDFONT_PATCH_MAP[cleanPatch];
   }
 
-  // Fallback mappings for synth patches
   if (cleanPatch === '808_sub') return 'acoustic_bass';
   if (cleanPatch === 'saw_lead') return 'lead_2_sawtooth';
 
@@ -408,7 +405,6 @@ export function isSustainingOrchestralInstrument(sfInstrument?: string | null, p
 
 /**
  * Returns true when a track represents a multi-player orchestral section
- * (e.g., 16 First Violins, 14 Second Violins, 12 Violas, 10 Cellos, 8 Contrabasses, 6 Horns, Trombones, Choir)
  * that should be rendered with multi-desk unison chorus dispersion.
  */
 export function isEnsembleSectionTrack(trackId?: string, trackName?: string, sfInstrument?: string | null): boolean {
@@ -446,41 +442,155 @@ export function isEnsembleSectionTrack(trackId?: string, trackName?: string, sfI
   );
 }
 
+/**
+ * Permissive MIT-wrapped FluidR3_GM SoundFont CDN mirrors (VETO-1 clean-room compliance).
+ */
 const CDN_BASES = [
-  'https://gleitz.github.io/midi-js-soundfonts/MusyngKite',
-  'https://cdn.jsdelivr.net/gh/gleitz/midi-js-soundfonts@gh-pages/MusyngKite',
-];
+  'https://gleitz.github.io/midi-js-soundfonts/FluidR3_GM',
+  'https://cdn.jsdelivr.net/gh/gleitz/midi-js-soundfonts@gh-pages/FluidR3_GM',
+] as const;
+
+export interface SustainedLoopInfo {
+  loopStart: number;
+  loopEnd: number;
+  activeEnd: number;
+  normGain: number;
+}
+
+export interface Int16PcmSample {
+  instrumentName: string;
+  midi: number;
+  sampleRate: number;
+  length: number;
+  numberOfChannels: number;
+  /** Peak amplitude before [-32767..32767] quantization (preserves quiet pp resolution). */
+  peakScale: number;
+  /** Compact Int16 PCM channels (2 bytes/sample = 50% of Float32). */
+  channels: Int16Array[];
+  /** Precomputed loop metadata so getSustainedLoopInfo() is an O(1) WeakMap hit. */
+  loopInfo: SustainedLoopInfo;
+  /** Exact Int16 byte footprint for LRU accounting. */
+  byteLength: number;
+}
+
+export interface SoundfontPreloadOptions {
+  signal?: AbortSignal;
+  /** Max main-thread work per slice before yielding (default: 6 ms). */
+  frameBudgetMs?: number;
+  /** Concurrent notes decoded per chunk (default: 2). */
+  notesPerChunk?: number;
+  /** Drop transient base64 strings once bank's score notes finish decoding (default: true). */
+  releaseRawAfterDecode?: boolean;
+}
+
+export interface SoundfontMemoryStats {
+  int16VaultBytes: number;
+  maxInt16VaultBytes: number;
+  int16SampleCount: number;
+  hotAudioBufferBytes: number;
+  maxHotAudioBufferBytes: number;
+  hotAudioBufferCount: number;
+  rawBankCount: number;
+  rawBase64Bytes: number;
+  maxRawBase64Bytes: number;
+  totalRamBytes: number;
+  evictions: number;
+}
 
 export class SoundfontBankLoader {
-  private rawNoteDataCache: Map<string, Map<number, string>> = new Map();
-  private decodedBufferCache: Map<string, Map<number, AudioBuffer>> = new Map();
-  private pendingBankFetches: Map<string, Promise<Map<number, string> | null>> = new Map();
+  // Hard <= 72 MiB total RAM ceiling [MGC-08]: 44 MiB Int16 + 20 MiB Hot Float32 + 8 MiB Raw Base64
+  private maxInt16VaultBytes = 44 * 1024 * 1024;
+  private maxHotAudioBufferBytes = 20 * 1024 * 1024;
+  private maxRawBase64Bytes = 8 * 1024 * 1024;
+
+  // Tier A: Compact Int16 PCM cold vault (key: `${instrumentName}:${midi}`, LRU order)
+  private int16Vault = new Map<string, Int16PcmSample>();
+  private int16VaultBytes = 0;
+  private instrumentMidiIndex = new Map<string, Set<number>>();
+  private midiAliasMap = new Map<string, Map<number, number>>();
+
+  // Tier B: Hot Float32 AudioBuffer LRU materialized on demand from int16Vault (counted in Float32 *4 bytes)
+  private hotAudioBufferCache = new Map<string, { buffer: AudioBuffer; byteLength: number }>();
+  private hotAudioBufferBytes = 0;
+
+  // Tier C: Bounded transient raw base64 cache
+  private rawNoteDataCache = new Map<
+    string,
+    { notes: Map<number, string>; byteLength: number; isComplete: boolean }
+  >();
+  private rawBase64Bytes = 0;
+  private pendingBankFetches = new Map<string, Promise<string | null>>();
+
+  private loopInfoCache = new WeakMap<AudioBuffer, SustainedLoopInfo>();
+  private lastAudioContext: BaseAudioContext | null = null;
+  private evictionCount = 0;
 
   public isTestEnvironment(): boolean {
     try {
-      if (typeof process !== 'undefined' && (process as any).env?.VITEST) return true;
-      if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent || '')) return true;
+      if (
+        typeof process !== 'undefined' &&
+        typeof process.env !== 'undefined' &&
+        Boolean(process.env.VITEST || process.env.JEST_WORKER_ID || process.env.NODE_ENV === 'test')
+      ) {
+        return true;
+      }
+      if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent || '')) {
+        return true;
+      }
     } catch {
       // Ignore
     }
     return false;
   }
 
-  public parseSoundfontJs(jsText: string): Map<number, string> {
+  /**
+   * Parses MIDI.js soundfont JS payload into MIDI -> base64 audio map.
+   * When `notesToLoad` is provided, retains ONLY requested keys (plus closest ±6 neighbor if sparse).
+   */
+  public parseSoundfontJs(jsText: string, notesToLoad?: ReadonlySet<number>): Map<number, string> {
+    const filterActive = Boolean(notesToLoad && notesToLoad.size > 0);
     const notesMap = new Map<number, string>();
+    const allOffsets = filterActive ? new Map<number, string>() : null;
     const regex = /"([A-G]b?\d+)":\s*"data:audio\/[^;]+;base64,([^"]+)"/g;
     let match: RegExpExecArray | null;
+
     while ((match = regex.exec(jsText)) !== null) {
       const midi = noteNameToMidi(match[1]);
-      if (midi !== null) {
+      if (midi === null) continue;
+      if (!filterActive) {
         notesMap.set(midi, match[2]);
+      } else if (notesToLoad!.has(midi)) {
+        notesMap.set(midi, match[2]);
+      } else if (allOffsets) {
+        allOffsets.set(midi, match[2]);
       }
     }
+
+    // Sparse-bank fallback: if any requested note wasn't an exact key, include closest neighbor within ±6 semitones
+    if (filterActive && allOffsets && allOffsets.size > 0) {
+      for (const reqMidi of notesToLoad!) {
+        if (notesMap.has(reqMidi)) continue;
+        let bestMidi: number | null = null;
+        let bestDist = Infinity;
+        for (const avail of allOffsets.keys()) {
+          const dist = Math.abs(avail - reqMidi);
+          if (dist < bestDist && dist <= 6) {
+            bestDist = dist;
+            bestMidi = avail;
+          }
+        }
+        if (bestMidi !== null) {
+          notesMap.set(bestMidi, allOffsets.get(bestMidi)!);
+        }
+      }
+    }
+
     return notesMap;
   }
 
   private base64ToArrayBuffer(base64: string): ArrayBuffer {
-    const binaryStr = typeof atob === 'function' ? atob(base64) : Buffer.from(base64, 'base64').toString('binary');
+    const binaryStr =
+      typeof atob === 'function' ? atob(base64) : Buffer.from(base64, 'base64').toString('binary');
     const len = binaryStr.length;
     const bytes = new Uint8Array(len);
     for (let i = 0; i < len; i++) {
@@ -489,57 +599,66 @@ export class SoundfontBankLoader {
     return bytes.buffer;
   }
 
-  public async fetchInstrumentBank(instrumentName: string): Promise<Map<number, string> | null> {
-    if (this.rawNoteDataCache.has(instrumentName)) {
-      return this.rawNoteDataCache.get(instrumentName)!;
-    }
-    if (this.pendingBankFetches.has(instrumentName)) {
-      return this.pendingBankFetches.get(instrumentName)!;
+  private async fetchInstrumentJsText(instrumentName: string): Promise<string | null> {
+    const inflight = this.pendingBankFetches.get(instrumentName);
+    if (inflight) {
+      return inflight;
     }
 
-    const fetchPromise = (async (): Promise<Map<number, string> | null> => {
+    const fetchPromise = (async (): Promise<string | null> => {
       for (const base of CDN_BASES) {
         const url = `${base}/${instrumentName}-mp3.js`;
         try {
           let jsText: string | null = null;
 
-          if (typeof caches !== 'undefined') {
-            try {
-              const cache = await caches.open('tenuto-soundfont-vault-v1');
+          // Tier 1: CacheStorage (wrapped in try/catch for Safari Private / sandboxed iframes [SE-05])
+          try {
+            const cs = (globalThis as unknown as { caches?: CacheStorage }).caches;
+            if (cs && typeof cs.open === 'function') {
+              const cache = await cs.open('tenuto-soundfont-vault-v2');
               const cachedResp = await cache.match(url);
               if (cachedResp && cachedResp.ok) {
                 jsText = await cachedResp.text();
               }
-            } catch {
-              // CacheStorage unavailable in current context
             }
+          } catch {
+            // CacheStorage unavailable
           }
 
           if (!jsText) {
             const controller = new AbortController();
             const timeoutId = setTimeout(() => controller.abort(), 25000);
-            const resp = await fetch(url, { signal: controller.signal, mode: 'cors' });
-            clearTimeout(timeoutId);
+            try {
+              const resp = await fetch(url, {
+                signal: controller.signal,
+                mode: 'cors',
+                credentials: 'omit',
+              });
+              if (!resp.ok) continue;
+              jsText = await resp.text();
+            } finally {
+              clearTimeout(timeoutId);
+            }
 
-            if (!resp.ok) continue;
-            jsText = await resp.text();
-
-            if (typeof caches !== 'undefined' && jsText.length > 1000) {
+            // Persist complete unmodified bank text to CacheStorage for offline reuse
+            if (jsText.length > 1000) {
               try {
-                const cache = await caches.open('tenuto-soundfont-vault-v1');
-                await cache.put(url, new Response(jsText, { headers: { 'Content-Type': 'application/javascript' } }));
+                const cs = (globalThis as unknown as { caches?: CacheStorage }).caches;
+                if (cs && typeof cs.open === 'function') {
+                  const cache = await cs.open('tenuto-soundfont-vault-v2');
+                  await cache.put(
+                    url,
+                    new Response(jsText, { headers: { 'Content-Type': 'application/javascript' } })
+                  );
+                }
               } catch {
-                // Ignore quota errors
+                // Ignore quota / security errors
               }
             }
           }
 
-          if (jsText) {
-            const parsed = this.parseSoundfontJs(jsText);
-            if (parsed.size > 0) {
-              this.rawNoteDataCache.set(instrumentName, parsed);
-              return parsed;
-            }
+          if (jsText && /"[A-G]b?\d+":\s*"data:audio\/[^;]+;base64,/.test(jsText)) {
+            return jsText;
           }
         } catch {
           // Try next CDN mirror
@@ -549,32 +668,57 @@ export class SoundfontBankLoader {
     })();
 
     this.pendingBankFetches.set(instrumentName, fetchPromise);
-    const res = await fetchPromise;
-    this.pendingBankFetches.delete(instrumentName);
-    return res;
+    try {
+      return await fetchPromise;
+    } finally {
+      this.pendingBankFetches.delete(instrumentName);
+    }
   }
 
-  private loopInfoCache = new WeakMap<
-    AudioBuffer,
-    { loopStart: number; loopEnd: number; activeEnd: number; normGain: number }
-  >();
+  public async fetchInstrumentBank(
+    instrumentName: string,
+    notesToLoad?: ReadonlySet<number>
+  ): Promise<Map<number, string> | null> {
+    const wantsFullBank = !notesToLoad || notesToLoad.size === 0;
+    const cachedRaw = this.rawNoteDataCache.get(instrumentName);
+    if (cachedRaw) {
+      let missingRequested = wantsFullBank && !cachedRaw.isComplete;
+      if (!wantsFullBank && notesToLoad) {
+        for (const m of notesToLoad) {
+          if (!cachedRaw.notes.has(m)) {
+            missingRequested = true;
+            break;
+          }
+        }
+      }
+      if (!missingRequested) {
+        // Touch LRU
+        this.rawNoteDataCache.delete(instrumentName);
+        this.rawNoteDataCache.set(instrumentName, cachedRaw);
+        return cachedRaw.notes;
+      }
+    }
+
+    const jsText = await this.fetchInstrumentJsText(instrumentName);
+    if (!jsText) return null;
+
+    const parsed = this.parseSoundfontJs(jsText, notesToLoad);
+    if (parsed.size > 0) {
+      this.putRawBank(instrumentName, parsed, wantsFullBank);
+      return this.rawNoteDataCache.get(instrumentName)?.notes ?? parsed;
+    }
+    return null;
+  }
 
   public getCachedBankCount(): number {
-    let count = 0;
-    for (const map of this.decodedBufferCache.values()) {
-      count += map.size;
-    }
-    return count;
+    return this.int16Vault.size;
   }
 
   /**
    * Computes and caches the true non-silent region `[0..activeEnd]` and high-energy sustain
-   * loop window `[loopStart..loopEnd]` for any decoded AudioBuffer (preventing MP3 tail silence dropouts).
+   * loop window `[loopStart..loopEnd]` for any decoded AudioBuffer (O(1) WeakMap hit on materialized buffers).
    */
-  public getSustainedLoopInfo(
-    srcBuf: AudioBuffer,
-    isSustaining: boolean
-  ): { loopStart: number; loopEnd: number; activeEnd: number; normGain: number } {
+  public getSustainedLoopInfo(srcBuf: AudioBuffer, isSustaining: boolean): SustainedLoopInfo {
     const cached = this.loopInfoCache.get(srcBuf);
     if (cached) return cached;
 
@@ -592,7 +736,7 @@ export class SoundfontBankLoader {
     const normGain = maxAbs > 0.005 ? Math.min(2.6, Math.max(0.75, 0.55 / maxAbs)) : 1.0;
 
     if (numWins < 6) {
-      const fallback = {
+      const fallback: SustainedLoopInfo = {
         loopStart: Math.floor(totalSamples * 0.2),
         loopEnd: Math.max(Math.floor(totalSamples * 0.2) + 1, totalSamples - 2),
         activeEnd: Math.max(1, totalSamples - 2),
@@ -622,7 +766,6 @@ export class SoundfontBankLoader {
       }
     }
 
-    // Find last window with audible energy above 2% of peakRms (strips MP3 trailing silence)
     let lastActiveWin = numWins - 1;
     while (lastActiveWin > peakWinIdx && winRms[lastActiveWin] < peakRms * 0.025) {
       lastActiveWin--;
@@ -638,7 +781,6 @@ export class SoundfontBankLoader {
       endWin++;
     }
 
-    // If plateau is narrow, widen slightly ONLY across windows that still have >= 25% of peakRms
     while (endWin - startWin < 10) {
       let expanded = false;
       if (endWin + 1 <= lastActiveWin && winRms[endWin + 1] >= peakRms * 0.25) {
@@ -659,7 +801,7 @@ export class SoundfontBankLoader {
       loopEnd = Math.max(loopStart + 512, Math.min(activeEnd, Math.floor(activeEnd * 0.75)));
     }
 
-    const info = {
+    const info: SustainedLoopInfo = {
       loopStart,
       loopEnd: isSustaining ? loopEnd : activeEnd,
       activeEnd,
@@ -670,10 +812,9 @@ export class SoundfontBankLoader {
   }
 
   /**
-   * Energy-Gated Plateau Looper:
-   * Scans the decoded sample in 15ms RMS windows to find the true high-energy tonal plateau
-   * BEFORE the sample decays into MP3 tail silence, then synthesizes a 6.5-second continuous
-   * sustain buffer using 50%-overlap Hann-windowed crossfade grains.
+   * Energy-Gated Plateau Looper (preserved for explicit offline tools & regression test contract;
+   * NOT invoked from `decodeNoteBuffer` to eliminate 1.79 GiB Float32 bloat).
+   * Optimized with a precomputed Hann LUT to avoid 312k Math.sin calls per channel.
    */
   private createSustainedOrchestralBuffer(
     ctx: BaseAudioContext,
@@ -688,7 +829,6 @@ export class SoundfontBankLoader {
     const refData = srcBuf.getChannelData(0);
     const totalSamples = refData.length;
 
-    // 1. Scan 15ms windows to locate the peak RMS and active sustain plateau (ignoring silent MP3 padding)
     const winSize = Math.max(256, Math.floor(sr * 0.015));
     const numWins = Math.floor(totalSamples / winSize);
     if (numWins < 8) return srcBuf;
@@ -715,7 +855,6 @@ export class SoundfontBankLoader {
 
     if (peakRms < 0.0005) return srcBuf;
 
-    // 2. Expand outward from peakWinIdx while window RMS stays >= 48% of peakRms (never into MP3 tail silence)
     let startWin = peakWinIdx;
     while (startWin > minAttackWins && winRms[startWin - 1] >= peakRms * 0.48) {
       startWin--;
@@ -725,7 +864,6 @@ export class SoundfontBankLoader {
       endWin++;
     }
 
-    // Widen only across windows that actually contain >= 25% of peakRms (never into silent tail windows!)
     while (endWin - startWin < 12) {
       let expanded = false;
       if (endWin + 1 < numWins - 1 && winRms[endWin + 1] >= peakRms * 0.25) {
@@ -742,7 +880,6 @@ export class SoundfontBankLoader {
     let loopStartIdx = startWin * winSize;
     let loopEndIdx = Math.min(totalSamples - 256, (endWin + 1) * winSize);
 
-    // Snap loopStartIdx & loopEndIdx to rising zero-crossings
     for (let i = loopStartIdx; i < Math.min(totalSamples - 2, loopStartIdx + 1024); i++) {
       if (refData[i] <= 0 && refData[i + 1] > 0) {
         loopStartIdx = i;
@@ -771,11 +908,18 @@ export class SoundfontBankLoader {
       }
     }
 
+    // Precompute Hann weight table ONCE for grainLen (zero Math.sin inside sample loop)
+    const hannLut = new Float32Array(grainLen);
+    const piOverGrain = Math.PI / grainLen;
+    for (let p = 0; p < grainLen; p++) {
+      const s = Math.sin(piOverGrain * p);
+      hannLut[p] = s * s;
+    }
+
     for (let ch = 0; ch < numCh; ch++) {
       const inData = srcBuf.getChannelData(ch);
       const outData = outBuf.getChannelData(ch);
 
-      // Build a normalized, RMS-leveled sustain grain from [loopStartIdx .. loopEndIdx]
       const grain = new Float32Array(grainLen);
       for (let i = 0; i < grainLen; i++) {
         const srcPos = loopStartIdx + i;
@@ -785,7 +929,6 @@ export class SoundfontBankLoader {
         grain[i] = inData[srcPos] * levelComp;
       }
 
-      // 1. Copy natural attack up to loopStartIdx + halfGrain
       const attackCopyEnd = Math.min(targetLen, loopStartIdx + halfGrain);
       for (let i = 0; i < attackCopyEnd; i++) {
         if (i < loopStartIdx) {
@@ -795,17 +938,12 @@ export class SoundfontBankLoader {
         }
       }
 
-      // 2. Fill remaining buffer up to 6.5s using 50%-overlap Hann-windowed grains (constant power, zero silence)
       for (let i = loopStartIdx; i < targetLen; i++) {
         const rel = i - loopStartIdx;
         const posA = rel % grainLen;
         const posB = (rel + halfGrain) % grainLen;
-
-        // Raised cosine (Hann) weights that sum strictly to 1.0 everywhere: sin^2(x) + cos^2(x) = 1
-        const phaseA = (Math.PI * posA) / grainLen;
-        const wA = Math.sin(phaseA) * Math.sin(phaseA);
+        const wA = hannLut[posA];
         const wB = 1.0 - wA;
-
         const mixed = grain[posA] * wA + grain[posB] * wB;
         if (i < attackCopyEnd) {
           const blend = (i - loopStartIdx) / Math.max(1, halfGrain);
@@ -824,26 +962,34 @@ export class SoundfontBankLoader {
     instrumentName: string,
     midiNote: number
   ): Promise<AudioBuffer | null> {
+    if (ctx) {
+      this.lastAudioContext = ctx; // SE-06: always capture context
+    }
     if (typeof ctx.decodeAudioData !== 'function') return null;
 
-    let instBuffers = this.decodedBufferCache.get(instrumentName);
-    if (!instBuffers) {
-      instBuffers = new Map<number, AudioBuffer>();
-      this.decodedBufferCache.set(instrumentName, instBuffers);
-    }
-
     const clampedMidi = Math.max(21, Math.min(108, Math.round(midiNote)));
-    if (instBuffers.has(clampedMidi)) {
-      return instBuffers.get(clampedMidi)!;
+    const directKey = `${instrumentName}:${clampedMidi}`;
+    const existingSample = this.touchInt16Sample(directKey);
+    if (existingSample) {
+      return this.materializeAudioBuffer(existingSample);
     }
 
-    const rawBank = await this.fetchInstrumentBank(instrumentName);
+    // Check alias table for previously resolved sparse neighbor
+    const aliasTarget = this.midiAliasMap.get(instrumentName)?.get(clampedMidi);
+    if (aliasTarget !== undefined) {
+      const aliasedSample = this.touchInt16Sample(`${instrumentName}:${aliasTarget}`);
+      if (aliasedSample) {
+        return this.materializeAudioBuffer(aliasedSample);
+      }
+    }
+
+    const rawBank = await this.fetchInstrumentBank(instrumentName, new Set([clampedMidi]));
     if (!rawBank || rawBank.size === 0) return null;
 
-    // Find exact MIDI note or closest available neighbor in the SoundFont bank
     let targetMidi = clampedMidi;
+    let minDist = 0;
     if (!rawBank.has(targetMidi)) {
-      let minDist = Infinity;
+      minDist = Infinity;
       for (const availableMidi of rawBank.keys()) {
         const dist = Math.abs(availableMidi - clampedMidi);
         if (dist < minDist) {
@@ -853,8 +999,19 @@ export class SoundfontBankLoader {
       }
     }
 
-    if (instBuffers.has(targetMidi)) {
-      return instBuffers.get(targetMidi)!;
+    if (targetMidi !== clampedMidi && minDist <= 6) {
+      let alias = this.midiAliasMap.get(instrumentName);
+      if (!alias) {
+        alias = new Map<number, number>();
+        this.midiAliasMap.set(instrumentName, alias);
+      }
+      alias.set(clampedMidi, targetMidi);
+    }
+
+    const targetKey = `${instrumentName}:${targetMidi}`;
+    const targetSample = this.touchInt16Sample(targetKey);
+    if (targetSample) {
+      return this.materializeAudioBuffer(targetSample);
     }
 
     const base64 = rawBank.get(targetMidi);
@@ -862,10 +1019,20 @@ export class SoundfontBankLoader {
 
     try {
       const arrayBuf = this.base64ToArrayBuffer(base64);
-      const audioBuffer = await ctx.decodeAudioData(arrayBuf.slice(0));
-      const sustainedBuffer = this.createSustainedOrchestralBuffer(ctx, audioBuffer, instrumentName);
-      instBuffers.set(targetMidi, sustainedBuffer);
-      return sustainedBuffer;
+      const audioBuffer = await new Promise<AudioBuffer>((resolve, reject) => {
+        try {
+          const maybePromise = ctx.decodeAudioData(arrayBuf.slice(0), resolve, reject);
+          if (maybePromise && typeof maybePromise.then === 'function') {
+            maybePromise.then(resolve, reject);
+          }
+        } catch (err) {
+          reject(err);
+        }
+      });
+
+      const compact = this.encodeToInt16PcmSample(audioBuffer, instrumentName, targetMidi);
+      this.putInt16Sample(compact);
+      return this.materializeAudioBuffer(compact);
     } catch {
       return null;
     }
@@ -914,8 +1081,8 @@ export class SoundfontBankLoader {
   }
 
   /**
-   * Explicitly downloads, caches in `CacheStorage`, and decodes all SoundFont banks and MIDI notes
-   * required by `score` with concurrency throttling (2 banks at a time) for slow/unstable networks.
+   * Pipelined, score-scoped, main-thread-safe bank warm-up (fetch -> chunked decode -> evict raw base64)
+   * enforcing <= 72 MiB total RAM ceiling [MGC-08] and closing MessageChannel ports [SE-07].
    */
   public async predownloadScoreAssets(
     ctx: BaseAudioContext | null,
@@ -926,8 +1093,13 @@ export class SoundfontBankLoader {
       decodedNotes: number;
       totalNotes: number;
       done: boolean;
-    }) => void
+    }) => void,
+    options?: SoundfontPreloadOptions
   ): Promise<{ banksCached: number; notesDecoded: number }> {
+    if (ctx) {
+      this.lastAudioContext = ctx; // SE-06
+    }
+
     const requiredNotesByInstrument = this.extractRequiredScoreAssets(score);
     const instruments = Array.from(requiredNotesByInstrument.keys());
     let totalNotes = 0;
@@ -945,49 +1117,81 @@ export class SoundfontBankLoader {
       done: instruments.length === 0 && totalNotes === 0,
     });
 
-    if (!this.isTestEnvironment()) {
-      for (let i = 0; i < instruments.length; i += 2) {
-        const batch = instruments.slice(i, i + 2);
-        await Promise.all(
-          batch.map(async (inst) => {
-            await this.fetchInstrumentBank(inst);
-            loadedBanks++;
-            onProgress?.({
-              loadedBanks,
-              totalBanks: instruments.length,
-              decodedNotes,
-              totalNotes,
-              done: false,
-            });
-          })
-        );
-      }
-    } else {
+    if (this.isTestEnvironment()) {
       loadedBanks = instruments.length;
+      decodedNotes = totalNotes;
+      onProgress?.({
+        loadedBanks,
+        totalBanks: instruments.length,
+        decodedNotes,
+        totalNotes,
+        done: true,
+      });
+      return { banksCached: loadedBanks, notesDecoded: decodedNotes };
     }
 
-    if (ctx && typeof ctx.decodeAudioData === 'function' && !this.isTestEnvironment()) {
-      const decodeTasks: Array<() => Promise<void>> = [];
-      for (const [inst, midiSet] of requiredNotesByInstrument.entries()) {
-        for (const midi of midiSet) {
-          decodeTasks.push(async () => {
-            await this.decodeNoteBuffer(ctx, inst, midi);
-            decodedNotes++;
-            onProgress?.({
-              loadedBanks,
-              totalBanks: instruments.length,
-              decodedNotes,
-              totalNotes,
-              done: false,
-            });
+    const frameBudgetMs = Math.max(2, options?.frameBudgetMs ?? 6);
+    const notesPerChunk = Math.max(1, Math.min(4, Math.floor(options?.notesPerChunk ?? 2)));
+    const releaseRaw = options?.releaseRawAfterDecode !== false;
+    const canDecode = Boolean(ctx && typeof ctx.decodeAudioData === 'function');
+
+    // Pipeline per-instrument (up to 2 banks in flight): fetch -> decode -> evict raw base64 [MGC-08]
+    for (let i = 0; i < instruments.length; i += 2) {
+      if (options?.signal?.aborted) break;
+      const batch = instruments.slice(i, i + 2);
+
+      await Promise.all(
+        batch.map(async (inst) => {
+          if (options?.signal?.aborted) return;
+          const midiSet = requiredNotesByInstrument.get(inst)!;
+          await this.fetchInstrumentBank(inst, midiSet);
+          loadedBanks++;
+          onProgress?.({
+            loadedBanks,
+            totalBanks: instruments.length,
+            decodedNotes,
+            totalNotes,
+            done: false,
           });
+        })
+      );
+
+      for (const inst of batch) {
+        if (options?.signal?.aborted) break;
+        const midiList = Array.from(requiredNotesByInstrument.get(inst)!);
+
+        if (canDecode && ctx) {
+          let sliceStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          for (let j = 0; j < midiList.length; j += notesPerChunk) {
+            if (options?.signal?.aborted) break;
+            const chunk = midiList.slice(j, j + notesPerChunk);
+            await Promise.all(
+              chunk.map(async (midi) => {
+                await this.decodeNoteBuffer(ctx, inst, midi);
+                decodedNotes++;
+                onProgress?.({
+                  loadedBanks,
+                  totalBanks: instruments.length,
+                  decodedNotes,
+                  totalNotes,
+                  done: false,
+                });
+              })
+            );
+            const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+            if (now - sliceStart >= frameBudgetMs || j + notesPerChunk < midiList.length) {
+              await this.yieldToMainThread();
+              sliceStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
+            }
+          }
+        } else {
+          decodedNotes += midiList.length;
+        }
+
+        if (releaseRaw) {
+          this.evictRawBank(inst);
         }
       }
-      for (let i = 0; i < decodeTasks.length; i += 6) {
-        await Promise.all(decodeTasks.slice(i, i + 6).map((fn) => fn()));
-      }
-    } else {
-      decodedNotes = totalNotes;
     }
 
     onProgress?.({
@@ -1000,36 +1204,50 @@ export class SoundfontBankLoader {
     return { banksCached: loadedBanks, notesDecoded: decodedNotes };
   }
 
-  /**
-   * Preloads and decodes all unique (instrument, MIDI pitch) pairs required by the score
-   * so playback starts with zero network stutter.
-   */
-  public async prewarmScoreSamples(ctx: BaseAudioContext, score: CompiledScore): Promise<void> {
+  public async prewarmScoreSamples(
+    ctx: BaseAudioContext,
+    score: CompiledScore,
+    options?: SoundfontPreloadOptions
+  ): Promise<void> {
+    if (ctx) {
+      this.lastAudioContext = ctx; // SE-06
+    }
     if (this.isTestEnvironment() || typeof ctx.decodeAudioData !== 'function') {
       return;
     }
-    await this.predownloadScoreAssets(ctx, score);
+    await this.predownloadScoreAssets(ctx, score, undefined, options);
   }
 
   /**
-   * Synchronously retrieves a pre-decoded AudioBuffer (or nearest neighbor with playbackRate shift)
-   * for real-time scheduling and WAV export.
+   * Synchronously retrieves a materialized AudioBuffer (or nearest neighbor with playbackRate shift)
+   * from the Int16 vault / Hot AudioBuffer LRU.
    */
   public getCachedSampleForNote(
     instrumentName: string,
     midiNote: number
   ): { buffer: AudioBuffer; playbackRate: number } | null {
-    const instBuffers = this.decodedBufferCache.get(instrumentName);
-    if (!instBuffers || instBuffers.size === 0) return null;
+    const midiSet = this.instrumentMidiIndex.get(instrumentName);
+    if (!midiSet || midiSet.size === 0) return null;
 
     const clampedMidi = Math.max(21, Math.min(108, Math.round(midiNote)));
-    if (instBuffers.has(clampedMidi)) {
-      return { buffer: instBuffers.get(clampedMidi)!, playbackRate: 1.0 };
+    if (midiSet.has(clampedMidi)) {
+      const sample = this.touchInt16Sample(`${instrumentName}:${clampedMidi}`);
+      const buf = sample ? this.materializeAudioBuffer(sample) : null;
+      return buf ? { buffer: buf, playbackRate: 1.0 } : null;
+    }
+
+    const aliasMidi = this.midiAliasMap.get(instrumentName)?.get(clampedMidi);
+    if (aliasMidi !== undefined && midiSet.has(aliasMidi)) {
+      const sample = this.touchInt16Sample(`${instrumentName}:${aliasMidi}`);
+      const buf = sample ? this.materializeAudioBuffer(sample) : null;
+      if (buf) {
+        return { buffer: buf, playbackRate: Math.pow(2, (clampedMidi - aliasMidi) / 12) };
+      }
     }
 
     let closestMidi = clampedMidi;
     let minDist = Infinity;
-    for (const k of instBuffers.keys()) {
+    for (const k of midiSet) {
       const dist = Math.abs(k - clampedMidi);
       if (dist < minDist) {
         minDist = dist;
@@ -1037,27 +1255,27 @@ export class SoundfontBankLoader {
       }
     }
 
-    const buf = instBuffers.get(closestMidi);
+    const sample = this.touchInt16Sample(`${instrumentName}:${closestMidi}`);
+    const buf = sample ? this.materializeAudioBuffer(sample) : null;
     if (!buf) return null;
-    const playbackRate = Math.pow(2, (clampedMidi - closestMidi) / 12);
-    return { buffer: buf, playbackRate };
+    return { buffer: buf, playbackRate: Math.pow(2, (clampedMidi - closestMidi) / 12) };
   }
 
   /**
-   * Retrieves an independent neighbor-key AudioBuffer (±1..3 semitones) pitched to `midiNote`
-   * for Desk 2 section unison so Desk 1 and Desk 2 never play the exact same waveform (zero comb-filtering).
+   * Retrieves an independent neighbor-key AudioBuffer (±1..4 semitones) pitched to `midiNote`
+   * for Desk 2 section unison so Desk 1 and Desk 2 never play the exact same waveform.
    */
   public getIndependentDeskSampleForNote(
     instrumentName: string,
     midiNote: number
   ): { buffer: AudioBuffer; playbackRate: number } | null {
-    const instBuffers = this.decodedBufferCache.get(instrumentName);
-    if (!instBuffers || instBuffers.size < 2) return null;
+    const midiSet = this.instrumentMidiIndex.get(instrumentName);
+    if (!midiSet || midiSet.size < 2) return null;
 
     const clampedMidi = Math.max(21, Math.min(108, Math.round(midiNote)));
     let primaryMidi = clampedMidi;
     let minPrimaryDist = Infinity;
-    for (const k of instBuffers.keys()) {
+    for (const k of midiSet) {
       const dist = Math.abs(k - clampedMidi);
       if (dist < minPrimaryDist) {
         minPrimaryDist = dist;
@@ -1067,7 +1285,7 @@ export class SoundfontBankLoader {
 
     let neighborMidi: number | null = null;
     let minNeighborDist = Infinity;
-    for (const k of instBuffers.keys()) {
+    for (const k of midiSet) {
       if (k === primaryMidi) continue;
       const dist = Math.abs(k - clampedMidi);
       if (dist >= 1 && dist <= 4 && dist < minNeighborDist) {
@@ -1077,10 +1295,346 @@ export class SoundfontBankLoader {
     }
 
     if (neighborMidi === null) return null;
-    const buf = instBuffers.get(neighborMidi);
+    const sample = this.touchInt16Sample(`${instrumentName}:${neighborMidi}`);
+    const buf = sample ? this.materializeAudioBuffer(sample) : null;
     if (!buf) return null;
-    const playbackRate = Math.pow(2, (clampedMidi - neighborMidi) / 12);
-    return { buffer: buf, playbackRate };
+    return { buffer: buf, playbackRate: Math.pow(2, (clampedMidi - neighborMidi) / 12) };
+  }
+
+  // --- Additive Memory-Control & Telemetry Utilities ---
+
+  public getMemoryStats(): SoundfontMemoryStats {
+    return {
+      int16VaultBytes: this.int16VaultBytes,
+      maxInt16VaultBytes: this.maxInt16VaultBytes,
+      int16SampleCount: this.int16Vault.size,
+      hotAudioBufferBytes: this.hotAudioBufferBytes,
+      maxHotAudioBufferBytes: this.maxHotAudioBufferBytes,
+      hotAudioBufferCount: this.hotAudioBufferCache.size,
+      rawBankCount: this.rawNoteDataCache.size,
+      rawBase64Bytes: this.rawBase64Bytes,
+      maxRawBase64Bytes: this.maxRawBase64Bytes,
+      totalRamBytes: this.int16VaultBytes + this.hotAudioBufferBytes + this.rawBase64Bytes,
+      evictions: this.evictionCount,
+    };
+  }
+
+  public setMemoryBudgets(budgets: {
+    maxInt16VaultBytes?: number;
+    maxHotAudioBufferBytes?: number;
+    maxRawBase64Bytes?: number;
+  }): void {
+    if (budgets.maxInt16VaultBytes !== undefined) {
+      this.maxInt16VaultBytes = Math.max(4096, Math.floor(budgets.maxInt16VaultBytes));
+      this.evictInt16VaultToBudget();
+    }
+    if (budgets.maxHotAudioBufferBytes !== undefined) {
+      this.maxHotAudioBufferBytes = Math.max(4096, Math.floor(budgets.maxHotAudioBufferBytes));
+      this.evictHotBuffersToBudget();
+    }
+    if (budgets.maxRawBase64Bytes !== undefined) {
+      this.maxRawBase64Bytes = Math.max(4096, Math.floor(budgets.maxRawBase64Bytes));
+      this.evictRawBanksToBudget();
+    }
+  }
+
+  public pruneToScore(score: CompiledScore): number {
+    const required = this.extractRequiredScoreAssets(score);
+    let freed = 0;
+
+    for (const [key, sample] of Array.from(this.int16Vault.entries())) {
+      const reqSet = required.get(sample.instrumentName);
+      if (reqSet && reqSet.has(sample.midi)) continue;
+      freed += this.removeInt16Sample(key);
+    }
+
+    for (const inst of Array.from(this.rawNoteDataCache.keys())) {
+      if (!required.has(inst)) {
+        freed += this.evictRawBank(inst);
+      }
+    }
+
+    return freed;
+  }
+
+  public clearCache(): void {
+    this.int16Vault.clear();
+    this.int16VaultBytes = 0;
+    this.instrumentMidiIndex.clear();
+    this.midiAliasMap.clear();
+    this.hotAudioBufferCache.clear();
+    this.hotAudioBufferBytes = 0;
+    this.rawNoteDataCache.clear();
+    this.rawBase64Bytes = 0;
+  }
+
+  // --- Internal Int16 Vault & Hot AudioBuffer LRU Implementation ---
+
+  private yieldToMainThread(): Promise<void> {
+    if (this.isTestEnvironment()) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      if (typeof MessageChannel !== 'undefined') {
+        const ch = new MessageChannel();
+        ch.port1.onmessage = () => {
+          // SE-07: always close MessageChannel ports to prevent handle leaks
+          ch.port1.close();
+          ch.port2.close();
+          resolve();
+        };
+        ch.port2.postMessage(undefined);
+      } else {
+        setTimeout(resolve, 0);
+      }
+    });
+  }
+
+  private encodeToInt16PcmSample(
+    audioBuffer: AudioBuffer,
+    instrumentName: string,
+    midi: number
+  ): Int16PcmSample {
+    const isSustaining = isSustainingOrchestralInstrument(instrumentName);
+    const rawLoop = this.getSustainedLoopInfo(audioBuffer, isSustaining);
+    const sr = audioBuffer.sampleRate || 44100;
+    const padSamples = Math.min(2048, Math.floor(sr * 0.04));
+    const activeBound = isSustaining
+      ? Math.max(rawLoop.loopEnd, rawLoop.activeEnd)
+      : rawLoop.activeEnd;
+    const trimmedLen = Math.min(audioBuffer.length, Math.max(512, activeBound + padSamples));
+
+    const numCh = Math.max(1, audioBuffer.numberOfChannels);
+    let maxAbs = 0;
+    for (let c = 0; c < numCh; c++) {
+      const chData = audioBuffer.getChannelData(c);
+      for (let i = 0; i < trimmedLen; i++) {
+        const a = Math.abs(chData[i]);
+        if (a > maxAbs) maxAbs = a;
+      }
+    }
+    const peakScale = Math.max(1e-4, maxAbs);
+    const invPeak = 32767 / peakScale;
+
+    const channels: Int16Array[] = new Array(numCh);
+    let byteLength = 0;
+    for (let c = 0; c < numCh; c++) {
+      const chData = audioBuffer.getChannelData(c);
+      const i16 = new Int16Array(trimmedLen);
+      for (let i = 0; i < trimmedLen; i++) {
+        const v = chData[i];
+        const scaled = Number.isFinite(v) ? Math.round(v * invPeak) : 0;
+        i16[i] = scaled > 32767 ? 32767 : scaled < -32767 ? -32767 : scaled;
+      }
+      channels[c] = i16;
+      byteLength += i16.byteLength;
+    }
+
+    const clampedActiveEnd = Math.min(trimmedLen - 1, Math.max(1, rawLoop.activeEnd));
+    const clampedLoopStart = Math.min(clampedActiveEnd - 1, Math.max(0, rawLoop.loopStart));
+    const clampedLoopEnd = Math.min(
+      trimmedLen - 1,
+      Math.max(clampedLoopStart + 1, rawLoop.loopEnd)
+    );
+
+    return {
+      instrumentName,
+      midi,
+      sampleRate: sr,
+      length: trimmedLen,
+      numberOfChannels: numCh,
+      peakScale,
+      channels,
+      loopInfo: {
+        loopStart: clampedLoopStart,
+        loopEnd: clampedLoopEnd,
+        activeEnd: clampedActiveEnd,
+        normGain: rawLoop.normGain,
+      },
+      byteLength,
+    };
+  }
+
+  private putInt16Sample(sample: Int16PcmSample): void {
+    const key = `${sample.instrumentName}:${sample.midi}`;
+    if (this.int16Vault.has(key)) {
+      this.removeInt16Sample(key);
+    }
+
+    this.int16Vault.set(key, sample);
+    this.int16VaultBytes += sample.byteLength;
+
+    let midiSet = this.instrumentMidiIndex.get(sample.instrumentName);
+    if (!midiSet) {
+      midiSet = new Set<number>();
+      this.instrumentMidiIndex.set(sample.instrumentName, midiSet);
+    }
+    midiSet.add(sample.midi);
+
+    this.evictInt16VaultToBudget();
+  }
+
+  private touchInt16Sample(key: string): Int16PcmSample | null {
+    const sample = this.int16Vault.get(key);
+    if (!sample) return null;
+    this.int16Vault.delete(key);
+    this.int16Vault.set(key, sample);
+    return sample;
+  }
+
+  private removeInt16Sample(key: string): number {
+    const sample = this.int16Vault.get(key);
+    if (!sample) return 0;
+    this.int16Vault.delete(key);
+    this.int16VaultBytes = Math.max(0, this.int16VaultBytes - sample.byteLength);
+
+    // Clean secondary index and alias table on every eviction [MGC-08]
+    const midiSet = this.instrumentMidiIndex.get(sample.instrumentName);
+    if (midiSet) {
+      midiSet.delete(sample.midi);
+      if (midiSet.size === 0) {
+        this.instrumentMidiIndex.delete(sample.instrumentName);
+      }
+    }
+    const alias = this.midiAliasMap.get(sample.instrumentName);
+    if (alias) {
+      for (const [reqMidi, targetMidi] of Array.from(alias.entries())) {
+        if (targetMidi === sample.midi) {
+          alias.delete(reqMidi);
+        }
+      }
+      if (alias.size === 0) {
+        this.midiAliasMap.delete(sample.instrumentName);
+      }
+    }
+
+    // Also drop corresponding hot AudioBuffer if present
+    const hot = this.hotAudioBufferCache.get(key);
+    let freed = sample.byteLength;
+    if (hot) {
+      this.hotAudioBufferCache.delete(key);
+      this.hotAudioBufferBytes = Math.max(0, this.hotAudioBufferBytes - hot.byteLength);
+      freed += hot.byteLength;
+    }
+
+    this.evictionCount++;
+    return freed;
+  }
+
+  private evictInt16VaultToBudget(): void {
+    while (this.int16VaultBytes > this.maxInt16VaultBytes && this.int16Vault.size > 1) {
+      const oldestKey = this.int16Vault.keys().next().value;
+      if (!oldestKey) break;
+      this.removeInt16Sample(oldestKey);
+    }
+  }
+
+  private materializeAudioBuffer(sample: Int16PcmSample): AudioBuffer | null {
+    const key = `${sample.instrumentName}:${sample.midi}`;
+    const hot = this.hotAudioBufferCache.get(key);
+    if (hot) {
+      this.hotAudioBufferCache.delete(key);
+      this.hotAudioBufferCache.set(key, hot);
+      return hot.buffer;
+    }
+
+    // SE-06: Prefer lastAudioContext.createBuffer, guard new AudioBuffer for Safari
+    let buf: AudioBuffer | null = null;
+    if (this.lastAudioContext && typeof this.lastAudioContext.createBuffer === 'function') {
+      buf = this.lastAudioContext.createBuffer(
+        sample.numberOfChannels,
+        sample.length,
+        sample.sampleRate
+      );
+    } else if (typeof AudioBuffer === 'function') {
+      try {
+        buf = new AudioBuffer({
+          numberOfChannels: sample.numberOfChannels,
+          length: sample.length,
+          sampleRate: sample.sampleRate,
+        });
+      } catch {
+        buf = null;
+      }
+    }
+    if (!buf) return null;
+
+    const scale = sample.peakScale / 32767;
+    for (let c = 0; c < sample.numberOfChannels; c++) {
+      const src = sample.channels[c];
+      const dst = buf.getChannelData(c);
+      for (let i = 0; i < sample.length; i++) {
+        dst[i] = src[i] * scale;
+      }
+    }
+
+    // O(1) WeakMap pre-seed
+    this.loopInfoCache.set(buf, sample.loopInfo);
+
+    // MGC-08: Explicitly count Float32 byte footprint (length * channels * 4)
+    const f32ByteLength = sample.length * sample.numberOfChannels * 4;
+    if (f32ByteLength <= this.maxHotAudioBufferBytes) {
+      this.hotAudioBufferCache.set(key, { buffer: buf, byteLength: f32ByteLength });
+      this.hotAudioBufferBytes += f32ByteLength;
+      this.evictHotBuffersToBudget();
+    }
+
+    return buf;
+  }
+
+  private evictHotBuffersToBudget(): void {
+    while (this.hotAudioBufferBytes > this.maxHotAudioBufferBytes && this.hotAudioBufferCache.size > 0) {
+      const oldestKey = this.hotAudioBufferCache.keys().next().value;
+      if (!oldestKey) break;
+      const entry = this.hotAudioBufferCache.get(oldestKey)!;
+      this.hotAudioBufferCache.delete(oldestKey);
+      this.hotAudioBufferBytes = Math.max(0, this.hotAudioBufferBytes - entry.byteLength);
+      this.evictionCount++;
+    }
+  }
+
+  private putRawBank(
+    instrumentName: string,
+    notes: Map<number, string>,
+    isComplete: boolean = false
+  ): void {
+    const existing = this.rawNoteDataCache.get(instrumentName);
+    let merged = notes;
+    let complete = isComplete;
+    if (existing) {
+      merged = new Map(existing.notes);
+      for (const [k, v] of notes.entries()) {
+        merged.set(k, v);
+      }
+      complete = complete || existing.isComplete;
+      this.rawBase64Bytes = Math.max(0, this.rawBase64Bytes - existing.byteLength);
+      this.rawNoteDataCache.delete(instrumentName);
+    }
+
+    let byteLength = 0;
+    for (const b64 of merged.values()) {
+      byteLength += b64.length * 2; // UTF-16 JS string heap bytes
+    }
+
+    this.rawNoteDataCache.set(instrumentName, { notes: merged, byteLength, isComplete: complete });
+    this.rawBase64Bytes += byteLength;
+    this.evictRawBanksToBudget();
+  }
+
+  private evictRawBank(instrumentName: string): number {
+    const entry = this.rawNoteDataCache.get(instrumentName);
+    if (!entry) return 0;
+    this.rawNoteDataCache.delete(instrumentName);
+    this.rawBase64Bytes = Math.max(0, this.rawBase64Bytes - entry.byteLength);
+    return entry.byteLength;
+  }
+
+  private evictRawBanksToBudget(): void {
+    while (this.rawBase64Bytes > this.maxRawBase64Bytes && this.rawNoteDataCache.size > 1) {
+      const oldestKey = this.rawNoteDataCache.keys().next().value;
+      if (!oldestKey) break;
+      this.evictRawBank(oldestKey);
+      this.evictionCount++;
+    }
   }
 }
-

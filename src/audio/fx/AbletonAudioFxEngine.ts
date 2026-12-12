@@ -1,7 +1,17 @@
 import { FXChainItem, TrackDefinition } from '../../parser/DocumentParser';
 import { AtomicEvent } from '../../parser/ASTSerializer';
-import { PhonemeEngine } from '../PhonemeEngine';
+import {
+  PhonemeEngine,
+  resolveSatbFormants,
+  type SatbVoicePart,
+} from '../PhonemeEngine';
 import { StereoDelayRingBuffer } from '../AudioRingBuffer';
+import {
+  SignalsmithReverbFdnState,
+  type SignalsmithReverbFdnParams,
+} from '../orchestra/ConcertHallStage';
+
+export { SignalsmithReverbFdnState, type SignalsmithReverbFdnParams };
 
 export const ABLETON_AUDIO_FX_NAMES = [
   'eq_eight',
@@ -47,6 +57,14 @@ export interface FxSliceContext {
   lyric?: string;
   carrierFreqHz?: number;
   tempoBpm?: number;
+  /** Optional persistent per-bus/per-track DSP state map surviving across streaming chunks. */
+  fxStateStore?: Map<string, unknown>;
+  /** Namespace prefix for fxStateStore keys (e.g. trackId or 'bus://hall_late_fdn'). */
+  stateKeyPrefix?: string;
+  /** Optional SATB voice part for Singer's Formant Cluster (2.4-3.4 kHz). */
+  satbPart?: SatbVoicePart;
+  /** Optional Singer's Formant boost weight (0..1). */
+  singersFormant?: number;
 }
 
 function clamp(val: number, min: number, max: number): number {
@@ -103,6 +121,8 @@ export class AbletonAudioFxEngine {
       norm === 'eventide_h9000' ||
       norm === 'bricasti_m7' ||
       norm === 'signalsmith_reverb' ||
+      norm === 'concert_hall' ||
+      norm === 'concert_hall_stage' ||
       norm === 'signalsmith_stretch' ||
       norm === 'signalsmith_chorus' ||
       norm === 'dattorro_plate' ||
@@ -138,6 +158,7 @@ export class AbletonAudioFxEngine {
     if (norm === 'mastering_clip_limiter') return 'bettermaker_limiter';
     if (norm === 'spectral_pitch_harmonizer') return 'eventide_h9000';
     if (norm === 'true_stereo_hall_reverb') return 'bricasti_m7';
+    if (norm === 'concert_hall_stage') return 'concert_hall';
     return norm;
   }
 
@@ -276,7 +297,19 @@ export class AbletonAudioFxEngine {
           const f2 = phoneme.secondaryVowel
             ? 0.5 * (phoneme.primaryVowel.f2 + phoneme.secondaryVowel.f2)
             : phoneme.primaryVowel.f2;
-          cutoffHz = clamp(f2, 300, 12000);
+          const satbPartRaw = String(p.satb_part ?? '').trim().toLowerCase();
+          const hasSf = Boolean(satbPartRaw) || Number(p.singers_formant ?? 0) > 0;
+          if (hasSf) {
+            const satbFormants = resolveSatbFormants(
+              satbPartRaw || 'tenor',
+              phoneme.primaryVowel.vowelCode,
+              clamp(Number(p.dynamics ?? 0.75), 0, 1)
+            );
+            const sfHz = satbFormants.singersFormantHz ?? 2850;
+            cutoffHz = clamp(Math.max(f2, sfHz * 1.45), 300, 14000);
+          } else {
+            cutoffHz = clamp(f2, 300, 12000);
+          }
           break;
         }
         case 'utility': {
@@ -303,6 +336,12 @@ export class AbletonAudioFxEngine {
         case 'eventide_h9000': {
           const mix = clamp(Number(p.mix ?? 0.42), 0, 1);
           reverbSendGain = Math.max(reverbSendGain, mix * 0.85);
+          break;
+        }
+        case 'signalsmith_reverb':
+        case 'concert_hall': {
+          const mix = clamp(Number(p.mix ?? 0.45), 0, 1);
+          reverbSendGain = Math.max(reverbSendGain, mix * 0.9);
           break;
         }
         default:
@@ -332,7 +371,8 @@ export class AbletonAudioFxEngine {
     frameCount: number,
     sampleRate: number,
     lyric: string,
-    params: Record<string, any> = {}
+    params: Record<string, any> = {},
+    context?: FxSliceContext
   ): void {
     const endFrame = Math.min(left.length, right.length, startFrame + frameCount);
     const len = endFrame - startFrame;
@@ -344,18 +384,61 @@ export class AbletonAudioFxEngine {
     const formantShiftSt = clamp(Number(params.formant_shift ?? params.formant ?? 0), -12, 12);
     const formantRatio = Math.pow(2, formantShiftSt / 12);
 
+    // 4th parallel SATB Singer's Formant resonator (single authoritative soprano taper inside PhonemeEngine [M-08])
+    const satbPartRaw = String(params.satb_part ?? context?.satbPart ?? '').trim().toLowerCase();
+    const hasSatbPart = satbPartRaw.length > 0;
+    const sfAmount = clamp(
+      Number(params.singers_formant ?? context?.singersFormant ?? (hasSatbPart ? 0.85 : 0)),
+      0,
+      1
+    );
+    const carrierFreqHz =
+      params.carrier_freq_hz !== undefined
+        ? Number(params.carrier_freq_hz)
+        : context?.carrierFreqHz;
+    const satbDynamics = clamp(Number(params.dynamics ?? 0.75), 0, 1);
+    const satbTarget =
+      sfAmount > 1e-4
+        ? resolveSatbFormants(
+            hasSatbPart ? satbPartRaw : 'tenor',
+            phoneme.primaryVowel.vowelCode,
+            satbDynamics,
+            carrierFreqHz
+          )
+        : null;
+    const baseSfHz =
+      satbTarget?.singersFormantHz ??
+      phoneme.primaryVowel.singersFormantHz ??
+      2800;
+    const sfBwHz = satbTarget?.singersFormantBw ?? 240;
+    const sfGainDb = satbTarget?.singersFormantGainDb ?? satbTarget?.sfGainDb ?? 6.5;
+    const qDampSf = clamp(sfBwHz / Math.max(1200, baseSfHz), 0.06, 0.14);
+    const wSf =
+      sfAmount > 1e-4
+        ? sfAmount * clamp((sfGainDb / 10.0) * 1.15, 0.25, 1.45) * depth
+        : 0;
+
+    // Post-tract 1-pole LP raised to >= 6200 Hz (computed once outside loop) to preserve 2.4-3.4 kHz Singer's Formant
+    const tractCutoffHz = Math.max(
+      6200,
+      Number(params.tract_lp_hz ?? (sfAmount > 1e-4 ? 7200 : 6200))
+    );
+    const tractAlpha = clamp(1 - Math.exp((-2 * Math.PI * tractCutoffHz) / sampleRate), 0.05, 0.92);
+
     const durSec = len / sampleRate;
     const onsetSec = Math.min(durSec * 0.25, phoneme.onsetDurationSec);
     const codaSec = Math.min(durSec * 0.25, phoneme.codaDurationSec);
 
     // 3 parallel resonant biquad-like state-variable bandpass filters tracking F1, F2, F3
-    // weighted across the 20-band vocoder matrix
+    // plus optional 4th parallel SVF resonator for the SATB Singer's Formant Cluster (2.4-3.4 kHz)
     let bp1L = 0;
     let lp1L = 0;
     let bp2L = 0;
     let lp2L = 0;
     let bp3L = 0;
     let lp3L = 0;
+    let bpSfL = 0;
+    let lpSfL = 0;
 
     let bp1R = 0;
     let lp1R = 0;
@@ -363,6 +446,8 @@ export class AbletonAudioFxEngine {
     let lp2R = 0;
     let bp3R = 0;
     let lp3R = 0;
+    let bpSfR = 0;
+    let lpSfR = 0;
 
     let noiseBpState = 0;
     let noiseLpState = 0;
@@ -373,13 +458,14 @@ export class AbletonAudioFxEngine {
     let f1Coeff = 0.08;
     let f2Coeff = 0.22;
     let f3Coeff = 0.36;
+    let fSfCoeff = clamp(2 * Math.sin((Math.PI * clamp(baseSfHz, 2400, 3400)) / sampleRate), 0.08, 0.92);
     const qDamp1 = 0.065;
     const qDamp2 = 0.055;
     const qDamp3 = 0.075;
     let tractLpL = 0;
     let tractLpR = 0;
 
-    const v1 = phoneme.primaryVowel;
+    const v1 = satbTarget ?? phoneme.primaryVowel;
     const v2 = phoneme.secondaryVowel || v1;
     const invBw1Sq = 1 / Math.max(2500, v1.bandwidth1 * v1.bandwidth1 * 1.96);
     const invBw2Sq = 1 / Math.max(4900, v1.bandwidth2 * v1.bandwidth2 * 1.96);
@@ -418,10 +504,14 @@ export class AbletonAudioFxEngine {
         w2 = clamp((0.65 + 0.3 * bandGain2) * depth, 0.2, 2.4);
         w3 = clamp((0.35 + 0.2 * bandGain3) * depth, 0.1, 1.6);
 
-        // Chamberlin SVF bandpass coefficients for F1, F2, F3
+        // Chamberlin SVF bandpass coefficients for F1, F2, F3 & optional 4th Singer's Formant
         f1Coeff = clamp(2 * Math.sin((Math.PI * clamp(f1, 120, 1200)) / sampleRate), 0.01, 0.75);
         f2Coeff = clamp(2 * Math.sin((Math.PI * clamp(f2, 500, 4200)) / sampleRate), 0.02, 0.85);
         f3Coeff = clamp(2 * Math.sin((Math.PI * clamp(f3, 1400, 7500)) / sampleRate), 0.04, 0.9);
+        if (wSf > 1e-4) {
+          const sfHz = clamp(baseSfHz * Math.pow(formantRatio, 0.35), 2400, 3400);
+          fSfCoeff = clamp(2 * Math.sin((Math.PI * sfHz) / sampleRate), 0.08, 0.92);
+        }
       }
 
       const dryL = left[idx];
@@ -452,6 +542,16 @@ export class AbletonAudioFxEngine {
       const hp3R = qDamp3 * dryR - lp3R - qDamp3 * bp3R;
       bp3R += f3Coeff * hp3R;
       lp3R += f3Coeff * bp3R;
+
+      if (wSf > 1e-4) {
+        const hpSfL = qDampSf * dryL - lpSfL - qDampSf * bpSfL;
+        bpSfL += fSfCoeff * hpSfL;
+        lpSfL += fSfCoeff * bpSfL;
+
+        const hpSfR = qDampSf * dryR - lpSfR - qDampSf * bpSfR;
+        bpSfR += fSfCoeff * hpSfR;
+        lpSfR += fSfCoeff * bpSfR;
+      }
 
       // Consonant unvoiced noise burst synthesis (onset & coda plosives/fricatives)
       let consonantBurst = 0;
@@ -491,11 +591,20 @@ export class AbletonAudioFxEngine {
           : 1.0;
 
       const rawVocL =
-        (bp1L * w1 * 0.48 + bp2L * w2 * 0.44 + bp3L * w3 * 0.28 + consonantBurst * 0.16 * absPeak) * sylEnv;
+        (bp1L * w1 * 0.48 +
+          bp2L * w2 * 0.44 +
+          bp3L * w3 * 0.28 +
+          bpSfL * wSf * 0.72 +
+          consonantBurst * 0.16 * absPeak) *
+        sylEnv;
       const rawVocR =
-        (bp1R * w1 * 0.48 + bp2R * w2 * 0.44 + bp3R * w3 * 0.28 + consonantBurst * 0.16 * absPeak) * sylEnv;
+        (bp1R * w1 * 0.48 +
+          bp2R * w2 * 0.44 +
+          bp3R * w3 * 0.28 +
+          bpSfR * wSf * 0.72 +
+          consonantBurst * 0.16 * absPeak) *
+        sylEnv;
 
-      const tractAlpha = Math.min(0.45, (2 * Math.PI * 3600) / sampleRate);
       tractLpL += tractAlpha * (rawVocL - tractLpL);
       tractLpR += tractAlpha * (rawVocR - tractLpR);
 
@@ -528,7 +637,7 @@ export class AbletonAudioFxEngine {
     switch (type) {
       case 'vocoder': {
         const lyric = context?.lyric || String(p.lyric ?? p.vowel ?? 'ah');
-        this.applyTalkingVocoderToSlice(left, right, startFrame, len, sampleRate, lyric, p);
+        this.applyTalkingVocoderToSlice(left, right, startFrame, len, sampleRate, lyric, p, context);
         break;
       }
 
@@ -1483,68 +1592,29 @@ export class AbletonAudioFxEngine {
         break;
       }
 
-      case 'signalsmith_reverb': {
-        // MIT Signalsmith DSP 4x4 Hadamard Feedback Delay Network (FDN) Stereo Diffuser
-        const decaySec = clamp(Number(p.decay ?? 3.4), 0.25, 16.0);
-        const dampHz = clamp(Number(p.damp_hz ?? p.rolloff_hz ?? 5600), 800, 16000);
-        const modDepth = clamp(Number(p.mod_depth ?? 0.35), 0, 1);
-        const mix = clamp(Number(p.mix ?? 0.45), 0, 1);
-
-        const d0 = Math.max(4, Math.floor(0.0173 * sampleRate));
-        const d1 = Math.max(8, Math.floor(0.0241 * sampleRate));
-        const d2 = Math.max(12, Math.floor(0.0317 * sampleRate));
-        const d3 = Math.max(16, Math.floor(0.0439 * sampleRate));
-        const fb = clamp(Math.pow(0.001, 0.029 / decaySec), 0.25, 0.91);
-        const dampAlpha = clamp((2 * Math.PI * dampHz) / sampleRate, 0.05, 0.88);
-
-        const ringAB = new StereoDelayRingBuffer(d1 + 32);
-        const ringCD = new StereoDelayRingBuffer(d3 + 32);
-        const maskAB = ringAB.mask;
-        const maskCD = ringCD.mask;
-        let lp0 = 0;
-        let lp1 = 0;
-        let lp2 = 0;
-        let lp3 = 0;
-
-        for (let i = 0; i < len; i++) {
-          const dryL = left[startFrame + i];
-          const dryR = right[startFrame + i];
-          const wAB = i & maskAB;
-          const wCD = i & maskCD;
-          const lfo = Math.sin(i * 0.00045) * modDepth * 6;
-          const modOff = Math.round(lfo);
-
-          const x0 = i >= d0 ? ringAB.left[(wAB - d0 + modOff) & maskAB] : 0;
-          const x1 = i >= d1 ? ringAB.right[(wAB - d1 - modOff) & maskAB] : 0;
-          const x2 = i >= d2 ? ringCD.left[(wCD - d2 + modOff) & maskCD] : 0;
-          const x3 = i >= d3 ? ringCD.right[(wCD - d3 - modOff) & maskCD] : 0;
-
-          // Orthogonal 4x4 Hadamard matrix (0.5 * H4)
-          const s01 = x0 + x1;
-          const d01 = x0 - x1;
-          const s23 = x2 + x3;
-          const d23 = x2 - x3;
-
-          const h0 = 0.5 * (s01 + s23);
-          const h1 = 0.5 * (d01 + d23);
-          const h2 = 0.5 * (s01 - s23);
-          const h3 = 0.5 * (d01 - d23);
-
-          lp0 += dampAlpha * (h0 - lp0);
-          lp1 += dampAlpha * (h1 - lp1);
-          lp2 += dampAlpha * (h2 - lp2);
-          lp3 += dampAlpha * (h3 - lp3);
-
-          ringAB.left[wAB] = fastTanh(dryL * 0.7 + lp0 * fb);
-          ringAB.right[wAB] = fastTanh(dryR * 0.7 + lp1 * fb);
-          ringCD.left[wCD] = fastTanh((dryL - dryR) * 0.5 + lp2 * fb);
-          ringCD.right[wCD] = fastTanh((dryL + dryR) * 0.5 + lp3 * fb);
-
-          const wetL = (lp0 + lp2) * 0.65;
-          const wetR = (lp1 + lp3) * 0.65;
-          left[startFrame + i] = dryL * (1 - mix) + wetL * mix;
-          right[startFrame + i] = dryR * (1 - mix) + wetR * mix;
+      case 'signalsmith_reverb':
+      case 'concert_hall': {
+        // Stateful MIT Signalsmith DSP 4x4 Hadamard Feedback Delay Network (FDN) Stereo Diffuser
+        const fdnParams: SignalsmithReverbFdnParams = {
+          decaySec: Number(p.decay ?? 3.4),
+          dampHz: Number(p.damp_hz ?? p.rolloff_hz ?? 5600),
+          modDepth: Number(p.mod_depth ?? 0.35),
+          mix: Number(p.mix ?? 0.45),
+        };
+        let state: SignalsmithReverbFdnState;
+        if (context?.fxStateStore) {
+          const key = `${context.stateKeyPrefix ?? 'default'}:${type}:${sampleRate}`;
+          const existing = context.fxStateStore.get(key);
+          if (existing instanceof SignalsmithReverbFdnState && existing.sampleRate === sampleRate) {
+            state = existing;
+          } else {
+            state = new SignalsmithReverbFdnState(sampleRate);
+            context.fxStateStore.set(key, state);
+          }
+        } else {
+          state = new SignalsmithReverbFdnState(sampleRate);
         }
+        state.processInPlace(left, right, startFrame, len, fdnParams);
         break;
       }
 

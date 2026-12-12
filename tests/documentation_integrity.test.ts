@@ -15,8 +15,9 @@ import { MutablePlaitsEngine } from '../src/audio/eurorack/MutablePlaitsEngine';
 import { StrudelAndMusicXmlExporter } from '../src/audio/export/StrudelAndMusicXmlExporter';
 import { AbletonAudioFxEngine } from '../src/audio/fx/AbletonAudioFxEngine';
 import { DocumentParser } from '../src/parser/DocumentParser';
+import { PRESET_SCORES } from '../src/presets/presetScores';
 
-describe('TDB-607 through TDB-760: Final Release Documentation, Bloat Purge & v5.7.0 Integrity', () => {
+describe('TDB-607 through TDB-760: Final Release Documentation, Bloat Purge & v5.7.2 Integrity', () => {
   it('accurately detects 60Hz, 120Hz, 144Hz, 165Hz, and 240Hz monitor refresh rates from VSync frame deltas', () => {
     expect(snapToStandardRefreshRate(59.94)).toBe(60);
     expect(snapToStandardRefreshRate(119.88)).toBe(120);
@@ -78,13 +79,13 @@ describe('TDB-607 through TDB-760: Final Release Documentation, Bloat Purge & v5
     expect(content).toContain('Copy-Paste Prompt for Gemini');
   });
 
-  it('provides the synchronized v5.7.0 README.md, package.json, and electron-builder.json free of third-party hardware/platform trademarks', () => {
+  it('provides the synchronized v5.7.2 README.md, package.json, electron-builder.json, and THIRD_PARTY_NOTICES.md free of third-party hardware/platform trademarks and copyleft dependencies', () => {
     const readmePath = path.resolve(__dirname, '../README.md');
     expect(fs.existsSync(readmePath)).toBe(true);
 
     const content = fs.readFileSync(readmePath, 'utf-8');
     expect(content).toContain('TENUTO STUDIO 5');
-    expect(content).toContain('v5.7.0');
+    expect(content).toContain('v5.7.2');
     expect(content).toContain('TENUTO_GRAMMAR.md');
     expect(content).toContain('repomix.config.json');
     expect(content).toContain('npm run electron:build:mac');
@@ -97,11 +98,12 @@ describe('TDB-607 through TDB-760: Final Release Documentation, Bloat Purge & v5
     );
     expect(fs.existsSync(guidePath)).toBe(true);
     const guideContent = fs.readFileSync(guidePath, 'utf-8');
-    expect(guideContent).toContain('v5.7.0');
+    expect(guideContent).toContain('v5.7.2');
     expect(guideContent).toContain('Blueprint 1:');
     expect(guideContent).toContain('Blueprint 6:');
     expect(guideContent).toContain('Blueprint 7:');
     expect(guideContent).toContain('Blueprint 8:');
+    expect(guideContent).toContain('Blueprint 9:');
 
     const grammarContent = fs.readFileSync(
       path.resolve(__dirname, '../TENUTO_GRAMMAR.md'),
@@ -111,6 +113,51 @@ describe('TDB-607 through TDB-760: Final Release Documentation, Bloat Purge & v5
     expect(grammarContent).toContain('chord_resonator');
     expect(grammarContent).toContain('timeline');
     expect(grammarContent).toContain('flow');
+    for (const token of [
+      'seating',
+      'soundfont_tier',
+      'con_sord',
+      'sul_pont',
+      'spicc',
+      'niente',
+      'non_vib',
+      'stopped',
+      'concert_hall',
+    ]) {
+      expect(grammarContent).toContain(token);
+    }
+
+    const noticesPath = path.resolve(__dirname, '../THIRD_PARTY_NOTICES.md');
+    expect(fs.existsSync(noticesPath)).toBe(true);
+    const noticesContent = fs.readFileSync(noticesPath, 'utf-8');
+    expect(noticesContent).toContain('spessasynth_core');
+    expect(noticesContent).toContain('spessasynth_lib');
+    expect(noticesContent).toContain('Apache-2.0');
+    expect(noticesContent).toContain('https://www.apache.org/licenses/LICENSE-2.0');
+    expect(noticesContent).toContain('MIT');
+    expect(noticesContent).toContain('MS Basic.sf3');
+    expect(noticesContent).toContain('FluidR3_GM');
+    expect(noticesContent).toContain('GeneralUser GS');
+    expect(noticesContent).toContain('v2.0.3');
+    expect(noticesContent).toContain('S. Christian Collins');
+    expect(noticesContent).toContain('VSCO 2');
+    expect(noticesContent).toContain('VCSL');
+    expect(noticesContent).toContain('CC0');
+    expect(noticesContent).toContain('Salamander Grand Piano');
+    expect(noticesContent).toContain('Alexander Holm');
+    expect(noticesContent).toContain('CC-BY-3.0');
+    expect(noticesContent).toContain('https://creativecommons.org/licenses/by/3.0/');
+    expect(noticesContent).toContain('OpenAIR');
+    expect(noticesContent).toContain('CC-BY-4.0');
+    expect(noticesContent).toContain('chowdsp_utils');
+
+    const tableRows = noticesContent
+      .split(/\r?\n/)
+      .filter((line) => line.trim().startsWith('|'));
+    expect(tableRows.length).toBeGreaterThanOrEqual(8);
+    for (const row of tableRows) {
+      expect(row).not.toMatch(/\b(LGPL|GPL|AGPL|CC-BY-SA|Philharmonia|EchoThief|MusyngKite)\b/i);
+    }
 
     const forbiddenTrademarks = [
       'PolyBrute',
@@ -127,12 +174,24 @@ describe('TDB-607 through TDB-760: Final Release Documentation, Bloat Purge & v5
       expect(content).not.toContain(brand);
       expect(grammarContent).not.toContain(brand);
       expect(guideContent).not.toContain(brand);
+      expect(noticesContent).not.toContain(brand);
+      for (const preset of PRESET_SCORES) {
+        expect(preset.title).not.toContain(brand);
+        expect(preset.genre).not.toContain(brand);
+        expect(preset.code).not.toContain(brand);
+      }
     }
 
-    const pkgJson = JSON.parse(
-      fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf-8')
+    const soundfontLibSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/audio/SoundfontLibrary.ts'),
+      'utf-8'
     );
-    expect(pkgJson.version).toBe('5.7.0');
+    expect(soundfontLibSrc).not.toMatch(/MusyngKite|Philharmonia|EchoThief|CC-BY-SA|\bL?GPL\b/i);
+
+    const pkgRaw = fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf-8');
+    expect(pkgRaw).not.toMatch(/MusyngKite|Philharmonia|EchoThief|\bL?GPL\b/i);
+    const pkgJson = JSON.parse(pkgRaw);
+    expect(pkgJson.version).toBe('5.7.2');
     expect(pkgJson.scripts['clean:bloat']).toBeDefined();
     expect(pkgJson.scripts['electron:build:mac']).toContain('--mac pkg');
     expect(pkgJson.scripts['electron:build:win']).toContain('--win nsis');
@@ -140,7 +199,46 @@ describe('TDB-607 through TDB-760: Final Release Documentation, Bloat Purge & v5
     const builderJson = JSON.parse(
       fs.readFileSync(path.resolve(__dirname, '../electron-builder.json'), 'utf-8')
     );
-    expect(builderJson.extraMetadata.version).toBe('5.7.0');
+    expect(builderJson.extraMetadata.version).toBe('5.7.2');
+  });
+
+  it('compiles every entry in PRESET_SCORES with zero parser warnings or errors and parses mid-token ties cleanly', () => {
+    const parser = new DocumentParser();
+    expect(PRESET_SCORES.length).toBeGreaterThanOrEqual(10);
+
+    for (const preset of PRESET_SCORES) {
+      const compiled = parser.compile(preset.code);
+      expect(compiled.diagnostics, `Preset "${preset.id}" emitted diagnostics`).toEqual([]);
+      expect(compiled.events.length).toBeGreaterThan(0);
+    }
+
+    // Verify flagship Concert Hall Showcase preset compiles to full 8 measures (32 quarter beats)
+    const flagship = PRESET_SCORES.find((p) => p.id === 'concertgebouw_hybrid_symphony');
+    expect(flagship).toBeDefined();
+    expect(flagship!.code).toContain('a5:2.f.vib~');
+    const flagshipScore = parser.compile(flagship!.code);
+    expect(flagshipScore.diagnostics).toEqual([]);
+    const maxEndWhole = Math.max(
+      ...flagshipScore.events.map(
+        (e) =>
+          e.startTime.numerator / e.startTime.denominator +
+          e.duration.numerator / e.duration.denominator
+      )
+    );
+    expect(maxEndWhole).toBeCloseTo(8.0, 4); // 8 x 4/4 measures = 32 quarter beats
+
+    // Verify mid-token tie syntax (`a5:2~.f.vib`) also parses with 0 warnings and preserves tie + vibrato
+    const midTieScore = parser.compile(`tenuto "6.0" {
+      meta @{ title: "Mid-Token Tie Regression", tempo: 96, time: "4/4" }
+      def vln1 "Violin 1" style=standard patch="violin"
+      measure 1 { vln1: a5:2~.f.vib a5:4.legato g5:8.legato f5:8.legato | }
+    }`);
+    expect(midTieScore.diagnostics).toEqual([]);
+    const vlnNotes = midTieScore.events.filter((e) => e.trackId === 'vln1' && !e.pitch?.isRest);
+    expect(vlnNotes.length).toBeGreaterThanOrEqual(3);
+    expect(vlnNotes[0].physics?.vibrato).toBe(true);
+    // Tied a5:2~ + a5:4 resolves to 3/4 whole note (0.75)
+    expect(vlnNotes[0].duration.numerator / vlnNotes[0].duration.denominator).toBeCloseTo(0.75, 4);
   });
 
   it('synthesizes all 12 SuperCollider (sc:*) UGen-Graph patches, encodes RFC-compliant OSC 1.1 /s_new bundles, and exports valid sclang .scd scores', async () => {

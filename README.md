@@ -6,9 +6,10 @@
 
   [![Live Web Studio](https://img.shields.io/badge/Try_Live_Web_Studio-tenuto--studio--5--production.up.railway.app-10b981?style=for-the-badge)](https://tenuto-studio-5-production.up.railway.app/)
 
-  [![Release: v5.7.0](https://img.shields.io/badge/Release-v5.7.0-2563eb.svg)](./SPEC.md)
+  [![Release: v5.7.2](https://img.shields.io/badge/Release-v5.7.2-2563eb.svg)](./SPEC.md)
   [![Grammar Guide: TENUTO_GRAMMAR.md](https://img.shields.io/badge/Grammar_Guide-TENUTO__GRAMMAR.md-10b981.svg)](./TENUTO_GRAMMAR.md)
   [![Composition Manual](https://img.shields.io/badge/Composition_Guide-Definitive_Manual-f59e0b.svg)](./Definitive%20Guide%20to%20Tenuto%20Composition.md)
+  [![Third-Party Notices](https://img.shields.io/badge/Licenses-THIRD__PARTY__NOTICES-0ea5e9.svg)](./THIRD_PARTY_NOTICES.md)
   [![Platform: macOS .pkg | Windows .exe | Web](https://img.shields.io/badge/Platform-macOS_.pkg_%7C_Windows_.exe_%7C_Web-8b5cf6.svg)](#installation--desktop-packaging)
   [![License: MIT](https://img.shields.io/badge/License-MIT-64748b.svg)](LICENSE)
 </div>
@@ -25,7 +26,7 @@ Launch **Tenuto Studio 5** immediately in your browser with zero installation:
 
 ## What is Tenuto Studio 5?
 
-**Tenuto Studio 5 (`v5.7.0`)** is a bi-directional, code-driven Digital Audio Workstation (DAW), multi-engine synthesizer workstation, and real-time scrolling score player built around the **Tenuto 5.0 / 6.0** domain-specific language (`.ten`).
+**Tenuto Studio 5 (`v5.7.2`)** is a bi-directional, code-driven Digital Audio Workstation (DAW), Three-Tier Hybrid Orchestral & Multi-Engine Synthesizer Workstation, and 60+ FPS scrolling score player built around the **Tenuto 5.0 / 6.0** domain-specific language (`.ten`).
 
 In Tenuto Studio 5, **human-readable `.ten` source code is the single Source of Truth**:
 
@@ -36,6 +37,7 @@ In Tenuto Studio 5, **human-readable `.ten` source code is the single Source of 
 * **Live Production Web App:** [**`https://tenuto-studio-5-production.up.railway.app/`**](https://tenuto-studio-5-production.up.railway.app/)
 * **Definitive Composition & DSP Manual:** [**`Definitive Guide to Tenuto Composition.md`**](./Definitive%20Guide%20to%20Tenuto%20Composition.md)
 * **Songwriting & Prompt Reference:** [**`TENUTO_GRAMMAR.md`**](./TENUTO_GRAMMAR.md)
+* **Third-Party Permissive Notices:** [**`THIRD_PARTY_NOTICES.md`**](./THIRD_PARTY_NOTICES.md)
 * **Formal Language Specification:** [**`SPEC.md`**](./SPEC.md)
 
 ---
@@ -44,12 +46,12 @@ In Tenuto Studio 5, **human-readable `.ten` source code is the single Source of 
 
 | Pillar | Highlights |
 | :--- | :--- |
-| **Multi-Engine Synthesis** | **70+ Native Synth & Physical Modeling Topologies:** Studio Continuous Analog/Hybrid (`supersaw`, `morph_analog_12`, `binaural_hybrid_20`, `west_coast_200`, `ribbon_cluster_8`, `tape_nostalgia_pad`), SuperCollider UGen graphs (`sc:*`), Eurorack Plaits/Rings/Clouds (`mi:*`), DaisySP & Stanford STK Waveguides (`daisy:*`, `stk:*`), Soundpipe/Chant FOF/Casio CZ (`sp:*`), 4-Op FM (`operator`), Wavetable (`wavetable`), Granular (`granulator`), and 128-Instrument HD SoundFonts. |
+| **Three-Tier Hybrid Orchestra & Multi-Engine Synthesis** | **Three-Tier Hybrid Orchestral Engine + 70+ Native Synth Topologies:** Tier 1 SF2/SF3 (`SpessaSynthAdapter` + MIT `MS Basic.sf3` / `GeneralUser GS v2.0.3` / user `.sf2`/`.sf3` upload), Tier 2 SFZ-Subset Int16 Sample Engine (OPFS/Cache/IDB cache, equal-power CC1 crossfades, keyswitches, RR, choke/release triggers), Tier 3 Zero-Alloc Acoustics DSP (brass wave-steepener, 5-mute filter bank, SATB Singer's Formant Cluster `2.4–3.4 kHz`, harp sympathetic resonance, hybrid legato, auto-divisi, Concert Hall 4-tap ISM + ISO 9613-1 air shelf + 4ch True Stereo OLA+FDN), plus Continuous Analog/Hybrid, SuperCollider (`sc:*`), Eurorack (`mi:*`), DaisySP/STK (`daisy:*`, `stk:*`), and Soundpipe (`sp:*`). |
 | **42+ Studio, Dubstep & Mastering FX** | **Track, Group, Return & Inline Note FX:** LR-4 (`24 dB/oct`) 3-Band Upward/Downward OTT (`ott`), Cascaded All-Pass Phase Disperser (`disperser`), Hilbert Quadrature SSB Frequency Shifter (`freq_shifter`), 6-Voice Pitch-Independent Chord Resonator (`chord_resonator`), `100 Hz` LR-4 Sub/Mid Crossover (`lr4_crossover`), Dual-Curve Ghost VCA Sidechain (`sidechain_mode: "ghost_vca"`), 20-Band Klatt Talking Vocoder (`vocoder`), Signalsmith FDN, Airwindows, Dattorro Plate, PaulStretch, ChowTape, and 7 Mastering Outboard Processors. |
 | **Dual-Domain & Non-Measure Time** | **Metrical + Chronometric (`64-bit Decaflicks`):** Compose in classical `measure N`, unmetered `flow` (Solesmes `.episema`/`.mora`, `'`, `||`, Couperin `<( ... )>` sustain-liaisons, analytical logarithmic rubato), wall-clock `timeline` (`:350ms`, `:4.5s`, `:open`, `%anchor` / `@anchor+250ms` DAG with `E3008` cycle detection), incommensurable Eno `loop`, and seeded Lutosławski `box` + `cue`. |
 | **4 Projectional Views** | **Piano Roll** (bi-directional drag, Farey rational + chronometric resize, `Shift+Click` beat-wide transpose, Dubstep PCFG & VIP MIDI Tools), **Tab / Chord Flow** (per-instrument 6-string tab staves, live chord symbol & fretboard analyzer, 6 color themes + hex picker, 9:16 portrait stage), **Session View** (quantized clip/scene launcher & Follow Actions), and **Arrangement View** (stacked lanes, Group folders, Locators, Z-axis Bezier automation lanes). |
 | **Zero-Reflow Karaoke Editor** | Custom Monaco `.ten` language mode with surgical core-note playback spotlighting (`tenuto-karaoke-token-active`), a `♫ Now Playing M<N>` progress ticker ribbon, always-centered active measure scrolling, and `500ms` debounced `localStorage` persistence (`DebouncedCodeMemory`). |
-| **VSync-Locked Audio & Video** | Multi-worker off-main-thread synth baking (`VoiceBakePool` + circular `VoicePcmRingBuffer`), `128`-sample `k-rate` control blocks, monotonic Bluetooth/hardware latency guard, and automatic `60Hz–480Hz` native monitor VSync refresh calibration (`useDisplayRefreshRate`). |
+| **Large-Score 60+ FPS & VSync Engine** | **1,042-Measure / 35,000-Event Symphonic Performance:** `O(S+L+E)` CRLF-exact source mapping, Int16 `< 72 MiB` SoundFont vault (down from `1.79 GiB`), chunked streaming WAV export (`< 150 MiB` RAM for 42-minute symphonies), `< 400` virtualized SVG viewport nodes via `IntervalTimeIndex`, `PlayheadBus` root re-render isolation, zero-churn Monaco karaoke decorations, unified 128-frame zero-alloc `OrchestralEngineCore` (`< 1.33 ms` @ 64 voices / 48 kHz), and `60Hz–480Hz` VSync calibration. |
 | **Universal Export** | 1-click export to **16-bit Stereo `.wav`**, **SuperCollider `.scd`**, **Strudel / TidalCycles `.strudel`**, **MusicXML 4.0 `.musicxml`** (`strict` `<senza-misura/>` & `compat` modes), **MEI v5.1 Neumes**, **MIDI 2.0 JR (`32 us`) / SMF2 DCTPQ (`40 us`)**, and **Faust `.dsp`**. |
 
 ---
@@ -82,8 +84,8 @@ Evaluated in **128-sample Control-Rate (`k-rate`) blocks** with pre-humanization
 8 classical computer-music synthesis algorithms with inline `.pdhalf(pct)` Casio CZ phase-distortion skew, `.gbuzz(pct)` closed-form harmonic brightness, and `.fof("a"|"e"|"i"|"o"|"u")` IRCAM Chant vocal formants:
 * `"sp:fof_choir"`, `"sp:gbuzz"`, `"sp:pdhalf"`, `"sp:widesaw"`, `"sp:bar_model"`, `"sp:drip_water"`, `"sp:bitcrush_lead"`, `"sp:jitter_pad"`.
 
-### 6. 128-Instrument General MIDI HD SoundFonts, Vocal Simpler & 128-Pad Drum Rack
-* **`style=standard` (128 GM HD SoundFonts):** Streams and caches multi-sampled recordings (`tenuto-soundfont-vault-v1`) with an **Energy-Gated Plateau Looper** (6.5s seamless Hann-crossfaded orchestral sustain), **2-Desk Orchestral Section Unison** (neighbor-key decorrelation), and **Deep-Body Legato Seeking** (`95ms–125ms` past bow/breath transients).
+### 6. Three-Tier Hybrid Orchestral Engine, Bounded Int16 SoundFonts, Vocal Simpler & 128-Pad Drum Rack
+* **`style=standard` (Three-Tier Hybrid Orchestra — `seating: "american" | "european"`, `soundfont_tier: "auto"`):** Routes orchestral tracks through **Tier 2** zero-alloc SFZ-Subset Int16 multi-samples (OPFS/CacheStorage/IndexedDB cache, equal-power CC1 crossfades, keyswitches, round-robin, choke & release triggers), **Tier 1** Apache-2.0 `SpessaSynth` (`MS Basic.sf3` MIT / `GeneralUser GS v2.0.3` / user `.sf2`/`.sf3` uploads) plus bounded `<= 72 MiB` Int16 `FluidR3_GM` fallback, and **Tier 3** zero-alloc Acoustics DSP (brass wave-steepener, 5-mute filter bank, SATB Singer's Formant `2.4–3.4 kHz`, harp sympathetic shimmer, hybrid legato, Auto-Divisi `1/sqrt(N)`, and 28-section Concert Hall 4-tap ISM + ISO 9613-1 air absorption + 4ch True Stereo OLA+FDN).
 * **`style=simpler` / `style=concrete`:** Named time-slice maps (`map=@{ doin: [0.0s, 0.38s], right: [0.38s, 0.85s] }`) with `.slice(N)`, `.transpose(Nst)`, `.formant(N%)`, and `.reverse`.
 * **`style=grid` (`patch="tenuto_808_kit"`, `"timpani"`, `"taiko_drum"`):** Multi-layer kick (`k`), dual-membrane snare (`s`), 4-burst flam clap (`cp`), rimshot (`rim`), tuned toms (`lt`, `mt`, `ht`), 6-oscillator bronze cymbals (`cr`, `rd`), and **Choke Group 1** hi-hats (`h`/`ch` chokes `oh`).
 
@@ -112,7 +114,7 @@ Attach `.fx(<type>, @{ <params> })` to any `def` track, `group` bus, `return` bu
 ## Four Projectional Views & Three Studio Docks
 
 ### 1. Two-Tier Transport & VSync Telemetry Header (`Transport.tsx`)
-* **Tier 1:** Built-in Demo Score Selector (including *Neon Horizon*, *Architecture of Voltage & Gesture*, *The Crucible of Voltage & Gesture*, *The MIT Open-Source Synth & Waveguide Symphony*, and the 60-measure *Mahler Symphony No. 6 — Finale*), **Play / Pause** (`Space`), **Stop**, **Loop**, **Tap Tempo**, **Metronome Click Track**, **Count-In** (`0–4 Bars`), **Capture MIDI**, live BPM / Time Signature / `M<Bar>:<Beat>` / `<N> Hz` VSync badge, Master Volume (`0%–200%`), **1-Click Offline Pre-Download (`⬇ Pre-Download`)**, **Export `.wav` / `.scd` / `.strudel` / `.musicxml`**, **Rotate Portrait 9:16** (`393×852` logical / `1179×2556` physical `3x`), and **Fullscreen (`⛶ Fullscreen`)**.
+* **Tier 1:** Built-in Demo Score Selector (including *Neon Horizon*, *Architecture of Voltage & Gesture*, *The Crucible of Voltage & Gesture*, *The MIT Open-Source Synth & Waveguide Symphony*, *Symphony in D Minor — Concert Hall Showcase*, and the 60-measure *Mahler Symphony No. 6 — Finale*), **Play / Pause** (`Space`), **Stop**, **Loop**, **Tap Tempo**, **Metronome Click Track**, **Count-In** (`0–4 Bars`), **Capture MIDI**, live BPM / Time Signature / `M<Bar>:<Beat>` / `<N> Hz` VSync badge, Master Volume (`0%–200%`), **1-Click Offline Pre-Download (`⬇ Pre-Download`)**, **Export `.wav` / `.scd` / `.strudel` / `.musicxml`**, **Rotate Portrait 9:16** (`393×852` logical / `1179×2556` physical `3x`), and **Fullscreen (`⛶ Fullscreen`)**.
 * **Tier 2:** Collapsible `.ten` Code Editor toggle, Global **Key & Scale Lock** selectors, **Main View Switcher** (`Piano Roll` | `Tab / Chord Flow` | `Session` | `Arrangement`), and **Bottom Studio Dock Switcher** (`Mixer` | `Devices` | `Inspector`).
 
 ### 2. Zero-Reflow Karaoke Code Editor (`CodeEditor.tsx`)
@@ -166,7 +168,7 @@ npm install
 npm run electron:build:mac
 
 # 3. Run the macOS installer
-open release/"Tenuto Studio 5-5.7.0-arm64.pkg"
+open release/"Tenuto Studio 5-5.7.2-arm64.pkg"
 ```
 
 ### Option 1B: Windows Desktop App (`.exe` NSIS Setup Installer)
@@ -183,7 +185,7 @@ npm install
 npm run electron:build:win
 
 # 3. Launch the generated Setup .exe inside the release/ folder
-start "" "release\Tenuto Studio 5 Setup 5.7.0.exe"
+start "" "release\Tenuto Studio 5 Setup 5.7.2.exe"
 ```
 
 ### Option 2: Local Web Development & Verification
@@ -200,7 +202,7 @@ npm run dev
 # Purge unreferenced paste dumps / bloat artifacts
 npm run clean:bloat
 
-# Run TypeScript type-checking and all 68 Vitest test suites
+# Run TypeScript type-checking and all 69 Vitest test suites
 npm run lint
 npx vitest run
 
@@ -272,8 +274,8 @@ npx repomix
 │   ├── presets/
 │   │   └── presetScores.ts                   # Built-in multi-track showcase, MIT Symphony & Mahler 6 Finale scores
 │   └── utils/                                # DebouncedCodeMemory, useDisplayRefreshRate & usePlaybackAutoHideTopBar
-├── tests/                                    # 68 Vitest unit & integration test suites
-├── Definitive Guide to Tenuto Composition.md # Complete grammar, DSP physics & 6 stylistic blueprints manual
+├── tests/                                    # 69 Vitest unit & integration test suites
+├── Definitive Guide to Tenuto Composition.md # Complete grammar, DSP physics & 9 stylistic blueprints manual
 ├── TENUTO_GRAMMAR.md                         # Songwriting grammar & LLM composer prompt guide
 ├── SPEC.md                                   # Canonical Tenuto 5.0.0 language specification
 ├── electron-builder.json                     # macOS (.pkg) and Windows (NSIS .exe) build configuration
@@ -283,11 +285,14 @@ npx repomix
 
 ---
 
-## Release Notes (`v5.7.0`)
+## Release Notes (`v5.7.2`)
 
 ### Latest Releases
 
-* **`v5.7.0` (Current):** Implemented the **Dubstep DSP & Algorithmic PCFG Suite** and **Non-Measure Music Architecture**:
+* **`v5.7.2` (Current):** Implemented the **Three-Tier Hybrid Orchestral Sound Engine** and **Large-Score 60+ FPS / Zero-Dropout Performance Overhaul**:
+  * **Three-Tier Hybrid Orchestral Engine (`src/audio/orchestra/*`, `PhonemeEngine.ts`, `TenutoProcessor.ts`, `StudioAudioEngine.ts`):** Added Tier 1 Apache-2.0 `SpessaSynthAdapter` (SF2/SF3 validation, `MS Basic.sf3` MIT / `GeneralUser GS v2.0.3` / user `.sf2`/`.sf3` hot-swap) + `<= 72 MiB` Int16 `SoundfontBankLoader` (`FluidR3_GM`, zero `MusyngKite`); Tier 2 zero-alloc `SfzSampleEngine` & `OpfsSampleCache` (50% Int16 RAM cut, Opus 312-sample pre-skip trim, equal-power CC1 `cos/sin` crossfades, zero-click loops, keyswitches, RR, choke/release triggers); Tier 3 zero-alloc `OrchestralDynamicsDsp` (Burgers brass wave-steepener, 5-mute filter bank, SATB Singer's Formant `2.4–3.4 kHz` with `>= 6.2 kHz` vocoder `tractAlpha`, 6-line harp sympathetic resonance, S-curve/exp/log hairpins & exact `.niente`), `PerformanceArticulationEngine` (hybrid legato, Neighbor-Borrowing RR, Auto-Divisi `1/sqrt(N)`, delayed vibrato / `.non_vib`), 28-section American/European `ConcertHallStage` (4-tap ISM, ISO 9613-1 air shelf `<= ±0.3 dB`, 4ch True Stereo Blink-parity OLA + stateful FDN), unified 128-frame `OrchestralEngineCore` (`< 1.33 ms` @ 64 voices / 48 kHz), 21 orchestral `.ten` modifiers, and the *Symphony in D Minor — Concert Hall Showcase* preset.
+  * **Large-Score 60+ FPS / Zero-Dropout Performance (`DocumentParser.ts`, `StudioAudioEngine.ts`, `IntervalTimeIndex.ts`, `SplitWorkspace.tsx`, `WebGPUCanvas.tsx`, `TabChordFlowView.tsx`, `CodeEditor.tsx`, `DeviceChainDock.tsx`):** Fixed multi-bar macro measure advancement collisions, rewrote `attachSourceLocations` to `O(S+L+E)` CRLF-exact mapping, implemented chunked streaming WAV export (`< 150 MiB` peak RAM on 42-minute symphonies), added `O(log N + K)` `IntervalTimeIndex` & `PlayheadBus` root re-render isolation, virtualized `WebGPUCanvas` & `TabChordFlowView` to `< 400` mounted SVG note nodes on 1,042-measure (~35,000-event) scores, eliminated per-frame Monaco `deltaDecorations`/`updateOptions` churn, and added Orchestral Engine controls to `DeviceChainDock.tsx` and `Inspector.tsx`.
+* **`v5.7.0`:** Implemented the **Dubstep DSP & Algorithmic PCFG Suite** and **Non-Measure Music Architecture**:
   * **Dubstep DSP & Ghost VCA Sidechain (`AbletonAudioFxEngine.ts`, `StudioAudioEngine.ts`, `DubstepPcfgEngine.ts`):** Added phase-coherent 4th-order Linkwitz-Riley (`24 dB/oct`) 3-band upward/downward `ott` (`multiband_dynamics`), 4–64 stage all-pass phase `disperser` (`.disperser(...)`), Hilbert quadrature SSB `freq_shifter` (`.freq_shift(...)`), 6-voice pitch-independent fractional-delay `chord_resonator` (`.chord_res(...)`), `100 Hz` `lr4_crossover` (`.lr4_lowpass` / `.lr4_highpass`), Dual-Curve Lookahead Ghost VCA Sidechain (`sidechain_mode: "ghost_vca"` triggered by both kicks and snares with fast `40ms` recovery on high-passed leads/chords), and a 7-subgenre Algorithmic Dubstep PCFG (`uk140`, `brostep`, `riddim`, `tearout`, `deathstep`, `color_bass`, `melodic_dubstep`) with 4 structural invariant auditors and VIP drop mutators (`vip_fakeout`, `triplet_groove`, `double_time_drums`).
   * **Non-Measure Music Architecture (`TemporalEngine.ts`, `lexer.ts`, `PolyphonicEngine.ts`, `DocumentParser.ts`, `TopologicalMutator.ts`, `StrudelAndMusicXmlExporter.ts`):** Added Dual-Domain `(w, s)` time algebra backed by 64-bit `BigInt` **Decaflicks** (`7,056,000,000 Hz`), analytical logarithmic linear-tempo rubato integration & exponential inversion, chronometric durations (`:350ms`, `:4.5s`, `:2m`, `:open`) with 100% tempo-edit wall-clock invariance, non-measure containers (`flow`, `timeline`, `loop`, `box`, `cue`), Solesmes chant `.episema`/`.mora` & breath divisions (`'`, `|`, `||`), Couperin `<( ... )>` sustain-liaisons, topological DAG `%anchor` / `@anchor` resolution with `E3008` cycle diagnostics, Farey-sequence rational drag snapping (`snapFareyRational`), MusicXML 4.0 `strict` (`<senza-misura/>`) & `compat` modes, MEI v5.1 `<neume>` export, and MIDI 2.0 JR (`32 us`) + SMF2 DCTPQ (`40 us`) timestamp encoders.
 * **`v5.6.8`:** Synchronized `TENUTO_GRAMMAR.md`, `Definitive Guide to Tenuto Composition.md`, and `README.md` with the complete MIT Open-Source Synthesis & Waveguide catalog (`sc:*`, `mi:*`, `daisy:*`, `stk:*`, `sp:*`), all 38 `.fx(...)` processors (`signalsmith_*`, `aw_*`, `dattorro_plate`, `paulstretch`, `chow_tape`), Strudel pattern combinators (`fast`, `slow`, `rev`, `.ply`, `.degrade`), and updated AI Composer master prompts; added inline SuperCollider UGen filter/resonator modifiers (`.rlpf(cutoff, res)`, `.dfm1(cutoff, res)`, `.moog_ff(cutoff, res)`, `.klank(mode, decayPct)`) in `ASTSerializer.ts`; and hardened `fast N { ... }` / `slow N { ... }` sticky-duration inheritance in `DocumentParser.ts`.

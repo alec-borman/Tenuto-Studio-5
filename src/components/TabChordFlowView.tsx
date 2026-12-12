@@ -1,7 +1,8 @@
-import React, { useMemo, useState, useRef, useEffect, useCallback } from 'react';
+import React, { useMemo, useState, useRef, useEffect, useCallback, useId } from 'react';
 import { CompiledScore } from '../parser/DocumentParser';
 import { WindowedModulationSpec } from '../parser/ASTSerializer';
 import { usePlaybackAutoHideTopBar } from '../utils/usePlaybackAutoHideTopBar';
+import { IntervalTimeIndex, PlayheadBus, PlayheadSnapshot } from '../utils/IntervalTimeIndex';
 
 export interface ChordSymbolInfo {
   rootLetter: string;
@@ -62,7 +63,130 @@ export interface TabChordFlowViewProps {
   events: any[];
   playheadBeat?: number;
   isPlaying?: boolean;
+  playheadBus?: PlayheadBus;
   rootKey?: string;
+}
+
+const CULL_OVERSCAN_PX = 200;
+const SCROLL_HYSTERESIS_PX = 100;
+const JSDOM_FALLBACK_VIEWPORT_W = 1200;
+const MAX_MOUNTED_TAB_NOTES = 380;
+const TAB_ACTIVE_POINT_OPTS = {
+  inclusiveEnd: false,
+  startEps: 1e-4,
+  endEps: 1e-4,
+} as const;
+
+interface IndexedTrackData {
+  index: IntervalTimeIndex<TrackedVoiceEvent>;
+  initialItems: TrackedVoiceEvent[];
+  effectiveMinMidi: number;
+  effectiveMaxMidi: number;
+}
+
+interface RenderedTrajectorySvgItem {
+  item: TrackedVoiceEvent;
+  xStart: number;
+  wPx: number;
+  yStart: number;
+  dPath: string;
+  detuneWavePath: string;
+  pitchText: string;
+  badgeW: number;
+}
+
+function findActiveSliceIndex(chordSlices: ChordFlowSlice[], currentWhole: number): number {
+  const n = chordSlices.length;
+  if (n === 0) return 0;
+  let lo = 0;
+  let hi = n - 1;
+  let candidate = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (chordSlices[mid].startWhole <= currentWhole) {
+      candidate = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (candidate >= 0 && currentWhole < chordSlices[candidate].endWhole) {
+    return candidate;
+  }
+  if (currentWhole >= chordSlices[n - 1].endWhole) {
+    return n - 1;
+  }
+  return 0;
+}
+
+function hashStringFNV(h: number, str: string): number {
+  let hash = h;
+  for (let i = 0; i < str.length; i++) {
+    hash = Math.imul(hash ^ str.charCodeAt(i), 16777619);
+  }
+  return hash;
+}
+
+function buildTrajectorySvgItem(
+  item: TrackedVoiceEvent,
+  effectiveHitZoneX: number,
+  wholeNoteScale: number,
+  trackMidiToY: (midiVal: number) => number,
+  preferFlats: boolean
+): RenderedTrajectorySvgItem {
+  const xStart = effectiveHitZoneX + item.startWhole * wholeNoteScale;
+  const xEnd = effectiveHitZoneX + item.endWhole * wholeNoteScale;
+  const wPx = Math.max(4, xEnd - xStart - 1.5);
+  const yStart = trackMidiToY(item.startMidi);
+
+  let dPath = '';
+  const numSteps = item.hasGlide ? 14 : 2;
+  for (let s = 0; s <= numSteps; s++) {
+    const u = s / numSteps;
+    const wTime = item.startWhole + u * item.durationWhole;
+    const x = xStart + u * wPx;
+    const y = trackMidiToY(evaluateTrackedEventMidiAtWhole(item, wTime));
+    dPath += `${s === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)} `;
+  }
+
+  let detuneWavePath = '';
+  if (item.hasDetune && wPx > 14) {
+    const sNorm = item.detuneMod?.startNorm ?? 0.0;
+    const eNorm = item.detuneMod?.endNorm ?? 1.0;
+    const waveSteps = 20;
+    for (let w = 0; w <= waveSteps; w++) {
+      const u = sNorm + (w / waveSteps) * (eNorm - sNorm);
+      const x = xStart + u * wPx;
+      const windowEnv = Math.sin((w / waveSteps) * Math.PI);
+      const spreadPx =
+        Math.sin(w * 1.6) *
+        windowEnv *
+        Math.min(7, 2.5 + ((item.detunePct ?? 75) / 100) * 4.5);
+      const baseMidiAtU = evaluateTrackedEventMidiAtWhole(
+        item,
+        item.startWhole + u * item.durationWhole
+      );
+      const y = trackMidiToY(baseMidiAtU) + spreadPx;
+      detuneWavePath += `${w === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)} `;
+    }
+  }
+
+  const pitchText = formatMidiPitchDisplay(item.startMidi, preferFlats);
+  const badgeW = Math.min(
+    Math.max(12, wPx - 2),
+    wPx >= 44 ? 40 : wPx >= 22 ? 20 : Math.max(10, wPx - 1)
+  );
+
+  return {
+    item,
+    xStart,
+    wPx,
+    yStart,
+    dPath,
+    detuneWavePath,
+    pitchText,
+    badgeW,
+  };
 }
 
 export type GuitarScrollThemeId =
@@ -567,26 +691,63 @@ export function extractCodeChordSlices(
   preferFlats: boolean = false,
   selectedTrackId: string | null = null
 ): ChordFlowSlice[] {
-  const filteredEvents = (events || []).filter((ev) => {
-    if (!ev?.pitch || ev.pitch.isRest || ev.pitch.isSpacer || ev.pitch.midi <= 0) return false;
-    if (selectedTrackId && (ev.trackId || 'pno') !== selectedTrackId) return false;
-    if (!selectedTrackId && (ev.style === 'grid' || ev.pitch.gridKey)) return false;
-    return true;
-  });
+  const source = events || [];
+  if (source.length === 0) return [];
 
-  if (filteredEvents.length === 0) return [];
+  interface CompactChordEvent {
+    st: number;
+    end: number;
+    midi: number;
+    measureNumber?: number;
+    hasGlide: boolean;
+  }
 
   const halfBarPointsSet = new Set<number>();
+  const buckets = new Map<number, CompactChordEvent[]>();
+  const longSpans: CompactChordEvent[] = [];
   let maxEndWhole = 0.5;
+  let validCount = 0;
 
-  for (const ev of filteredEvents) {
+  for (let i = 0; i < source.length; i++) {
+    const ev = source[i];
+    if (!ev?.pitch || ev.pitch.isRest || ev.pitch.isSpacer || ev.pitch.midi <= 0) continue;
+    if (selectedTrackId && (ev.trackId || 'pno') !== selectedTrackId) continue;
+    if (!selectedTrackId && (ev.style === 'grid' || ev.pitch.gridKey)) continue;
+
+    validCount++;
     const st = ev.startTime ? ev.startTime.numerator / Math.max(1, ev.startTime.denominator) : 0;
     const dur = ev.duration ? ev.duration.numerator / Math.max(1, ev.duration.denominator) : 0.25;
+    const end = st + dur;
     const qSt = Math.floor(st * 2) / 2;
-    const qEnd = Math.ceil((st + dur) * 2) / 2;
+    const qEnd = Math.ceil(end * 2) / 2;
     halfBarPointsSet.add(qSt);
     if (qEnd > maxEndWhole) maxEndWhole = qEnd;
+
+    const rec: CompactChordEvent = {
+      st,
+      end,
+      midi: Math.round(ev.pitch.midi),
+      measureNumber: ev.measureNumber,
+      hasGlide: (ev.physics?.glideMs ?? 0) > 0 || Boolean(ev.physics?.mpe?.bend),
+    };
+
+    const firstHb = Math.max(0, Math.floor(st * 2));
+    const lastHb = Math.max(firstHb, Math.floor((end - 1e-4) * 2));
+    if (lastHb - firstHb <= 32) {
+      for (let hb = firstHb; hb <= lastHb; hb++) {
+        let bucket = buckets.get(hb);
+        if (!bucket) {
+          bucket = [];
+          buckets.set(hb, bucket);
+        }
+        bucket.push(rec);
+      }
+    } else {
+      longSpans.push(rec);
+    }
   }
+
+  if (validCount === 0) return [];
 
   const sortedStarts = Array.from(halfBarPointsSet).sort((a, b) => a - b);
   const rawSlices: Array<{
@@ -595,6 +756,7 @@ export function extractCodeChordSlices(
     measureNumber: number;
     midiNotes: number[];
     hasGlide: boolean;
+    symbol: ChordSymbolInfo;
   }> = [];
 
   for (let i = 0; i < sortedStarts.length; i++) {
@@ -607,15 +769,25 @@ export function extractCodeChordSlices(
     let hasGlide = false;
     let measureNum = Math.floor(sliceStart) + 1;
 
-    for (const ev of filteredEvents) {
-      const st = ev.startTime ? ev.startTime.numerator / Math.max(1, ev.startTime.denominator) : 0;
-      const dur = ev.duration ? ev.duration.numerator / Math.max(1, ev.duration.denominator) : 0.25;
-      if (st < sliceEnd - 1e-4 && st + dur > sliceStart + 1e-4) {
-        activeMidis.add(Math.round(ev.pitch.midi));
-        if (ev.measureNumber) measureNum = ev.measureNumber;
-        if ((ev.physics?.glideMs ?? 0) > 0 || Boolean(ev.physics?.mpe?.bend)) {
-          hasGlide = true;
+    const hb0 = Math.round(sliceStart * 2);
+    const bucket = buckets.get(hb0);
+    if (bucket) {
+      for (let j = 0; j < bucket.length; j++) {
+        const rec = bucket[j];
+        if (rec.st < sliceEnd - 1e-4 && rec.end > sliceStart + 1e-4) {
+          activeMidis.add(rec.midi);
+          if (rec.measureNumber) measureNum = rec.measureNumber;
+          if (rec.hasGlide) hasGlide = true;
         }
+      }
+    }
+
+    for (let j = 0; j < longSpans.length; j++) {
+      const rec = longSpans[j];
+      if (rec.st < sliceEnd - 1e-4 && rec.end > sliceStart + 1e-4) {
+        activeMidis.add(rec.midi);
+        if (rec.measureNumber) measureNum = rec.measureNumber;
+        if (rec.hasGlide) hasGlide = true;
       }
     }
 
@@ -624,16 +796,22 @@ export function extractCodeChordSlices(
     const sym = detectChordSymbol(sortedMidis, preferFlats);
 
     const prev = rawSlices[rawSlices.length - 1];
-    const prevSym = prev ? detectChordSymbol(prev.midiNotes, preferFlats) : null;
     if (
       prev &&
       prev.measureNumber === measureNum &&
       Math.abs(prev.endWhole - sliceStart) < 1e-4 &&
-      prevSym?.fullText === sym.fullText
+      prev.symbol.fullText === sym.fullText
     ) {
       prev.endWhole = sliceEnd;
-      const combined = new Set([...prev.midiNotes, ...sortedMidis]);
-      prev.midiNotes = Array.from(combined).sort((a, b) => a - b);
+      const prevLen = prev.midiNotes.length;
+      const combined = new Set<number>(prev.midiNotes);
+      for (let mIdx = 0; mIdx < sortedMidis.length; mIdx++) {
+        combined.add(sortedMidis[mIdx]);
+      }
+      if (combined.size !== prevLen) {
+        prev.midiNotes = Array.from(combined).sort((a, b) => a - b);
+        prev.symbol = detectChordSymbol(prev.midiNotes, preferFlats);
+      }
       if (hasGlide) prev.hasGlide = true;
     } else {
       rawSlices.push({
@@ -642,6 +820,7 @@ export function extractCodeChordSlices(
         measureNumber: measureNum,
         midiNotes: sortedMidis,
         hasGlide,
+        symbol: sym,
       });
     }
   }
@@ -654,7 +833,7 @@ export function extractCodeChordSlices(
     durationWhole: Math.max(0.25, rs.endWhole - rs.startWhole),
     midiNotes: rs.midiNotes,
     hasGlide: rs.hasGlide,
-    symbol: detectChordSymbol(rs.midiNotes, preferFlats),
+    symbol: rs.symbol,
     guitar: computeGuitarVoicing(rs.midiNotes, preferFlats),
   }));
 }
@@ -848,15 +1027,20 @@ export function evaluateTrackedEventMidiAtWhole(
   return item.startMidi;
 }
 
-export default function TabChordFlowView({
+const TabChordFlowView = React.memo(function TabChordFlowView({
   score,
   events = [],
   playheadBeat = 0,
   isPlaying = false,
+  playheadBus,
   rootKey,
 }: TabChordFlowViewProps) {
+  const clipIdPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, '_');
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
   const [zoomLevel, setZoomLevel] = useState<number>(1.0);
+  const [syncedPlayheadWhole, setSyncedPlayheadWhole] = useState<number>(() =>
+    playheadBus ? playheadBus.getSnapshot().wholeNote : Math.max(0, playheadBeat / 4)
+  );
   const [scrollThemeId, setScrollThemeId] = useState<GuitarScrollThemeId>(() => {
     try {
       const saved = window.localStorage?.getItem(SCROLL_THEME_STORAGE_KEY) as GuitarScrollThemeId | null;
@@ -1144,42 +1328,87 @@ export default function TabChordFlowView({
     [events, selectedTrackId]
   );
 
-  const trajectoriesByTrack = useMemo(() => {
-    const map = new Map<string, TrackedVoiceEvent[]>();
-    for (const item of allTrajectories) {
-      let list = map.get(item.trackId);
-      if (!list) {
-        list = [];
-        map.set(item.trackId, list);
-      }
-      list.push(item);
-    }
-    return map;
-  }, [allTrajectories]);
-
-  const maxEndWhole = useMemo(() => {
-    let maxW = 4;
-    for (const item of allTrajectories) {
-      if (item.endWhole > maxW) maxW = item.endWhole;
-    }
-    return maxW;
-  }, [allTrajectories]);
-
-  const currentWhole = Math.max(0, playheadBeat / 4);
-
-  const activeSliceIndex = useMemo(() => {
-    if (chordSlices.length === 0) return 0;
+  // Build O(1) measure -> chordSlice map (replaces O(M*S) `.find()` inside ruler loop)
+  const measureToChordSlice = useMemo(() => {
+    const map = new Map<number, ChordFlowSlice>();
     for (let i = 0; i < chordSlices.length; i++) {
       const s = chordSlices[i];
-      if (currentWhole >= s.startWhole && currentWhole < s.endWhole) {
-        return i;
+      const nearestM = Math.round(s.startWhole);
+      if (nearestM >= 0 && Math.abs(s.startWhole - nearestM) < 0.26 && !map.has(nearestM)) {
+        map.set(nearestM, s);
       }
     }
-    if (currentWhole >= chordSlices[chordSlices.length - 1].endWhole) {
-      return chordSlices.length - 1;
-    }
-    return 0;
-  }, [chordSlices, currentWhole]);
+    return map;
+  }, [chordSlices]);
+
+  // Build per-track sorted IntervalTimeIndex + global IntervalTimeIndex ONCE per `[allTrajectories]`
+  const { indexedTracksMap, globalTrajectoryIndex, initialGlobalItems, maxEndWhole } =
+    useMemo(() => {
+      const grouped = new Map<string, TrackedVoiceEvent[]>();
+      const initialGlobal: TrackedVoiceEvent[] = [];
+      let maxW = 4;
+
+      for (let i = 0; i < allTrajectories.length; i++) {
+        const item = allTrajectories[i];
+        if (item.endWhole > maxW) maxW = item.endWhole;
+        if (item.startWhole < 0.25) initialGlobal.push(item);
+        let list = grouped.get(item.trackId);
+        if (!list) {
+          list = [];
+          grouped.set(item.trackId, list);
+        }
+        list.push(item);
+      }
+
+      const trackMap = new Map<string, IndexedTrackData>();
+      for (const [trackId, list] of grouped.entries()) {
+        let tMinMidi = 127;
+        let tMaxMidi = 0;
+        const initialItems: TrackedVoiceEvent[] = [];
+        for (let i = 0; i < list.length; i++) {
+          const item = list[i];
+          if (item.startMidi < tMinMidi) tMinMidi = item.startMidi;
+          if (item.startMidi > tMaxMidi) tMaxMidi = item.startMidi;
+          if (item.targetMidi < tMinMidi) tMinMidi = item.targetMidi;
+          if (item.targetMidi > tMaxMidi) tMaxMidi = item.targetMidi;
+          if (item.startWhole < 0.25) initialItems.push(item);
+        }
+        if (tMinMidi > tMaxMidi) {
+          tMinMidi = 48;
+          tMaxMidi = 72;
+        }
+        const midCenter = (tMinMidi + tMaxMidi) * 0.5;
+        const halfRange = Math.max(6, (tMaxMidi - tMinMidi) * 0.5 + 2);
+        trackMap.set(trackId, {
+          index: new IntervalTimeIndex(
+            list,
+            (it) => it.startWhole,
+            (it) => it.endWhole
+          ),
+          initialItems,
+          effectiveMinMidi: midCenter - halfRange,
+          effectiveMaxMidi: midCenter + halfRange,
+        });
+      }
+
+      return {
+        indexedTracksMap: trackMap,
+        globalTrajectoryIndex: new IntervalTimeIndex<TrackedVoiceEvent>(
+          allTrajectories,
+          (it) => it.startWhole,
+          (it) => it.endWhole
+        ),
+        initialGlobalItems: initialGlobal,
+        maxEndWhole: maxW,
+      };
+    }, [allTrajectories]);
+
+  const currentWhole = playheadBus ? syncedPlayheadWhole : Math.max(0, playheadBeat / 4);
+
+  const activeSliceIndex = useMemo(
+    () => findActiveSliceIndex(chordSlices, currentWhole),
+    [chordSlices, currentWhole]
+  );
 
   const activeSlice = chordSlices[activeSliceIndex];
 
@@ -1202,7 +1431,93 @@ export default function TabChordFlowView({
     isIphonePortrait ? 393 : 720,
     Math.ceil(maxEndWhole * wholeNoteScale) + effectiveHitZoneX + 160
   );
-  const playheadX = effectiveHitZoneX + (playheadBeat / 4) * wholeNoteScale;
+  const playheadX = effectiveHitZoneX + currentWhole * wholeNoteScale;
+  const livePlayheadX = playheadBus
+    ? effectiveHitZoneX + playheadBus.getSnapshot().wholeNote * wholeNoteScale
+    : playheadX;
+
+  // Quantized horizontal viewport frustum culling state (jsdom fallback 1200 / 393)
+  const [cullWindow, setCullWindow] = useState<{ scrollLeft: number; viewportW: number }>(() => ({
+    scrollLeft: 0,
+    viewportW: isIphonePortrait ? 393 : JSDOM_FALLBACK_VIEWPORT_W,
+  }));
+  const cachedViewportWRef = useRef<number>(
+    isIphonePortrait ? 393 : JSDOM_FALLBACK_VIEWPORT_W
+  );
+  const scrollRafIdRef = useRef<number | null>(null);
+
+  const commitViewportMetrics = useCallback(
+    (rawScrollLeft: number, rawClientWidth: number, force: boolean = false) => {
+      const fallbackW = isIphonePortrait ? 393 : JSDOM_FALLBACK_VIEWPORT_W;
+      const nextW = rawClientWidth > 0 ? rawClientWidth : fallbackW;
+      cachedViewportWRef.current = nextW;
+      const safeScroll = rawScrollLeft > 0 ? rawScrollLeft : 0;
+      const qScroll =
+        safeScroll <= 0
+          ? 0
+          : Math.floor(safeScroll / SCROLL_HYSTERESIS_PX) * SCROLL_HYSTERESIS_PX;
+
+      setCullWindow((prev) => {
+        const widthChanged = Math.abs(nextW - prev.viewportW) >= 16;
+        const scrollReset = safeScroll === 0 && prev.scrollLeft !== 0;
+        const scrollMoved = Math.abs(safeScroll - prev.scrollLeft) >= SCROLL_HYSTERESIS_PX;
+        if (!force && !widthChanged && !scrollReset && !scrollMoved) {
+          return prev;
+        }
+        if (prev.scrollLeft === qScroll && prev.viewportW === nextW) {
+          return prev;
+        }
+        return { scrollLeft: qScroll, viewportW: nextW };
+      });
+    },
+    [isIphonePortrait]
+  );
+
+  useEffect(() => {
+    const viewport = scrollViewportRef.current;
+    if (!viewport) return;
+
+    commitViewportMetrics(viewport.scrollLeft, viewport.clientWidth, true);
+
+    const handleScroll = () => {
+      if (scrollRafIdRef.current !== null) return;
+      if (typeof requestAnimationFrame === 'function') {
+        scrollRafIdRef.current = requestAnimationFrame(() => {
+          scrollRafIdRef.current = null;
+          const el = scrollViewportRef.current;
+          if (!el) return;
+          commitViewportMetrics(el.scrollLeft, cachedViewportWRef.current);
+        });
+      } else {
+        commitViewportMetrics(viewport.scrollLeft, cachedViewportWRef.current);
+      }
+    };
+
+    viewport.addEventListener('scroll', handleScroll, { passive: true });
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      try {
+        resizeObserver = new ResizeObserver((entries) => {
+          const entry = entries[0];
+          const w = entry?.contentRect?.width || viewport.clientWidth;
+          commitViewportMetrics(viewport.scrollLeft, w, true);
+        });
+        resizeObserver.observe(viewport);
+      } catch {
+        resizeObserver = null;
+      }
+    }
+
+    return () => {
+      viewport.removeEventListener('scroll', handleScroll);
+      if (scrollRafIdRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(scrollRafIdRef.current);
+        scrollRafIdRef.current = null;
+      }
+      resizeObserver?.disconnect();
+    };
+  }, [commitViewportMetrics]);
 
   const handleFitAll = useCallback(() => {
     const viewport = scrollViewportRef.current;
@@ -1216,34 +1531,159 @@ export default function TabChordFlowView({
     if (viewport) {
       viewport.scrollLeft = 0;
       viewport.scrollTop = 0;
+      commitViewportMetrics(0, cachedViewportWRef.current, true);
     }
-  }, [maxEndWhole, visibleTracks.length, isIphonePortrait, headerWidthPx]);
+  }, [maxEndWhole, visibleTracks.length, isIphonePortrait, headerWidthPx, commitViewportMetrics]);
 
+  // Prop-driven auto-scroll fallback when `playheadBus` is omitted
   useEffect(() => {
+    if (playheadBus) return;
     const el = scrollViewportRef.current;
     if (!el) return;
     if (!isPlaying && playheadBeat === 0) {
-      el.scrollLeft = 0;
+      if (el.scrollLeft !== 0) {
+        el.scrollLeft = 0;
+        commitViewportMetrics(0, cachedViewportWRef.current);
+      }
       return;
     }
     if (isPlaying) {
-      const viewportW = (el.clientWidth || (isIphonePortrait ? 393 : 720)) - headerWidthPx;
+      const viewportW = Math.max(1, cachedViewportWRef.current - headerWidthPx);
       const targetScroll = Math.max(
         0,
         playheadX - viewportW * (isIphonePortrait ? 0.22 : 0.35)
       );
-      el.scrollLeft = targetScroll;
+      if (Math.abs(el.scrollLeft - targetScroll) > 0.25) {
+        el.scrollLeft = targetScroll;
+        commitViewportMetrics(targetScroll, cachedViewportWRef.current);
+      }
     }
-  }, [playheadX, isPlaying, playheadBeat, isIphonePortrait, headerWidthPx]);
+  }, [playheadBus, playheadX, isPlaying, playheadBeat, isIphonePortrait, headerWidthPx, commitViewportMetrics]);
+
+  // Imperative DOM refs per track for 60-240 Hz PlayheadBus cursor & clipPath rect updates
+  const trackDomRefs = useRef<
+    Map<string, { playheadGroup: SVGGElement | null; clipRect: SVGRectElement | null }>
+  >(new Map());
+  const activeGlobalBufRef = useRef<TrackedVoiceEvent[]>([]);
+  const lastChordSigRef = useRef<number>(-1);
+  const effectiveHitZoneXRef = useRef(effectiveHitZoneX);
+  effectiveHitZoneXRef.current = effectiveHitZoneX;
+  const wholeNoteScaleRef = useRef(wholeNoteScale);
+  wholeNoteScaleRef.current = wholeNoteScale;
+  const headerWidthPxRef = useRef(headerWidthPx);
+  headerWidthPxRef.current = headerWidthPx;
+  const isIphonePortraitRef = useRef(isIphonePortrait);
+  isIphonePortraitRef.current = isIphonePortrait;
+  const globalTrajectoryIndexRef = useRef(globalTrajectoryIndex);
+  globalTrajectoryIndexRef.current = globalTrajectoryIndex;
+
+  const bindPlayheadGroup = useCallback(
+    (trackId: string) => (el: SVGGElement | null) => {
+      if (el) {
+        const rec = trackDomRefs.current.get(trackId) ?? { playheadGroup: null, clipRect: null };
+        rec.playheadGroup = el;
+        trackDomRefs.current.set(trackId, rec);
+      } else {
+        const rec = trackDomRefs.current.get(trackId);
+        if (rec) {
+          rec.playheadGroup = null;
+          if (!rec.clipRect) trackDomRefs.current.delete(trackId);
+        }
+      }
+    },
+    []
+  );
+
+  const bindClipRect = useCallback(
+    (trackId: string) => (el: SVGRectElement | null) => {
+      if (el) {
+        const rec = trackDomRefs.current.get(trackId) ?? { playheadGroup: null, clipRect: null };
+        rec.clipRect = el;
+        trackDomRefs.current.set(trackId, rec);
+      } else {
+        const rec = trackDomRefs.current.get(trackId);
+        if (rec) {
+          rec.clipRect = null;
+          if (!rec.playheadGroup) trackDomRefs.current.delete(trackId);
+        }
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!playheadBus) return;
+    lastChordSigRef.current = -1;
+
+    const handleSnap = (snap: Readonly<PlayheadSnapshot>) => {
+      const px = effectiveHitZoneXRef.current + snap.wholeNote * wholeNoteScaleRef.current;
+      const pxStr = `translate(${px}, 0)`;
+      const clipWStr = String(Math.max(0, px));
+
+      for (const refs of trackDomRefs.current.values()) {
+        if (refs.playheadGroup) {
+          refs.playheadGroup.setAttribute('transform', pxStr);
+        }
+        if (refs.clipRect) {
+          refs.clipRect.setAttribute('width', clipWStr);
+        }
+      }
+
+      const scrollEl = scrollViewportRef.current;
+      if (scrollEl) {
+        if (!snap.isPlaying && snap.quarterBeat === 0) {
+          if (scrollEl.scrollLeft !== 0) {
+            scrollEl.scrollLeft = 0;
+            commitViewportMetrics(0, cachedViewportWRef.current);
+          }
+        } else if (snap.isPlaying) {
+          const vw = Math.max(1, cachedViewportWRef.current - headerWidthPxRef.current);
+          const targetScroll = Math.max(
+            0,
+            px - vw * (isIphonePortraitRef.current ? 0.22 : 0.35)
+          );
+          if (Math.abs(scrollEl.scrollLeft - targetScroll) > 0.25) {
+            scrollEl.scrollLeft = targetScroll;
+            commitViewportMetrics(targetScroll, cachedViewportWRef.current);
+          }
+        }
+      }
+
+      // Gate React chord/fretboard/orb updates via FNV-1a signature of active items + measure + glide step
+      const buf = activeGlobalBufRef.current;
+      const count = globalTrajectoryIndexRef.current.queryPointInto(
+        snap.wholeNote,
+        buf,
+        TAB_ACTIVE_POINT_OPTS
+      );
+      let hash = 2166136261;
+      hash = Math.imul(hash ^ snap.measureNumber, 16777619);
+      hash = Math.imul(hash ^ count, 16777619);
+      let anyHasGlide = false;
+      for (let i = 0; i < count; i++) {
+        hash = hashStringFNV(hash, buf[i].id);
+        if (buf[i].hasGlide) anyHasGlide = true;
+      }
+      if (anyHasGlide) {
+        hash = Math.imul(hash ^ Math.round(snap.quarterBeat * 8), 16777619);
+      }
+      hash = Math.imul(hash ^ (px >= 42 ? 1 : 0), 16777619);
+      hash = Math.imul(hash ^ snap.generation, 16777619) >>> 0;
+
+      if (hash !== lastChordSigRef.current) {
+        lastChordSigRef.current = hash;
+        setSyncedPlayheadWhole(snap.wholeNote);
+      }
+    };
+
+    const unsub = playheadBus.subscribeFrame(handleSnap, true);
+    return unsub;
+  }, [playheadBus, globalTrajectoryIndex, commitViewportMetrics]);
 
   const activeGlobalItems = useMemo(() => {
-    const active = allTrajectories.filter(
-      (item) => currentWhole >= item.startWhole - 1e-4 && currentWhole < item.endWhole - 1e-4
-    );
-    return active.length > 0
-      ? active
-      : allTrajectories.filter((item) => item.startWhole < 0.25);
-  }, [allTrajectories, currentWhole]);
+    const active = globalTrajectoryIndex.queryPoint(currentWhole, TAB_ACTIVE_POINT_OPTS);
+    return active.length > 0 ? active : initialGlobalItems;
+  }, [globalTrajectoryIndex, initialGlobalItems, currentWhole]);
 
   // Use each active note's written `startMidi` for harmonic chord detection so mid-glide
   // passing frequencies never produce false chord symbols like Emaj7 at M8:4
@@ -1274,9 +1714,108 @@ export default function TabChordFlowView({
     [livePlayheadMidis, preferFlats, activeSlice]
   );
 
-  // Precompute static SVG trajectory paths (`dPath`, `detuneWavePath`, `xStart`, `wPx`, `yStart`, `badgeW`)
-  // once when score/zoom/layout changes so 60fps `playheadBeat` ticks only move the playhead line & active orbs!
-  const precomputedTrackGeometry = useMemo(() => {
+  // Unified horizontal frustum window & strict two-pass global 380-note cap across all visible tracks
+  const {
+    cullMinX,
+    cullMaxX,
+    visWidth,
+    culledMeasures,
+    culledBeats,
+    culledTrackGeometry,
+  } = useMemo(() => {
+    const visibleTimelineW = Math.max(1, cullWindow.viewportW - headerWidthPx);
+    const minX = Math.max(0, cullWindow.scrollLeft - CULL_OVERSCAN_PX);
+    const maxX = Math.min(timelineWidthPx, cullWindow.scrollLeft + visibleTimelineW + CULL_OVERSCAN_PX);
+    const width = Math.max(1, Math.ceil(maxX - minX));
+    const visMinWhole = Math.max(0, (minX - effectiveHitZoneX) / wholeNoteScale);
+    const visMaxWhole = Math.max(0, (maxX - effectiveHitZoneX) / wholeNoteScale);
+
+    const maxMeasureIdx = Math.ceil(maxEndWhole);
+    const firstM = Math.max(0, Math.floor(visMinWhole));
+    const lastM = Math.min(maxMeasureIdx, Math.ceil(visMaxWhole));
+    const measures: number[] = [];
+    for (let m = firstM; m <= lastM; m++) {
+      measures.push(m);
+    }
+
+    const totalBeats = Math.ceil(maxEndWhole * 4);
+    const firstB = Math.max(0, Math.floor(visMinWhole * 4));
+    const lastB = Math.min(totalBeats - 1, Math.ceil(visMaxWhole * 4));
+    const beats: number[] = [];
+    for (let b = firstB; b <= lastB; b++) {
+      beats.push(b);
+    }
+
+    // Step 1: Frustum-query each visible track via its O(log N + K) IntervalTimeIndex
+    const rawPerTrack = new Map<string, TrackedVoiceEvent[]>();
+    let totalRaw = 0;
+    const nonEmptyTrackIds: string[] = [];
+
+    for (let i = 0; i < visibleTracks.length; i++) {
+      const track = visibleTracks[i];
+      const tData = indexedTracksMap.get(track.id);
+      const queried = tData ? tData.index.queryRange(visMinWhole, visMaxWhole) : [];
+      rawPerTrack.set(track.id, queried);
+      totalRaw += queried.length;
+      if (queried.length > 0) {
+        nonEmptyTrackIds.push(track.id);
+      }
+    }
+
+    // Step 2: Strict global 380-note cap (two-pass allocator guaranteeing sum <= 380 < 400)
+    const quotas = new Map<string, number>();
+    if (totalRaw <= MAX_MOUNTED_TAB_NOTES) {
+      for (const [tId, arr] of rawPerTrack.entries()) {
+        quotas.set(tId, arr.length);
+      }
+    } else {
+      let remaining = MAX_MOUNTED_TAB_NOTES;
+      const baseEach = nonEmptyTrackIds.length <= MAX_MOUNTED_TAB_NOTES ? 1 : 0;
+
+      // Pass 1: base allocation of 1 note per non-empty track (up to remaining)
+      for (let i = 0; i < nonEmptyTrackIds.length; i++) {
+        const tId = nonEmptyTrackIds[i];
+        const alloc = Math.min(baseEach, remaining);
+        quotas.set(tId, alloc);
+        remaining -= alloc;
+      }
+
+      // Pass 2: proportional allocation of remaining budget strictly clamped to `remaining`
+      let surplusTotal = 0;
+      for (let i = 0; i < nonEmptyTrackIds.length; i++) {
+        const tId = nonEmptyTrackIds[i];
+        const arrLen = rawPerTrack.get(tId)!.length;
+        const base = quotas.get(tId) ?? 0;
+        if (arrLen > base) surplusTotal += arrLen - base;
+      }
+
+      if (remaining > 0 && surplusTotal > 0) {
+        for (let i = 0; i < nonEmptyTrackIds.length && remaining > 0; i++) {
+          const tId = nonEmptyTrackIds[i];
+          const arrLen = rawPerTrack.get(tId)!.length;
+          const base = quotas.get(tId) ?? 0;
+          const need = arrLen - base;
+          if (need <= 0) continue;
+          const share = Math.min(need, remaining, Math.floor((need / surplusTotal) * remaining));
+          if (share > 0) {
+            quotas.set(tId, base + share);
+            remaining -= share;
+          }
+        }
+        // Distribute any rounding remainder 1-by-1 without ever exceeding MAX_MOUNTED_TAB_NOTES
+        for (let i = 0; i < nonEmptyTrackIds.length && remaining > 0; i++) {
+          const tId = nonEmptyTrackIds[i];
+          const arrLen = rawPerTrack.get(tId)!.length;
+          const cur = quotas.get(tId) ?? 0;
+          if (cur < arrLen) {
+            quotas.set(tId, cur + 1);
+            remaining--;
+          }
+        }
+      }
+    }
+
+    // Step 3: Lazy SVG path generation ONLY on the <= 380 culled items
     const topPad = 16;
     const bottomPad = 16;
     const usableH = Math.max(44, staffHeightPx - topPad - bottomPad);
@@ -1285,37 +1824,17 @@ export default function TabChordFlowView({
       {
         effectiveMinMidi: number;
         effectiveMaxMidi: number;
-        renderedItems: Array<{
-          item: TrackedVoiceEvent;
-          xStart: number;
-          wPx: number;
-          yStart: number;
-          dPath: string;
-          detuneWavePath: string;
-          pitchText: string;
-          badgeW: number;
-        }>;
+        renderedItems: RenderedTrajectorySvgItem[];
       }
     >();
 
-    for (const track of visibleTracks) {
-      const trackTrajectories = trajectoriesByTrack.get(track.id) || [];
-      let tMinMidi = 127;
-      let tMaxMidi = 0;
-      for (const item of trackTrajectories) {
-        if (item.startMidi < tMinMidi) tMinMidi = item.startMidi;
-        if (item.startMidi > tMaxMidi) tMaxMidi = item.startMidi;
-        if (item.targetMidi < tMinMidi) tMinMidi = item.targetMidi;
-        if (item.targetMidi > tMaxMidi) tMaxMidi = item.targetMidi;
-      }
-      if (tMinMidi > tMaxMidi) {
-        tMinMidi = 48;
-        tMaxMidi = 72;
-      }
-      const midCenter = (tMinMidi + tMaxMidi) * 0.5;
-      const halfRange = Math.max(6, (tMaxMidi - tMinMidi) * 0.5 + 2);
-      const effectiveMinMidi = midCenter - halfRange;
-      const effectiveMaxMidi = midCenter + halfRange;
+    for (let i = 0; i < visibleTracks.length; i++) {
+      const track = visibleTracks[i];
+      const tData = indexedTracksMap.get(track.id);
+      const effectiveMinMidi = tData?.effectiveMinMidi ?? 48;
+      const effectiveMaxMidi = tData?.effectiveMaxMidi ?? 72;
+      const rawItems = rawPerTrack.get(track.id) || [];
+      const quota = quotas.get(track.id) ?? 0;
 
       const trackMidiToY = (midiVal: number): number => {
         const norm =
@@ -1324,61 +1843,34 @@ export default function TabChordFlowView({
         return Number((topPad + (1 - clampedNorm) * usableH).toFixed(1));
       };
 
-      const renderedItems = trackTrajectories.map((item) => {
-        const xStart = effectiveHitZoneX + item.startWhole * wholeNoteScale;
-        const xEnd = effectiveHitZoneX + item.endWhole * wholeNoteScale;
-        const wPx = Math.max(4, xEnd - xStart - 1.5);
-        const yStart = trackMidiToY(item.startMidi);
-
-        let dPath = '';
-        const numSteps = item.hasGlide ? 14 : 2;
-        for (let s = 0; s <= numSteps; s++) {
-          const u = s / numSteps;
-          const wTime = item.startWhole + u * item.durationWhole;
-          const x = xStart + u * wPx;
-          const y = trackMidiToY(evaluateTrackedEventMidiAtWhole(item, wTime));
-          dPath += `${s === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)} `;
+      const renderedItems: RenderedTrajectorySvgItem[] = [];
+      if (quota >= rawItems.length) {
+        for (let k = 0; k < rawItems.length; k++) {
+          renderedItems.push(
+            buildTrajectorySvgItem(
+              rawItems[k],
+              effectiveHitZoneX,
+              wholeNoteScale,
+              trackMidiToY,
+              preferFlats
+            )
+          );
         }
-
-        let detuneWavePath = '';
-        if (item.hasDetune && wPx > 14) {
-          const sNorm = item.detuneMod?.startNorm ?? 0.0;
-          const eNorm = item.detuneMod?.endNorm ?? 1.0;
-          const waveSteps = 20;
-          for (let w = 0; w <= waveSteps; w++) {
-            const u = sNorm + (w / waveSteps) * (eNorm - sNorm);
-            const x = xStart + u * wPx;
-            const windowEnv = Math.sin((w / waveSteps) * Math.PI);
-            const spreadPx =
-              Math.sin(w * 1.6) *
-              windowEnv *
-              Math.min(7, 2.5 + ((item.detunePct ?? 75) / 100) * 4.5);
-            const baseMidiAtU = evaluateTrackedEventMidiAtWhole(
-              item,
-              item.startWhole + u * item.durationWhole
-            );
-            const y = trackMidiToY(baseMidiAtU) + spreadPx;
-            detuneWavePath += `${w === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)} `;
-          }
+      } else if (quota > 0) {
+        const ratio = rawItems.length / quota;
+        for (let k = 0; k < quota; k++) {
+          const picked = rawItems[Math.floor(k * ratio)];
+          renderedItems.push(
+            buildTrajectorySvgItem(
+              picked,
+              effectiveHitZoneX,
+              wholeNoteScale,
+              trackMidiToY,
+              preferFlats
+            )
+          );
         }
-
-        const pitchText = formatMidiPitchDisplay(item.startMidi, preferFlats);
-        const badgeW = Math.min(
-          Math.max(12, wPx - 2),
-          wPx >= 44 ? 40 : wPx >= 22 ? 20 : Math.max(10, wPx - 1)
-        );
-
-        return {
-          item,
-          xStart,
-          wPx,
-          yStart,
-          dPath,
-          detuneWavePath,
-          pitchText,
-          badgeW,
-        };
-      });
+      }
 
       geomByTrack.set(track.id, {
         effectiveMinMidi,
@@ -1387,15 +1879,34 @@ export default function TabChordFlowView({
       });
     }
 
-    return geomByTrack;
+    return {
+      cullMinX: minX,
+      cullMaxX: maxX,
+      visWidth: width,
+      culledMeasures: measures,
+      culledBeats: beats,
+      culledTrackGeometry: geomByTrack,
+    };
   }, [
-    visibleTracks,
-    trajectoriesByTrack,
-    staffHeightPx,
+    cullWindow,
+    headerWidthPx,
+    timelineWidthPx,
     effectiveHitZoneX,
     wholeNoteScale,
+    maxEndWhole,
+    visibleTracks,
+    indexedTracksMap,
+    staffHeightPx,
     preferFlats,
   ]);
+
+  // Per-track memoization cache for chord symbol / guitar voicing by sorted MIDI key
+  const trackHarmonyCacheRef = useRef<
+    Map<string, { symbol: ChordSymbolInfo | null; guitar: GuitarVoicingDiagram }>
+  >(new Map());
+  useEffect(() => {
+    trackHarmonyCacheRef.current.clear();
+  }, [preferFlats]);
 
   let globalOrbCounter = 0;
 
@@ -1871,11 +2382,9 @@ export default function TabChordFlowView({
             )}
 
             <div className="relative h-full overflow-hidden" style={{ width: `${timelineWidthPx}px` }}>
-              {Array.from({ length: Math.ceil(maxEndWhole) + 1 }).map((_, mIdx) => {
+              {culledMeasures.map((mIdx) => {
                 const x = effectiveHitZoneX + mIdx * wholeNoteScale;
-                const sliceAtMeasure = chordSlices.find(
-                  (s) => Math.abs(s.startWhole - mIdx) < 0.26
-                );
+                const sliceAtMeasure = measureToChordSlice.get(mIdx);
                 return (
                   <div
                     key={mIdx}
@@ -1896,35 +2405,43 @@ export default function TabChordFlowView({
             </div>
           </div>
 
-          {/* Dedicated Per-Instrument 6-String Tab Staff Rows */}
+          {/* Dedicated Per-Instrument 6-String Tab Staff Rows (ALL rows stay mounted; notes frustum-culled) */}
           {visibleTracks.map((track) => {
-            const trackTrajectories = trajectoriesByTrack.get(track.id) || [];
-            const activeTrackItems = trackTrajectories.filter(
-              (item) =>
-                currentWhole >= item.startWhole - 1e-4 &&
-                currentWhole < item.endWhole - 1e-4
-            );
+            const tData = indexedTracksMap.get(track.id);
+            const activeTrackItems = tData
+              ? tData.index.queryPoint(currentWhole, TAB_ACTIVE_POINT_OPTS)
+              : [];
             const fallbackTrackItems =
-              activeTrackItems.length > 0
-                ? activeTrackItems
-                : trackTrajectories.filter((item) => item.startWhole < 0.25);
+              activeTrackItems.length > 0 ? activeTrackItems : tData?.initialItems || [];
 
             const trackActiveMidis = Array.from(
               new Set<number>(fallbackTrackItems.map((it) => Math.round(it.startMidi)))
             ).sort((a, b) => a - b);
 
-            const trackChordSymbol =
-              trackActiveMidis.length > 0
-                ? detectChordSymbol(trackActiveMidis, preferFlats)
-                : null;
-            const trackGuitarVoicing = computeGuitarVoicing(
-              trackActiveMidis,
-              preferFlats
-            );
+            const midiCacheKey = trackActiveMidis.join(',');
+            let cachedHarmony = trackHarmonyCacheRef.current.get(midiCacheKey);
+            if (!cachedHarmony) {
+              cachedHarmony = {
+                symbol:
+                  trackActiveMidis.length > 0
+                    ? detectChordSymbol(trackActiveMidis, preferFlats)
+                    : null,
+                guitar: computeGuitarVoicing(trackActiveMidis, preferFlats),
+              };
+              if (trackHarmonyCacheRef.current.size > 512) {
+                trackHarmonyCacheRef.current.clear();
+              }
+              trackHarmonyCacheRef.current.set(midiCacheKey, cachedHarmony);
+            }
+            const trackChordSymbol = cachedHarmony.symbol;
+            const trackGuitarVoicing = cachedHarmony.guitar;
 
-            const precomputedGeom = precomputedTrackGeometry.get(track.id);
+            const precomputedGeom = culledTrackGeometry.get(track.id);
             const effectiveMinMidi = precomputedGeom?.effectiveMinMidi ?? 48;
             const effectiveMaxMidi = precomputedGeom?.effectiveMaxMidi ?? 72;
+            const renderedItems = precomputedGeom?.renderedItems || [];
+            const sanitizedTrackId = track.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+            const clipPathId = `tab-played-clip-${clipIdPrefix}-${sanitizedTrackId}`;
 
             const topPad = 16;
             const bottomPad = 16;
@@ -2173,33 +2690,47 @@ export default function TabChordFlowView({
                   </div>
                 )}
 
-                {/* Full-Bleed Horizontal 6-String Tab Staff & Proportional Beat Bars */}
+                {/* Windowed Horizontal 6-String Tab Staff & Proportional Beat Bars (GPU Layer-Safe) */}
                 <div
                   className="relative overflow-hidden"
                   style={{ width: `${timelineWidthPx}px` }}
                 >
                   <svg
                     data-testid={`tab-staff-${track.id}`}
-                    width={timelineWidthPx}
+                    width={visWidth}
                     height={staffHeightPx}
+                    viewBox={`${cullMinX} 0 ${visWidth} ${staffHeightPx}`}
+                    style={{ transform: `translate3d(${cullMinX}px, 0, 0)` }}
                     className="block"
                     aria-label={`Tab Staff for ${track.id}`}
                   >
-                    {/* 6 Horizontal Guitar Tab Reference Lines */}
+                    <defs>
+                      <clipPath id={clipPathId}>
+                        <rect
+                          ref={bindClipRect(track.id)}
+                          x={0}
+                          y={0}
+                          width={Math.max(0, livePlayheadX)}
+                          height={staffHeightPx}
+                        />
+                      </clipPath>
+                    </defs>
+
+                    {/* 6 Horizontal Guitar Tab Reference Lines (spanned over visible frustum) */}
                     {TAB_STAFF_STRING_LABELS.map((sLabel, sIdx) => {
                       const y = stringIndexToY(sIdx);
                       return (
                         <g key={sIdx}>
                           <line
-                            x1={0}
+                            x1={cullMinX}
                             y1={y}
-                            x2={timelineWidthPx}
+                            x2={cullMaxX}
                             y2={y}
                             stroke="rgba(255, 237, 213, 0.28)"
                             strokeWidth={sIdx >= 4 ? 1.25 : 0.9}
                           />
                           <text
-                            x={isIphonePortrait ? 8 : 4}
+                            x={cullMinX + (isIphonePortrait ? 8 : 4)}
                             y={y + 3}
                             className="fill-amber-200/70 font-mono text-[9.5px] font-semibold"
                           >
@@ -2209,8 +2740,8 @@ export default function TabChordFlowView({
                       );
                     })}
 
-                    {/* Vertical Measure & Quarter-Beat Grid Lines */}
-                    {Array.from({ length: Math.ceil(maxEndWhole * 4) }).map((_, bIdx) => {
+                    {/* Culled Vertical Measure & Quarter-Beat Grid Lines */}
+                    {culledBeats.map((bIdx) => {
                       const isBar = bIdx % 4 === 0;
                       const x = effectiveHitZoneX + (bIdx / 4) * wholeNoteScale;
                       return (
@@ -2230,8 +2761,8 @@ export default function TabChordFlowView({
                       );
                     })}
 
-                    {/* Proportional Beat Bars, Detune Shimmer Envelopes & Explicit Slides */}
-                    {(precomputedGeom?.renderedItems || []).map(
+                    {/* Frustum-Culled Proportional Beat Bars, Detune Shimmer Envelopes & Explicit Slides */}
+                    {renderedItems.map(
                       ({
                         item,
                         xStart,
@@ -2242,7 +2773,7 @@ export default function TabChordFlowView({
                         pitchText,
                         badgeW,
                       }) => (
-                        <g key={item.id}>
+                        <g key={item.id} data-testid={`tab-note-${item.id}`}>
                           {/* Proportional Beat Duration Bar */}
                           <path
                             d={dPath}
@@ -2260,25 +2791,6 @@ export default function TabChordFlowView({
                               stroke="#FDE047"
                               strokeOpacity={0.85}
                               strokeWidth={1.8}
-                            />
-                          )}
-                          {playheadX > xStart && (
-                            <path
-                              d={dPath}
-                              fill="none"
-                              stroke={activePalette.playedLineColor}
-                              strokeWidth={3.4}
-                              strokeLinecap="butt"
-                              style={
-                                playheadX < xStart + wPx
-                                  ? {
-                                      clipPath: `inset(0px ${Math.max(
-                                        0,
-                                        timelineWidthPx - playheadX
-                                      )}px 0px 0px)`,
-                                    }
-                                  : undefined
-                              }
                             />
                           )}
 
@@ -2306,65 +2818,87 @@ export default function TabChordFlowView({
                       )
                     )}
 
-                    {/* Glowing Hit-Zone Highway Bar & Active Playhead Line */}
-                    {isIphonePortrait && (
-                      <line
-                        x1={playheadX}
-                        y1={0}
-                        x2={playheadX}
-                        y2={staffHeightPx}
-                        stroke={activePalette.playedLineColor}
-                        strokeOpacity={0.22}
-                        strokeWidth={6}
-                      />
+                    {/* Single Clipped Played-State Overlay Group (0 per-note CSS clipPath recalc!) */}
+                    {renderedItems.length > 0 && (
+                      <g clipPath={`url(#${clipPathId})`} className="pointer-events-none">
+                        {renderedItems.map(({ item, dPath }) => (
+                          <path
+                            key={`played-${item.id}`}
+                            d={dPath}
+                            fill="none"
+                            stroke={activePalette.playedLineColor}
+                            strokeWidth={3.4}
+                            strokeLinecap="butt"
+                          />
+                        ))}
+                      </g>
                     )}
-                    <line
-                      x1={playheadX}
-                      y1={0}
-                      x2={playheadX}
-                      y2={staffHeightPx}
-                      stroke="#FFFFFF"
-                      strokeOpacity={0.85}
-                      strokeWidth={1.8}
-                    />
 
-                    {sortedOrbs.map(({ item, orbY, labelY, orbLabel }) => {
-                      const orbIdx = globalOrbCounter++;
-                      const tagX = playheadX >= 42 ? playheadX - 38 : playheadX + 8;
-                      return (
-                        <g
-                          key={`orb-${item.id}`}
-                          data-testid={`voice-orb-${orbIdx}`}
-                        >
-                          <circle
-                            cx={playheadX}
-                            cy={orbY}
-                            r={7}
-                            fill={track.color}
-                            fillOpacity={0.6}
-                          />
-                          <circle cx={playheadX} cy={orbY} r={4} fill="#FFFFFF" />
-                          <rect
-                            x={tagX}
-                            y={labelY - 6.5}
-                            width={32}
-                            height={12}
-                            rx={3}
-                            fill="rgba(20, 7, 1, 0.92)"
-                            stroke="#FFFFFF"
-                            strokeOpacity={0.4}
-                            strokeWidth={0.7}
-                          />
-                          <text
-                            x={tagX + 3.5}
-                            y={labelY + 2.5}
-                            className="fill-amber-200 font-mono text-[9px] font-bold"
+                    {/* Always-Mounted Local-Origin Glowing Hit-Zone Highway Bar, Playhead Line & Synced Voice Orbs */}
+                    <g
+                      ref={bindPlayheadGroup(track.id)}
+                      transform={`translate(${livePlayheadX}, 0)`}
+                      className="pointer-events-none"
+                    >
+                      {isIphonePortrait && (
+                        <line
+                          x1={0}
+                          y1={0}
+                          x2={0}
+                          y2={staffHeightPx}
+                          stroke={activePalette.playedLineColor}
+                          strokeOpacity={0.22}
+                          strokeWidth={6}
+                        />
+                      )}
+                      <line
+                        x1={0}
+                        y1={0}
+                        x2={0}
+                        y2={staffHeightPx}
+                        stroke="#FFFFFF"
+                        strokeOpacity={0.85}
+                        strokeWidth={1.8}
+                      />
+
+                      {sortedOrbs.map(({ item, orbY, labelY, orbLabel }) => {
+                        const orbIdx = globalOrbCounter++;
+                        const localTagX = livePlayheadX >= 42 ? -38 : 8;
+                        return (
+                          <g
+                            key={`orb-${item.id}`}
+                            data-testid={`voice-orb-${orbIdx}`}
                           >
-                            {orbLabel}
-                          </text>
-                        </g>
-                      );
-                    })}
+                            <circle
+                              cx={0}
+                              cy={orbY}
+                              r={7}
+                              fill={track.color}
+                              fillOpacity={0.6}
+                            />
+                            <circle cx={0} cy={orbY} r={4} fill="#FFFFFF" />
+                            <rect
+                              x={localTagX}
+                              y={labelY - 6.5}
+                              width={32}
+                              height={12}
+                              rx={3}
+                              fill="rgba(20, 7, 1, 0.92)"
+                              stroke="#FFFFFF"
+                              strokeOpacity={0.4}
+                              strokeWidth={0.7}
+                            />
+                            <text
+                              x={localTagX + 3.5}
+                              y={labelY + 2.5}
+                              className="fill-amber-200 font-mono text-[9px] font-bold"
+                            >
+                              {orbLabel}
+                            </text>
+                          </g>
+                        );
+                      })}
+                    </g>
                   </svg>
                 </div>
               </div>
@@ -2374,4 +2908,6 @@ export default function TabChordFlowView({
       </div>
     </div>
   );
-}
+});
+
+export default TabChordFlowView;

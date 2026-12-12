@@ -1,9 +1,17 @@
-import { ASTSerializer, AtomicEvent, WarpMode } from './ASTSerializer';
+import { ASTSerializer, AtomicEvent, EventPhysics, WarpMode } from './ASTSerializer';
 import { applyTemperamentAndMasterTune, parseKeyRootSemitone } from './PitchEngine';
 import { TemporalResult, parseChronometricLiteralToSeconds } from './TemporalEngine';
 import { AutomationLane, compileAutomationLanes } from '../audio/AutomationEngine';
 import { ContinuousSynthEngine } from '../audio/synths/ContinuousSynthEngine';
 import { playbackDiag } from '../audio/PlaybackDiagnostics';
+import {
+  normalizeMuteType,
+  normalizeOrchestralTier,
+  normalizeSeatingPreset,
+  type MuteType,
+  type OrchestralTier,
+  type SeatingPreset,
+} from '../audio/orchestra/types';
 
 export type ScoreEvent = AtomicEvent;
 
@@ -70,6 +78,15 @@ export interface TrackDefinition {
   env?: Record<string, string>;
   src?: string;
   map?: Record<string, any>;
+  section?: string;
+  seating?: SeatingPreset;
+  soundfontTier?: OrchestralTier;
+  tier?: OrchestralTier;
+  sectionSize?: number;
+  defaultMute?: MuteType;
+  sf2Bank?: number;
+  sf2Program?: number;
+  voiceLimit?: number;
 }
 
 export interface FollowActionConfig {
@@ -134,6 +151,7 @@ export interface GrooveDefinition {
 export interface CueDefinition {
   id: string;
   name: string;
+  measureNumber?: number;
   atSeconds?: number;
   atWhole?: number;
   anchorRef?: string;
@@ -162,12 +180,14 @@ export interface ScoreMeta {
   crossfader?: number;
   sidechain: string | null;
   sidechainTap?: 'pre_fx' | 'post_fx' | 'post_mixer' | string;
-  sidechainMode?: 'standard' | 'ghost_vca' | string;
+  sidechainMode?: 'standard' | 'ghost_vca';
   autoPadVoices: boolean;
   tempoMap?: Array<{ startWhole: number; tempo: number }>;
   rubato?: RubatoSegment[];
   cues?: CueDefinition[];
   anchors?: Record<string, number>;
+  seating?: SeatingPreset;
+  soundfontTier?: OrchestralTier;
 }
 
 export interface CompilerDiagnostic {
@@ -193,6 +213,96 @@ export interface CompiledScore {
 }
 
 export class DocumentParser {
+  private static readonly FUSED_TOKEN_REGEX =
+    /^([a-gA-G][#b]*[0-9]*:[0-9.]+(?:\.(?:ppp|pp|p|mp|mf|fff|ff|f|sfz|rfz|fp|sfp|subp|sub_p|al_niente|dal_niente|niente|staccato|stacc|spiccato|spicc|tenuto|ten|marcato|marc|accent|legato|slur|pizzicato|pizz|arco|sul_ponticello|sul_pont|sul_tasto|tasto|flautando|col_legno_battuto|col_legno_tratto|col_legno|con_sordino|con_sord|sordino|senza_sordino|senza_sord|straight_mute|cup_mute|harmon_mute|stopped|gestopft|flutter_tongue|flutter|flz|harmonics|harmonic|flageolet|portamento|port|non_vib|senza_vib|nv|vibrato|vib|tremolo|trem|trill|tr|mordent|pedal|ped|fermata|crescendo|cresc|diminuendo|dim|decrescendo|decresc))+?)([a-gA-G][#b]*[0-9]+:[0-9.].*)$/;
+
+  /**
+   * Matches a genuine track assignment header (`trackId: ...`, `trackId:<[`, `trackId:{`, or
+   * `trackId:` at EOL) while rejecting note/rest/spacer duration tokens such as `e4:4`, `r:4`,
+   * `s:1.automate(...)`, or `k:8.ff` on wrapped continuation lines.
+   */
+  private static readonly TRACK_HEADER_LINE_REGEX =
+    /^[ \t]*([a-zA-Z0-9_]+)[ \t]*:(?:[ \t]+|(?=<\[|\{|$))/;
+
+  private planeSerializer?: ASTSerializer;
+  private eventSourceGroupIds = new WeakMap<AtomicEvent, number>();
+  private nextSourceGroupId = 1;
+
+  private cloneEventPhysics(p: EventPhysics): EventPhysics {
+    return {
+      ...p,
+      modifiers: p.modifiers ? [...p.modifiers] : undefined,
+      fx: p.fx ? [...p.fx] : undefined,
+      automations: p.automations
+        ? p.automations.map((a) => ({ ...a, values: [...a.values] }))
+        : undefined,
+      cc: p.cc ? { ...p.cc, values: [...p.cc.values] } : undefined,
+      expression: p.expression
+        ? {
+            ...p.expression,
+            curve: p.expression.curve ? [...p.expression.curve] : undefined,
+          }
+        : undefined,
+      tiedSegments: p.tiedSegments ? p.tiedSegments.map((s) => ({ ...s })) : undefined,
+    };
+  }
+
+  /**
+   * Folds wrapped multiline note continuations (e.g. `e4:4 f4:4 |`) and multiline `<[ ... ]>`
+   * or `repeat N { ... }` / `rev { ... }` blocks onto their owning track line.
+   */
+  private foldMultilineTrackBody(body: string): string {
+    const rawBodyLines = body.split(/\r?\n/);
+    const normalizedBodyLines: string[] = [];
+    let bracketBalance = 0;
+
+    for (const rawLine of rawBodyLines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) {
+        if (bracketBalance === 0) normalizedBodyLines.push(rawLine);
+        continue;
+      }
+
+      const isDirectiveOrTrack =
+        /^(?:meta\b|locator\b|cue\b)/i.test(trimmed) ||
+        DocumentParser.TRACK_HEADER_LINE_REGEX.test(trimmed);
+      const prevLine =
+        normalizedBodyLines.length > 0
+          ? normalizedBodyLines[normalizedBodyLines.length - 1]
+          : '';
+      const prevIsTrackLine =
+        !/^[ \t]*(?:meta|locator|cue)\b/i.test(prevLine) &&
+        DocumentParser.TRACK_HEADER_LINE_REGEX.test(prevLine);
+
+      if (
+        normalizedBodyLines.length > 0 &&
+        (bracketBalance > 0 || (!isDirectiveOrTrack && prevIsTrackLine))
+      ) {
+        normalizedBodyLines[normalizedBodyLines.length - 1] += ' ' + trimmed;
+      } else {
+        normalizedBodyLines.push(rawLine);
+      }
+
+      let inQuotes = false;
+      for (let ci = 0; ci < trimmed.length; ci++) {
+        const ch = trimmed[ci];
+        if (ch === '"' && trimmed[ci - 1] !== '\\') {
+          inQuotes = !inQuotes;
+        } else if (!inQuotes) {
+          if (ch === '{' || (ch === '<' && trimmed[ci + 1] === '[')) {
+            bracketBalance++;
+            if (ch === '<') ci++;
+          } else if (ch === '}' || (ch === ']' && trimmed[ci + 1] === '>')) {
+            bracketBalance = Math.max(0, bracketBalance - 1);
+            if (ch === ']') ci++;
+          }
+        }
+      }
+    }
+
+    return normalizedBodyLines.join('\n');
+  }
+
   private gcd(a: number, b: number): number {
     let x = Math.abs(Math.round(a));
     let y = Math.abs(Math.round(b));
@@ -229,6 +339,26 @@ export class DocumentParser {
       .replace(/^```[a-zA-Z0-9_-]*\s*/i, '')
       .replace(/\s*```$/i, '')
       .trim();
+  }
+
+  /**
+   * Preserves original `\r\n` offsets for `attachSourceLocations` (Veto P-02) so
+   * `sourceStartOffset`/`sourceEndOffset` match Windows editor buffers byte-for-byte.
+   */
+  private extractSpanSource(raw: string): string {
+    const src = raw || '';
+    const fenceMatch = src.match(
+      /```(?:tenuto|ten|music|plaintext|[a-zA-Z0-9_-]*)?[ \t]*\r?\n([\s\S]*?)```/i
+    );
+    if (fenceMatch && fenceMatch[1]) {
+      return fenceMatch[1].trim();
+    }
+    if (/^\s*```/.test(src)) {
+      return src
+        .replace(/^\s*```[a-zA-Z0-9_-]*[ \t]*\r?\n?/i, '')
+        .replace(/\r?\n?[ \t]*```\s*$/i, '');
+    }
+    return src;
   }
 
   /**
@@ -464,9 +594,7 @@ export class DocumentParser {
 
     const finalTokens: string[] = [];
     for (const tok of liaisonExpanded) {
-      const fusedMatch = tok.match(
-        /^([a-gA-G][#b]*[0-9]*:[0-9.]+(?:\.(?:pp|p|mp|mf|f|ff|sfz|stacc|staccato|ten|tenuto|marc|accent|legato|vib|trem|pizz|ped|fp|fermata|trill|mordent|cresc|crescendo|dim|diminuendo))+?)([a-gA-G][#b]*[0-9]+:[0-9.].*)$/
-      );
+      const fusedMatch = tok.match(DocumentParser.FUSED_TOKEN_REGEX);
       if (fusedMatch) {
         finalTokens.push(fusedMatch[1], fusedMatch[2]);
       } else {
@@ -535,27 +663,31 @@ export class DocumentParser {
     const startChronoBase = chronoCursorSec;
     (serializer as any).temporalEngine?.setReferenceTempo?.(refBpm);
 
-    const expandMacroToken = (token: string, visited: Set<string> = new Set()): string[] => {
+    const expandMacroToken = (
+      token: string,
+      visited: Set<string> = new Set(),
+      inheritedFromMacro: boolean = false
+    ): Array<{ text: string; fromMacro: boolean }> => {
       if (token.startsWith('$')) {
         const macroName = token.slice(1).replace(/\(.*\)$/, '');
         if (visited.has(macroName)) return [];
         visited.add(macroName);
         const macroBody = macros.get(macroName) || macros.get('$' + macroName);
         if (macroBody) {
-          return macroBody.flatMap((t) => expandMacroToken(t, new Set(visited)));
+          return macroBody.flatMap((t) => expandMacroToken(t, new Set(visited), true));
         }
       }
-      return [token];
+      return [{ text: token, fromMacro: inheritedFromMacro }];
     };
 
-    const expandedTokens: string[] = [];
+    const expandedTokens: Array<{ text: string; fromMacro: boolean }> = [];
     for (let idx = 0; idx < rawTokens.length; idx++) {
       const tok = rawTokens[idx];
       if (tok === '|' && containerType !== 'flow') continue;
 
       const getActiveStickyDenom = (): number => {
         for (let k = expandedTokens.length - 1; k >= 0; k--) {
-          const m = expandedTokens[k].match(/:(\d+)/);
+          const m = expandedTokens[k].text.match(/:(\d+)/);
           if (m) {
             const d = parseInt(m[1], 10);
             if (!isNaN(d) && d > 0) return d;
@@ -606,21 +738,24 @@ export class DocumentParser {
             expandMacroToken(t)
           );
           if (keyword === 'repeat') {
+            const markedInner = innerTokens.map((t) => ({ text: t.text, fromMacro: true }));
             for (let r = 0; r < Math.min(32, Math.round(factor)); r++) {
-              expandedTokens.push(...innerTokens);
+              expandedTokens.push(...markedInner);
             }
           } else if (keyword === 'fast') {
-            const scaledInner = innerTokens.map((t, tIdx) =>
-              scaleTokenDuration(t, factor, 'fast', tIdx === 0)
-            );
+            const scaledInner = innerTokens.map((t, tIdx) => ({
+              text: scaleTokenDuration(t.text, factor, 'fast', tIdx === 0),
+              fromMacro: true,
+            }));
             const reps = Math.max(1, Math.min(16, Math.round(factor)));
             for (let r = 0; r < reps; r++) {
               expandedTokens.push(...scaledInner);
             }
           } else {
-            const scaledInner = innerTokens.map((t, tIdx) =>
-              scaleTokenDuration(t, factor, 'slow', tIdx === 0)
-            );
+            const scaledInner = innerTokens.map((t, tIdx) => ({
+              text: scaleTokenDuration(t.text, factor, 'slow', tIdx === 0),
+              fromMacro: true,
+            }));
             expandedTokens.push(...scaledInner);
           }
           idx += 2;
@@ -633,7 +768,8 @@ export class DocumentParser {
         if (block.startsWith('{') && block.endsWith('}')) {
           const innerTokens = this.tokenizeVoiceStream(block.slice(1, -1))
             .flatMap((t) => expandMacroToken(t))
-            .reverse();
+            .reverse()
+            .map((t) => ({ text: t.text, fromMacro: true }));
           expandedTokens.push(...innerTokens);
           idx += 1;
           continue;
@@ -650,15 +786,15 @@ export class DocumentParser {
         const baseTok = modRepeatMatch[1];
         const repeatCount = Math.min(64, Math.max(1, parseInt(modRepeatMatch[2], 10)));
         for (let r = 0; r < repeatCount; r++) {
-          expandedTokens.push(baseTok);
+          expandedTokens.push({ text: baseTok, fromMacro: true });
         }
         continue;
       }
 
-      expandedTokens.push(tok);
+      expandedTokens.push({ text: tok, fromMacro: false });
     }
 
-    if (expandedTokens.length >= 2 && !expandedTokens[0].includes(':')) {
+    if (expandedTokens.length >= 2 && !expandedTokens[0].text.includes(':')) {
       const lastDur = (serializer as any).temporalEngine?.lastDuration;
       if (lastDur && lastDur.numerator / Math.max(1, lastDur.denominator) >= 0.75) {
         (serializer as any).temporalEngine.lastDuration = { numerator: 1, denominator: 4 };
@@ -713,7 +849,10 @@ export class DocumentParser {
       }
     };
 
-    for (const token of expandedTokens) {
+    for (const tokenEntry of expandedTokens) {
+      const token = tokenEntry.text;
+      const tokenFromMacro = tokenEntry.fromMacro;
+      const tokenGroupId = this.nextSourceGroupId++;
       try {
         // 0a. Plainchant / Unmetered Flow BarArticulator (`'`, `|`, `||`) -> zero temporal advance
         if (token === "'" || token === '|' || token === '||') {
@@ -846,6 +985,7 @@ export class DocumentParser {
             ev.style = trackDef.style;
             ev.patch = trackDef.patch;
             ev.env = trackDef.env;
+            ev.fromMacro = true;
 
             const hasAuto = Boolean(
               ev.physics?.cc || (ev.physics?.automations && ev.physics.automations.length > 0)
@@ -885,7 +1025,7 @@ export class DocumentParser {
               denominator: scaledDen / div,
               isGrace: ev.duration.isGrace,
             };
-            ev.rawToken = innerTok;
+            ev.rawToken = innerTokens[i];
             ev.startTime = { ...cursorTime };
             ev.trackId = trackDef.id;
             ev.voiceId = voiceId;
@@ -893,6 +1033,7 @@ export class DocumentParser {
             ev.style = trackDef.style;
             ev.patch = trackDef.patch;
             ev.env = trackDef.env;
+            if (tokenFromMacro) ev.fromMacro = true;
 
             const hasAuto = Boolean(
               ev.physics?.cc || (ev.physics?.automations && ev.physics.automations.length > 0)
@@ -927,11 +1068,7 @@ export class DocumentParser {
             } else {
               if (chordDuration) ev.duration = { ...chordDuration };
               if (sharedPhysics) {
-                ev.physics = {
-                  ...sharedPhysics,
-                  modifiers: sharedPhysics.modifiers ? [...sharedPhysics.modifiers] : undefined,
-                  fx: sharedPhysics.fx ? [...sharedPhysics.fx] : undefined,
-                };
+                ev.physics = this.cloneEventPhysics(sharedPhysics);
               }
             }
             ev.rawToken = token;
@@ -942,6 +1079,7 @@ export class DocumentParser {
             ev.style = trackDef.style;
             ev.patch = trackDef.patch;
             ev.env = trackDef.env;
+            if (tokenFromMacro) ev.fromMacro = true;
 
             if (!ev.pitch.isRest && !ev.pitch.isSpacer) {
               chordEvents.push(ev);
@@ -960,6 +1098,7 @@ export class DocumentParser {
               const f = baseFreq * Math.pow(2, semi / 12);
               chordEvents.push({
                 ...rootEv,
+                physics: rootEv.physics ? this.cloneEventPhysics(rootEv.physics) : undefined,
                 pitch: {
                   midi: m,
                   frequency: f,
@@ -1089,7 +1228,7 @@ export class DocumentParser {
                   ratchet: ratchetSpec ? { ...ratchetSpec } : undefined,
                   physics: baseEv.physics
                     ? {
-                        ...baseEv.physics,
+                        ...this.cloneEventPhysics(baseEv.physics),
                         velocity: subVel,
                         roll: undefined,
                         legato: r > 0 && !ratchetSpec ? true : baseEv.physics.legato,
@@ -1098,12 +1237,16 @@ export class DocumentParser {
                       ? { legato: true, velocity: subVel }
                       : { velocity: subVel },
                 };
+                this.eventSourceGroupIds.set(cloned, tokenGroupId);
                 events.push(cloned);
               }
               sliceCursor = this.addFractions(sliceCursor, sliceDur);
             }
           } else {
-            events.push(...chordEvents);
+            for (const cev of chordEvents) {
+              this.eventSourceGroupIds.set(cev, tokenGroupId);
+              events.push(cev);
+            }
           }
 
           if (chordDuration && !chordDuration.isGrace) {
@@ -1131,6 +1274,7 @@ export class DocumentParser {
         ev.style = trackDef.style;
         ev.patch = trackDef.patch;
         ev.env = trackDef.env;
+        if (tokenFromMacro) ev.fromMacro = true;
 
         if (ev.physics?.negativeHarmony && !ev.pitch.isRest && !ev.pitch.isSpacer && !ev.physics?.harmonicPlane) {
           const rootKey = (serializer as any).pitchEngine?.getTuningConfiguration?.()?.rootKey || 'C';
@@ -1175,7 +1319,7 @@ export class DocumentParser {
             const foldAmt = 45 + ((k * 19) % 45);
             const isLowSwell = semi < 0;
 
-            events.push({
+            const krellEv: AtomicEvent = {
               ...ev,
               pitch: {
                 midi: stepMidi,
@@ -1187,12 +1331,14 @@ export class DocumentParser {
               wavefoldAmount: foldAmt,
               osmoseSqueeze: isLowSwell ? 85 : undefined,
               physics: {
-                ...ev.physics,
+                ...this.cloneEventPhysics(ev.physics),
                 krellEvents: undefined,
                 wavefoldAmount: foldAmt,
                 osmoseSqueeze: isLowSwell ? 85 : ev.physics.osmoseSqueeze,
               },
-            });
+            };
+            this.eventSourceGroupIds.set(krellEv, tokenGroupId);
+            events.push(krellEv);
             krellCursor = this.addFractions(krellCursor, stepDur);
           }
 
@@ -1207,8 +1353,9 @@ export class DocumentParser {
           const intervals = HARMONIC_PLANE_INTERVALS[planeType] || HARMONIC_PLANE_INTERVALS.m9;
           // Parse raw pitch without scaleLock snapping so parallel planing root is exact
           const rawPitchCore = token.split(':')[0].split('.')[0].trim();
-          const unquantizedSerializer = new ASTSerializer();
-          const rawParsed = unquantizedSerializer.parseToken(`${rawPitchCore}:4`, trackDef.style);
+          if (!this.planeSerializer) this.planeSerializer = new ASTSerializer();
+          this.planeSerializer.reset();
+          const rawParsed = this.planeSerializer.parseToken(`${rawPitchCore}:4`, trackDef.style);
           const rootMidi = rawParsed.pitch.midi || ev.pitch.midi;
           const rootFreq = ev.pitch.frequency || 440 * Math.pow(2, (rootMidi - 69) / 12);
 
@@ -1231,8 +1378,9 @@ export class DocumentParser {
 
           const planeEvents: AtomicEvent[] = pitches.map((m, idx) => {
             const f = frequencies[idx];
-            return {
+            const pev: AtomicEvent = {
               ...ev,
+              physics: ev.physics ? this.cloneEventPhysics(ev.physics) : undefined,
               pitch: {
                 midi: m,
                 frequency: f,
@@ -1245,6 +1393,8 @@ export class DocumentParser {
               rootlessVoicing: Boolean(ev.physics?.rootlessVoicing),
               negativeHarmony: Boolean(ev.physics?.negativeHarmony),
             };
+            this.eventSourceGroupIds.set(pev, tokenGroupId);
+            return pev;
           });
 
           events.push(...planeEvents);
@@ -1297,7 +1447,7 @@ export class DocumentParser {
                 }
               }
 
-              events.push({
+              const rollEv: AtomicEvent = {
                 ...ev,
                 duration: { ...sliceDur },
                 startTime: { ...sliceCursor },
@@ -1305,7 +1455,7 @@ export class DocumentParser {
                 ratchet: ratchetSpec ? { ...ratchetSpec } : undefined,
                 physics: ev.physics
                   ? {
-                      ...ev.physics,
+                      ...this.cloneEventPhysics(ev.physics),
                       velocity: subVel,
                       roll: undefined,
                       legato: r > 0 && !ratchetSpec ? true : ev.physics.legato,
@@ -1313,10 +1463,13 @@ export class DocumentParser {
                   : r > 0 && !ratchetSpec
                     ? { legato: true, velocity: subVel }
                     : { velocity: subVel },
-              });
+              };
+              this.eventSourceGroupIds.set(rollEv, tokenGroupId);
+              events.push(rollEv);
               sliceCursor = this.addFractions(sliceCursor, sliceDur);
             }
           } else {
+            this.eventSourceGroupIds.set(ev, tokenGroupId);
             events.push(ev);
           }
         }
@@ -1365,7 +1518,7 @@ export class DocumentParser {
     let i = 0;
     while (i < events.length) {
       const swellType = events[i].physics?.swell;
-      if (!swellType) {
+      if (!swellType || events[i].physics?.hasExplicitSwell) {
         i++;
         continue;
       }
@@ -1373,7 +1526,11 @@ export class DocumentParser {
       let j = i;
       const timeSteps: Array<{ startNum: number; startDen: number; items: AtomicEvent[] }> = [];
 
-      while (j < events.length && events[j].physics?.swell === swellType) {
+      while (
+        j < events.length &&
+        events[j].physics?.swell === swellType &&
+        !events[j].physics?.hasExplicitSwell
+      ) {
         const st = events[j].startTime || { numerator: 0, denominator: 1 };
         const lastStep = timeSteps[timeSteps.length - 1];
         if (lastStep && lastStep.startNum === st.numerator && lastStep.startDen === st.denominator) {
@@ -1386,14 +1543,19 @@ export class DocumentParser {
 
       if (timeSteps.length > 1) {
         const firstPhysics = timeSteps[0].items[0].physics!;
+        const lastPhysics = timeSteps[timeSteps.length - 1].items[0].physics;
         const overallStart =
           swellType === 'crescendo'
-            ? Math.min(85, firstPhysics.startVelocity ?? 40)
+            ? firstPhysics.niente
+              ? 0
+              : Math.min(85, firstPhysics.startVelocity ?? 40)
             : Math.max(65, firstPhysics.startVelocity ?? 112);
         const overallEnd =
           swellType === 'crescendo'
             ? Math.max(overallStart + 25, firstPhysics.endVelocity ?? 116)
-            : Math.min(overallStart - 25, firstPhysics.endVelocity ?? 32);
+            : lastPhysics?.niente
+              ? 0
+              : Math.min(overallStart - 25, firstPhysics.endVelocity ?? 32);
 
         const totalSteps = timeSteps.length;
         for (let s = 0; s < totalSteps; s++) {
@@ -1406,6 +1568,7 @@ export class DocumentParser {
               ev.physics.endVelocity = segEnd;
               ev.physics.velocity = segMid;
             }
+            ev.velocity = segMid;
           }
         }
       }
@@ -1446,6 +1609,7 @@ export class DocumentParser {
   }
 
   public compile(rawSource: string): CompiledScore {
+    const spanSource = this.extractSpanSource(rawSource);
     const sanitized = this.sanitizeLLMInput(rawSource);
     const cleanSource = this.stripComments(sanitized);
 
@@ -1500,9 +1664,12 @@ export class DocumentParser {
         allEvents.push(...events);
       }
 
+      this.attachSourceLocations(spanSource, allEvents);
       const mergedSketchEvents = this.mergeTiedEvents(allEvents);
-      ContinuousSynthEngine.linkPolyphonicChordGlides(mergedSketchEvents);
-      this.attachSourceLocations(sanitized, mergedSketchEvents);
+      const sketchGlideCandidates = mergedSketchEvents.filter(
+        (ev) => !(ev.physics?.portamento && ev.style !== 'synth')
+      );
+      ContinuousSynthEngine.linkPolyphonicChordGlides(sketchGlideCandidates);
       const automationLanes = compileAutomationLanes(mergedSketchEvents);
 
       return {
@@ -1524,10 +1691,42 @@ export class DocumentParser {
     const versionMatch = cleanSource.match(/\btenuto\s+"([^"]+)"/i);
     const version = versionMatch ? versionMatch[1] : '5.0';
 
-    // 2. Extract meta @{ ... }
-    const metaMatch = cleanSource.match(/\bmeta\s*@\{([^}]*)\}/i);
-    if (metaMatch) {
-      const parsedMeta = this.parseDictionary(metaMatch[1]);
+    // 2. Extract top-level meta @{ ... } (outside `measure { ... }` blocks)
+    const extractTopLevelMetaBody = (src: string): string | null => {
+      const mRegex = /\bmeasure\s+\d+(?:\s*-\s*\d+)?\s*\{/gi;
+      const measureRanges: Array<[number, number]> = [];
+      let mm: RegExpExecArray | null;
+      while ((mm = mRegex.exec(src)) !== null) {
+        let depth = 1;
+        let cur = mm.index + mm[0].length;
+        let inQ = false;
+        while (cur < src.length && depth > 0) {
+          const ch = src[cur];
+          if (ch === '"' && src[cur - 1] !== '\\') inQ = !inQ;
+          else if (!inQ) {
+            if (ch === '{') depth++;
+            else if (ch === '}') depth--;
+          }
+          cur++;
+        }
+        measureRanges.push([mm.index, cur]);
+        mRegex.lastIndex = cur;
+      }
+      const metaScan = /\bmeta\s*@\{([^}]*)\}/gi;
+      let candidate: RegExpExecArray | null;
+      let fallbackBody: string | null = null;
+      while ((candidate = metaScan.exec(src)) !== null) {
+        if (fallbackBody === null) fallbackBody = candidate[1];
+        const idx = candidate.index;
+        const insideMeasure = measureRanges.some(([s, e]) => idx >= s && idx < e);
+        if (!insideMeasure) return candidate[1];
+      }
+      return fallbackBody;
+    };
+
+    const metaBody = extractTopLevelMetaBody(cleanSource);
+    if (metaBody !== null) {
+      const parsedMeta = this.parseDictionary(metaBody);
       if (typeof parsedMeta.title === 'string') meta.title = parsedMeta.title;
       if (typeof parsedMeta.tempo === 'number') meta.tempo = parsedMeta.tempo;
       if (typeof parsedMeta.time === 'string') meta.time = parsedMeta.time;
@@ -1558,9 +1757,22 @@ export class DocumentParser {
         meta.sidechainTap = parsedMeta.sidechain_tap.toLowerCase();
       }
       if (typeof parsedMeta.sidechain_mode === 'string') {
-        meta.sidechainMode = parsedMeta.sidechain_mode.toLowerCase();
+        meta.sidechainMode =
+          parsedMeta.sidechain_mode.toLowerCase() === 'ghost_vca' ? 'ghost_vca' : 'standard';
       }
       if (typeof parsedMeta.auto_pad_voices === 'boolean') meta.autoPadVoices = parsedMeta.auto_pad_voices;
+      if (typeof parsedMeta.seating === 'string') {
+        meta.seating = normalizeSeatingPreset(parsedMeta.seating);
+      }
+      const rawTier =
+        typeof parsedMeta.soundfont_tier === 'string'
+          ? parsedMeta.soundfont_tier
+          : typeof parsedMeta.audio_tier === 'string'
+            ? parsedMeta.audio_tier
+            : undefined;
+      if (rawTier) {
+        meta.soundfontTier = normalizeOrchestralTier(rawTier);
+      }
     }
 
     // 3. Extract var declarations (e.g. var vox_vol = 95)
@@ -1604,6 +1816,14 @@ export class DocumentParser {
         const envMatch = attrStr.match(/\benv\s*=\s*@\{([^}]*)\}/i);
         const sendsMatch = attrStr.match(/\bsends\s*=\s*@\{([^}]*)\}/i);
         const macrosAttrMatch = attrStr.match(/\bmacros\s*=\s*@\{([^}]*)\}/i);
+        const sectionAttrMatch = attrStr.match(/\bsection\s*=\s*("[^"]+"|[a-zA-Z0-9_]+)/i);
+        const seatingAttrMatch = attrStr.match(/\bseating\s*=\s*("[^"]+"|[a-zA-Z0-9_]+)/i);
+        const tierAttrMatch = attrStr.match(/\b(?:soundfont_tier|tier)\s*=\s*("[^"]+"|[a-zA-Z0-9_]+)/i);
+        const sectionSizeAttrMatch = attrStr.match(/\b(?:section_size|divisi)\s*=\s*(\d+)/i);
+        const muteAttrMatch = attrStr.match(/\bmute\s*=\s*("[^"]+"|[a-zA-Z0-9_]+)/i);
+        const bankAttrMatch = attrStr.match(/\bbank\s*=\s*(\d+)/i);
+        const programAttrMatch = attrStr.match(/\bprogram\s*=\s*(\d+)/i);
+        const voiceLimitAttrMatch = attrStr.match(/\bvoice_limit\s*=\s*(\d+)/i);
 
         const { fxNames, fxChain } = this.parseFXChainFromAttributes(attrStr);
 
@@ -1704,6 +1924,15 @@ export class DocumentParser {
             : undefined;
 
         const sliceMap = this.parseSliceMapAttribute(attrStr);
+        const parsedTier = tierAttrMatch
+          ? normalizeOrchestralTier(tierAttrMatch[1].replace(/^"|"$/g, ''))
+          : undefined;
+        const parsedSeating = seatingAttrMatch
+          ? normalizeSeatingPreset(seatingAttrMatch[1].replace(/^"|"$/g, ''))
+          : undefined;
+        const parsedMute = muteAttrMatch
+          ? normalizeMuteType(muteAttrMatch[1].replace(/^"|"$/g, ''))
+          : undefined;
 
         defsMap.set(id, {
           id,
@@ -1724,6 +1953,15 @@ export class DocumentParser {
           env,
           src: srcMatch ? srcMatch[1] : undefined,
           map: sliceMap,
+          section: sectionAttrMatch ? sectionAttrMatch[1].replace(/^"|"$/g, '') : undefined,
+          seating: parsedSeating,
+          soundfontTier: parsedTier,
+          tier: parsedTier,
+          sectionSize: sectionSizeAttrMatch ? parseInt(sectionSizeAttrMatch[1], 10) : undefined,
+          defaultMute: parsedMute,
+          sf2Bank: bankAttrMatch ? parseInt(bankAttrMatch[1], 10) : undefined,
+          sf2Program: programAttrMatch ? parseInt(programAttrMatch[1], 10) : undefined,
+          voiceLimit: voiceLimitAttrMatch ? parseInt(voiceLimitAttrMatch[1], 10) : undefined,
         });
       }
     }
@@ -1759,13 +1997,28 @@ export class DocumentParser {
       }
     }
 
-    const groupBlockRegex = /\bgroup\s+([a-zA-Z0-9_]+)\s*(?:"([^"]*)")?\s*((?:@\{[^}]*\}|[^{])*)\{([\s\S]*?)\}/gi;
+    const groupBlockHeaderRegex = /\bgroup\s+([a-zA-Z0-9_]+)\s*(?:"([^"]*)")?\s*((?:@\{[^}]*\}|[^{])*)\{/gi;
     let groupBlockMatch: RegExpExecArray | null;
-    while ((groupBlockMatch = groupBlockRegex.exec(cleanSource)) !== null) {
+    while ((groupBlockMatch = groupBlockHeaderRegex.exec(cleanSource)) !== null) {
       const id = groupBlockMatch[1];
       const name = groupBlockMatch[2] || id;
       const attrStr = groupBlockMatch[3] || '';
-      const groupBody = groupBlockMatch[4] || '';
+      const bodyStartIdx = groupBlockMatch.index + groupBlockMatch[0].length;
+      let braceDepth = 1;
+      let cursor = bodyStartIdx;
+      let inQuotes = false;
+      while (cursor < cleanSource.length && braceDepth > 0) {
+        const ch = cleanSource[cursor];
+        if (ch === '"' && cleanSource[cursor - 1] !== '\\') {
+          inQuotes = !inQuotes;
+        } else if (!inQuotes) {
+          if (ch === '{') braceDepth++;
+          else if (ch === '}') braceDepth--;
+        }
+        cursor++;
+      }
+      const groupBody = cleanSource.slice(bodyStartIdx, Math.max(bodyStartIdx, cursor - 1));
+      groupBlockHeaderRegex.lastIndex = cursor;
       if (groups.some((g) => g.id === id)) continue;
 
       const { fxNames, fxChain } = this.parseFXChainFromAttributes(attrStr);
@@ -1844,7 +2097,7 @@ export class DocumentParser {
         } else if (/^measure\s+(\d+)/i.test(targetRaw)) {
           const mNum = Math.max(1, parseInt(targetRaw.replace(/^measure\s+/i, ''), 10));
           const stW = (mNum - 1) * (measureCapacity.numerator / measureCapacity.denominator);
-          cues.push({ id, name, atWhole: stW, atSeconds: stW * secPerWhole });
+          cues.push({ id, name, measureNumber: mNum, atWhole: stW, atSeconds: stW * secPerWhole });
           locators.push({ id, name, measureNumber: mNum, startWhole: stW });
         } else {
           const atSec = parseChronometricLiteralToSeconds(targetRaw) ?? 0;
@@ -1899,7 +2152,7 @@ export class DocumentParser {
 
     const measureHeaderRegex = /\bmeasure\s+(\d+)(?:\s*-\s*(\d+))?\s*\{/gi;
     let measureMatch: RegExpExecArray | null;
-    let currentScoreTime = { numerator: 0, denominator: 1 };
+    const measureBlocks: Array<{ startNum: number; endNum: number; body: string }> = [];
 
     while ((measureMatch = measureHeaderRegex.exec(cleanSource)) !== null) {
       const startNum = parseInt(measureMatch[1], 10);
@@ -1922,6 +2175,20 @@ export class DocumentParser {
 
       const measureBody = cleanSource.slice(bodyStartIdx, cursor - 1);
       measureHeaderRegex.lastIndex = cursor;
+      measureBlocks.push({ startNum, endNum, body: measureBody });
+    }
+
+    const measureStartWholeMap = new Map<number, number>();
+    let currentScoreTime = { numerator: 0, denominator: 1 };
+    const cmpFrac = (
+      a: { numerator: number; denominator: number },
+      b: { numerator: number; denominator: number }
+    ) => a.numerator * b.denominator - b.numerator * a.denominator;
+
+    for (let blockIdx = 0; blockIdx < measureBlocks.length; blockIdx++) {
+      const { startNum, endNum, body: measureBody } = measureBlocks[blockIdx];
+      const nextStartNum =
+        blockIdx + 1 < measureBlocks.length ? measureBlocks[blockIdx + 1].startNum : null;
 
       const measureMetaMatch = measureBody.match(/\bmeta\s*@\{([^}]*)\}/i);
       if (measureMetaMatch) {
@@ -1935,44 +2202,58 @@ export class DocumentParser {
         }
       }
 
-      // Join wrapped multi-line note continuations inside measureBody (outside <[...]> and {...})
-      const rawBodyLines = measureBody.split(/\r?\n/);
-      const normalizedBodyLines: string[] = [];
-      let bracketBalance = 0;
-      for (const rawLine of rawBodyLines) {
-        const trimmed = rawLine.trim();
-        if (!trimmed) {
-          normalizedBodyLines.push(rawLine);
-          continue;
-        }
-        const isDirectiveOrTrack =
-          /^(?:meta\b|locator\b|cue\b|[a-zA-Z0-9_]+[ \t]*:)/i.test(trimmed);
-        if (
-          bracketBalance === 0 &&
-          !isDirectiveOrTrack &&
-          normalizedBodyLines.length > 0 &&
-          /^[ \t]*[a-zA-Z0-9_]+[ \t]*:/.test(normalizedBodyLines[normalizedBodyLines.length - 1])
-        ) {
-          normalizedBodyLines[normalizedBodyLines.length - 1] += ' ' + trimmed;
-        } else {
-          normalizedBodyLines.push(rawLine);
-        }
-        for (let ci = 0; ci < trimmed.length; ci++) {
-          const ch = trimmed[ci];
-          if (ch === '{' || (ch === '<' && trimmed[ci + 1] === '[')) bracketBalance++;
-          else if (ch === '}' || (ch === ']' && trimmed[ci + 1] === '>')) {
-            bracketBalance = Math.max(0, bracketBalance - 1);
-          }
-        }
-      }
-      const normalizedMeasureBody = normalizedBodyLines.join('\n');
+      // Join wrapped multi-line note continuations & multiline blocks onto owning track lines
+      const normalizedMeasureBody = this.foldMultilineTrackBody(measureBody);
 
       for (let mNum = startNum; mNum <= endNum; mNum++) {
         const measureStartTime = { ...currentScoreTime };
         let maxVoiceDurationInMeasure = { ...measureCapacity };
-        let hasCanonicalCapacityTrack = false;
+        let hasCanonicalAnchorTrack = false;
+        let hasAllocatedMultiBarTrack = false;
 
-        const assignmentRegex = /^[ \t]*([a-zA-Z0-9_]+)[ \t]*:[ \t]*(<\[[\s\S]*?\]>|\{[\s\S]*?\}|[^\r\n]*)$/gm;
+        const headerGapBars =
+          mNum === endNum && nextStartNum !== null && nextStartNum > endNum
+            ? nextStartNum - endNum
+            : null;
+        const allocatedDuration =
+          headerGapBars !== null && headerGapBars >= 2
+            ? {
+                numerator: measureCapacity.numerator * headerGapBars,
+                denominator: measureCapacity.denominator,
+              }
+            : null;
+
+        const recordVoiceDuration = (
+          emittedEvents: AtomicEvent[],
+          totalDuration: { numerator: number; denominator: number }
+        ) => {
+          const isAnchorVoice = emittedEvents.some(
+            (e) => e.pitch && !e.pitch.isRest && !e.pitch.isSpacer
+          );
+          if (
+            isAnchorVoice &&
+            totalDuration.numerator * measureCapacity.denominator ===
+              measureCapacity.numerator * totalDuration.denominator
+          ) {
+            hasCanonicalAnchorTrack = true;
+          }
+          if (
+            allocatedDuration &&
+            totalDuration.numerator * allocatedDuration.denominator ===
+              allocatedDuration.numerator * totalDuration.denominator
+          ) {
+            hasAllocatedMultiBarTrack = true;
+          }
+          if (
+            totalDuration.numerator * maxVoiceDurationInMeasure.denominator >
+            maxVoiceDurationInMeasure.numerator * totalDuration.denominator
+          ) {
+            maxVoiceDurationInMeasure = totalDuration;
+          }
+        };
+
+        const assignmentRegex =
+          /^[ \t]*([a-zA-Z0-9_]+)[ \t]*:(?:[ \t]+|(?=<\[|\{|$))(<\[[\s\S]*?\]>|\{[\s\S]*?\}|[^\r\n]*)$/gm;
         let assignMatch: RegExpExecArray | null;
 
         while ((assignMatch = assignmentRegex.exec(normalizedMeasureBody)) !== null) {
@@ -2015,18 +2296,7 @@ export class DocumentParser {
                 }
               );
               allEvents.push(...events);
-              if (
-                totalDuration.numerator * measureCapacity.denominator ===
-                measureCapacity.numerator * totalDuration.denominator
-              ) {
-                hasCanonicalCapacityTrack = true;
-              }
-              if (
-                totalDuration.numerator * maxVoiceDurationInMeasure.denominator >
-                maxVoiceDurationInMeasure.numerator * totalDuration.denominator
-              ) {
-                maxVoiceDurationInMeasure = totalDuration;
-              }
+              recordVoiceDuration(events, totalDuration);
             });
           } else {
             const cleanRhs = rhs.replace(/\|$/, '').trim();
@@ -2049,25 +2319,68 @@ export class DocumentParser {
               }
             );
             allEvents.push(...events);
-            if (
-              totalDuration.numerator * measureCapacity.denominator ===
-              measureCapacity.numerator * totalDuration.denominator
-            ) {
-              hasCanonicalCapacityTrack = true;
-            }
-            if (
-              totalDuration.numerator * maxVoiceDurationInMeasure.denominator >
-              maxVoiceDurationInMeasure.numerator * totalDuration.denominator
-            ) {
-              maxVoiceDurationInMeasure = totalDuration;
-            }
+            recordVoiceDuration(events, totalDuration);
           }
         }
 
-        const effectiveMeasureAdvance = hasCanonicalCapacityTrack
-          ? measureCapacity
-          : maxVoiceDurationInMeasure;
+        const isExactMultiBarMacro =
+          cmpFrac(maxVoiceDurationInMeasure, measureCapacity) > 0 &&
+          (maxVoiceDurationInMeasure.numerator * measureCapacity.denominator) %
+            (measureCapacity.numerator * maxVoiceDurationInMeasure.denominator) ===
+            0;
+
+        let effectiveMeasureAdvance: { numerator: number; denominator: number };
+        if (allocatedDuration !== null) {
+          // Case A: Spaced header (e.g. measure 21 -> measure 29, headerGapBars = 8)
+          // Never collapse to 1 bar; ignore fractional overfills (Veto P-10)
+          effectiveMeasureAdvance =
+            cmpFrac(maxVoiceDurationInMeasure, allocatedDuration) > 0 &&
+            isExactMultiBarMacro &&
+            !hasAllocatedMultiBarTrack &&
+            !hasCanonicalAnchorTrack
+              ? maxVoiceDurationInMeasure
+              : allocatedDuration;
+        } else if (startNum === endNum && nextStartNum === null) {
+          // Case B: Final single-measure block (Veto P-10: range blocks use Case C uniformly)
+          if (isExactMultiBarMacro) {
+            effectiveMeasureAdvance = maxVoiceDurationInMeasure;
+          } else if (hasCanonicalAnchorTrack) {
+            effectiveMeasureAdvance = measureCapacity;
+          } else {
+            effectiveMeasureAdvance = maxVoiceDurationInMeasure;
+          }
+        } else {
+          // Case C: Consecutive single-bar measure or range block
+          if (isExactMultiBarMacro && !hasCanonicalAnchorTrack) {
+            effectiveMeasureAdvance = maxVoiceDurationInMeasure;
+          } else if (hasCanonicalAnchorTrack) {
+            effectiveMeasureAdvance = measureCapacity;
+          } else {
+            effectiveMeasureAdvance = maxVoiceDurationInMeasure;
+          }
+        }
+
+        measureStartWholeMap.set(
+          mNum,
+          measureStartTime.numerator / Math.max(1, measureStartTime.denominator)
+        );
         currentScoreTime = this.addFractions(measureStartTime, effectiveMeasureAdvance);
+      }
+    }
+
+    // Reconcile measure-based locators & cues against exact measureStartWholeMap (Veto P-10)
+    if (measureStartWholeMap.size > 0) {
+      const secPerWholeBase = 240 / Math.max(20, meta.tempo || 120);
+      for (const loc of locators) {
+        if (measureStartWholeMap.has(loc.measureNumber)) {
+          loc.startWhole = measureStartWholeMap.get(loc.measureNumber)!;
+        }
+      }
+      for (const cue of cues) {
+        if (cue.measureNumber !== undefined && measureStartWholeMap.has(cue.measureNumber)) {
+          cue.atWhole = measureStartWholeMap.get(cue.measureNumber)!;
+          cue.atSeconds = cue.atWhole * secPerWholeBase;
+        }
       }
     }
 
@@ -2248,10 +2561,12 @@ export class DocumentParser {
       }
 
       let maxSceneDuration = { ...measureCapacity };
-      const assignmentRegex = /^[ \t]*([a-zA-Z0-9_]+)[ \t]*:[ \t]*(<\[[\s\S]*?\]>|\{[\s\S]*?\}|[^\r\n]*)$/gm;
+      const normalizedSceneBody = this.foldMultilineTrackBody(sceneBody);
+      const assignmentRegex =
+        /^[ \t]*([a-zA-Z0-9_]+)[ \t]*:(?:[ \t]+|(?=<\[|\{|$))(<\[[\s\S]*?\]>|\{[\s\S]*?\}|[^\r\n]*)$/gm;
       let assignMatch: RegExpExecArray | null;
 
-      while ((assignMatch = assignmentRegex.exec(sceneBody)) !== null) {
+      while ((assignMatch = assignmentRegex.exec(normalizedSceneBody)) !== null) {
         const trackId = assignMatch[1].trim();
         if (trackId.toLowerCase() === 'meta') continue;
         let rhs = assignMatch[2].trim();
@@ -2390,9 +2705,13 @@ export class DocumentParser {
     scenes.sort((a, b) => a.index - b.index);
     locators.sort((a, b) => a.startWhole - b.startWhole);
 
+    // Veto P-05: attach exact CRLF source locations BEFORE merging ties
+    this.attachSourceLocations(spanSource, allEvents);
     const mergedEvents = this.mergeTiedEvents(allEvents);
-    ContinuousSynthEngine.linkPolyphonicChordGlides(mergedEvents);
-    this.attachSourceLocations(sanitized, mergedEvents);
+    const glideCandidates = mergedEvents.filter(
+      (ev) => !(ev.physics?.portamento && ev.style !== 'synth')
+    );
+    ContinuousSynthEngine.linkPolyphonicChordGlides(glideCandidates);
     const automationLanes = compileAutomationLanes(mergedEvents);
 
     return {
@@ -2411,64 +2730,597 @@ export class DocumentParser {
   }
 
   /**
-   * Maps each compiled AtomicEvent to its exact 1-based `(line, col)` coordinates in `rawSource`
-   * by scoping lookup to the event's `measure N { ... }` block and `trackId:` line, ignoring `%%`
-   * and `//` comments, and advancing the line cursor past rests (`r:...`) so subsequent notes on
-   * the same line resolve to their exact column.
+   * O(S + L + E) CRLF-exact source-span indexer (Vetoes P-02..P-06).
+   * Preserves exact raw `\r\n` character offsets, partitions lines per `(measure, trackId)` in one
+   * pass, lazily tokenizes each track slice once (splitting polyphonic `<[ ... ]>` / `{ ... }`
+   * delimiters and fused tokens), and binds events via binary search without cross-track leaks.
    */
   private attachSourceLocations(rawSource: string, events: AtomicEvent[]): void {
     if (!rawSource || events.length === 0) return;
 
-    const normalizedSource = rawSource.replace(/\r\n?/g, '\n');
-    const lines = normalizedSource.split('\n');
-    const lineStarts: number[] = [0];
-    for (let i = 0; i < normalizedSource.length; i++) {
-      if (normalizedSource[i] === '\n') {
-        lineStarts.push(i + 1);
+    // Stage 1: Raw-offset line table (preserving exact CRLF byte offsets) + quote-aware comment strip
+    const lines: string[] = [];
+    const lineStarts: number[] = [];
+    const strippedLines: string[] = [];
+    let lineStart = 0;
+
+    for (let i = 0; i <= rawSource.length; i++) {
+      const ch = i < rawSource.length ? rawSource.charCodeAt(i) : 10;
+      if (ch === 10 || i === rawSource.length) {
+        const end = i > lineStart && rawSource.charCodeAt(i - 1) === 13 ? i - 1 : i;
+        const lineText = rawSource.slice(lineStart, end);
+        lineStarts.push(lineStart);
+        lines.push(lineText);
+
+        let cutIdx = lineText.length;
+        let inQuotes = false;
+        for (let c = 0; c < lineText.length; c++) {
+          const chStr = lineText[c];
+          if (chStr === '"' && lineText[c - 1] !== '\\') {
+            inQuotes = !inQuotes;
+          } else if (!inQuotes && c + 1 < lineText.length) {
+            if (
+              (chStr === '%' && lineText[c + 1] === '%') ||
+              (chStr === '/' && lineText[c + 1] === '/')
+            ) {
+              cutIdx = c;
+              break;
+            }
+          }
+        }
+        strippedLines.push(cutIdx === lineText.length ? lineText : lineText.slice(0, cutIdx));
+        lineStart = i + 1;
       }
     }
 
-    const stripLineComment = (lineStr: string): string => {
-      const pct = lineStr.indexOf('%%');
-      const sl = lineStr.indexOf('//');
-      if (pct !== -1 && sl !== -1) return lineStr.slice(0, Math.min(pct, sl));
-      if (pct !== -1) return lineStr.slice(0, pct);
-      if (sl !== -1) return lineStr.slice(0, sl);
-      return lineStr;
+    interface TrackLineSlice {
+      lineIdx: number;
+      colStart: number;
+      text: string;
+    }
+
+    const measureTrackSlices = new Map<number, Map<string, TrackLineSlice[]>>();
+    const globalTrackSlices = new Map<string, TrackLineSlice[]>();
+
+    const updatePolyDepth = (segment: string, initialDepth: number): number => {
+      let depth = initialDepth;
+      let inQuotes = false;
+      let parenDepth = 0;
+      let dictDepth = 0;
+      for (let k = 0; k < segment.length; k++) {
+        const ch = segment[k];
+        if (ch === '"' && segment[k - 1] !== '\\') {
+          inQuotes = !inQuotes;
+          continue;
+        }
+        if (inQuotes) continue;
+        if (ch === '(') {
+          parenDepth++;
+        } else if (ch === ')') {
+          parenDepth = Math.max(0, parenDepth - 1);
+        } else if (parenDepth === 0) {
+          if (ch === '@' && segment[k + 1] === '{') {
+            dictDepth++;
+            k++;
+          } else if (dictDepth > 0 && ch === '{') {
+            dictDepth++;
+          } else if (dictDepth > 0 && ch === '}') {
+            dictDepth--;
+          } else if (ch === '<' && segment[k + 1] === '[') {
+            depth++;
+            k++;
+          } else if (ch === ']' && segment[k + 1] === '>') {
+            depth = Math.max(0, depth - 1);
+            k++;
+          } else if (ch === '{') {
+            depth++;
+          } else if (ch === '}') {
+            depth = Math.max(0, depth - 1);
+          }
+        }
+      }
+      return depth;
     };
 
-    // Index the start and end line numbers (0-based) for each `measure N` block
-    const measureLineBounds = new Map<number, { startLineIdx: number; endLineIdx: number }>();
-    const measureHeaderLineRegex = /^\s*measure\s+(\d+)(?:\s*-\s*(\d+))?\s*\{/i;
-
-    for (let i = 0; i < lines.length; i++) {
-      const cleanLine = stripLineComment(lines[i]);
-      const m = cleanLine.match(measureHeaderLineRegex);
-      if (!m) continue;
-      const startM = parseInt(m[1], 10);
-      const endM = m[2] ? parseInt(m[2], 10) : startM;
-
-      let braceDepth = 0;
-      let endIdx = lines.length - 1;
-      for (let j = i; j < lines.length; j++) {
-        const cl = stripLineComment(lines[j]);
-        for (let c = 0; c < cl.length; c++) {
-          if (cl[c] === '{') braceDepth++;
-          else if (cl[c] === '}') braceDepth--;
+    const countUnquotedBraces = (line: string): number => {
+      let delta = 0;
+      let inQuotes = false;
+      for (let c = 0; c < line.length; c++) {
+        const ch = line[c];
+        if (ch === '"' && line[c - 1] !== '\\') {
+          inQuotes = !inQuotes;
+        } else if (!inQuotes) {
+          if (ch === '{') delta++;
+          else if (ch === '}') delta--;
         }
-        if (j > i && braceDepth <= 0) {
-          endIdx = j;
-          break;
+      }
+      return delta;
+    };
+
+    const pushSlice = (map: Map<string, TrackLineSlice[]>, key: string, slice: TrackLineSlice) => {
+      let arr = map.get(key);
+      if (!arr) {
+        arr = [];
+        map.set(key, arr);
+      }
+      arr.push(slice);
+    };
+
+    // Stage 2: Single-pass balanced-brace measure & track partitioning
+    const measureHeaderLineRegex = /^\s*measure\s+(\d+)(?:\s*-\s*(\d+))?\s*\{/i;
+    const skipBlockStartRegex = /^\s*(?:meta\s*@\{|macro\b|groove\b|\$[a-zA-Z0-9_]+\s*=?\s*\{)/i;
+    const trackAssignRegex = /^([ \t]*)([a-zA-Z0-9_]+)[ \t]*:(?:[ \t]+|(?=<\[|\{|$))/;
+    const reservedMeasureKeywords = new Set(['meta', 'locator', 'cue', 'measure']);
+    const reservedGlobalKeywords = new Set([
+      'def',
+      'def_return',
+      'return',
+      'meta',
+      'var',
+      'macro',
+      'group',
+      'locator',
+      'groove',
+      'cue',
+      'scene',
+      'clip',
+      'tenuto',
+      'measure',
+      'flow',
+      'timeline',
+      'loop',
+      'box',
+    ]);
+
+    let skipBlockDepth = 0;
+    let currentGlobalTrackId: string | null = null;
+    let globalPolyDepth = 0;
+
+    for (let i = 0; i < strippedLines.length; i++) {
+      const cleanLine = strippedLines[i];
+
+      if (skipBlockDepth > 0) {
+        skipBlockDepth = Math.max(0, skipBlockDepth + countUnquotedBraces(cleanLine));
+        continue;
+      }
+
+      const m = cleanLine.match(measureHeaderLineRegex);
+      if (m) {
+        currentGlobalTrackId = null;
+        globalPolyDepth = 0;
+        const startM = parseInt(m[1], 10);
+        const endM = m[2] ? parseInt(m[2], 10) : startM;
+
+        let braceDepth = 0;
+        let endIdx = strippedLines.length - 1;
+        for (let j = i; j < strippedLines.length; j++) {
+          braceDepth += countUnquotedBraces(strippedLines[j]);
+          if (j >= i && braceDepth <= 0) {
+            endIdx = j;
+            break;
+          }
+        }
+
+        const trackMap = new Map<string, TrackLineSlice[]>();
+        let currentTrackId: string | null = null;
+        let polyDepth = 0;
+
+        for (let j = i; j <= endIdx; j++) {
+          let lineContent = strippedLines[j];
+          let sliceOffset = 0;
+
+          if (j === i) {
+            const openBrace = lineContent.indexOf('{');
+            if (openBrace !== -1) {
+              sliceOffset = openBrace + 1;
+              lineContent = lineContent.slice(openBrace + 1);
+            }
+          }
+          if (j === endIdx) {
+            const closeBrace = lineContent.lastIndexOf('}');
+            if (closeBrace !== -1) {
+              lineContent = lineContent.slice(0, closeBrace);
+            }
+          }
+
+          if (!lineContent.trim()) continue;
+
+          if (polyDepth === 0) {
+            const tm = lineContent.match(trackAssignRegex);
+            if (tm) {
+              const kw = tm[2].toLowerCase();
+              if (reservedMeasureKeywords.has(kw)) {
+                currentTrackId = null;
+                continue;
+              }
+              currentTrackId = kw;
+              const rest = lineContent.slice(tm[0].length);
+              pushSlice(trackMap, currentTrackId, {
+                lineIdx: j,
+                colStart: sliceOffset + tm[0].length,
+                text: rest,
+              });
+              polyDepth = updatePolyDepth(rest, 0);
+              continue;
+            }
+          }
+
+          if (
+            currentTrackId !== null &&
+            !(polyDepth === 0 && /^\s*(?:meta|locator|cue)\b/i.test(lineContent))
+          ) {
+            pushSlice(trackMap, currentTrackId, {
+              lineIdx: j,
+              colStart: sliceOffset,
+              text: lineContent,
+            });
+            polyDepth = updatePolyDepth(lineContent, polyDepth);
+          }
+        }
+
+        for (let mNum = startM; mNum <= endM; mNum++) {
+          measureTrackSlices.set(mNum, trackMap);
+        }
+
+        i = endIdx;
+        continue;
+      }
+
+      // Skip top-level `meta @{...}`, `macro ... {...}`, `groove ... @{...}` bodies (Veto P-06)
+      if (skipBlockStartRegex.test(cleanLine)) {
+        currentGlobalTrackId = null;
+        globalPolyDepth = 0;
+        const delta = countUnquotedBraces(cleanLine);
+        if (delta > 0) skipBlockDepth = delta;
+        continue;
+      }
+
+      if (globalPolyDepth === 0) {
+        const gMatch = cleanLine.match(trackAssignRegex);
+        if (gMatch) {
+          const kw = gMatch[2].toLowerCase();
+          if (!reservedGlobalKeywords.has(kw)) {
+            currentGlobalTrackId = kw;
+            const rest = cleanLine.slice(gMatch[0].length);
+            pushSlice(globalTrackSlices, kw, {
+              lineIdx: i,
+              colStart: gMatch[0].length,
+              text: rest,
+            });
+            globalPolyDepth = updatePolyDepth(rest, 0);
+          } else {
+            currentGlobalTrackId = null;
+          }
+          continue;
         }
       }
 
-      for (let mNum = startM; mNum <= endM; mNum++) {
-        measureLineBounds.set(mNum, { startLineIdx: i, endLineIdx: endIdx });
+      if (currentGlobalTrackId !== null) {
+        const trimmedGlobal = cleanLine.trim();
+        if (!trimmedGlobal) continue;
+        if (
+          globalPolyDepth === 0 &&
+          (/^\s*(?:def|def_return|return|meta|var|macro|group|locator|groove|cue|scene|clip|tenuto|measure|flow|timeline|loop|box)\b/i.test(
+            cleanLine
+          ) ||
+            trimmedGlobal === '}')
+        ) {
+          currentGlobalTrackId = null;
+          continue;
+        }
+        const closeBraceIdx = globalPolyDepth === 0 ? cleanLine.lastIndexOf('}') : -1;
+        if (closeBraceIdx !== -1 && cleanLine.slice(closeBraceIdx + 1).trim() === '') {
+          const beforeBrace = cleanLine.slice(0, closeBraceIdx);
+          if (beforeBrace.trim()) {
+            pushSlice(globalTrackSlices, currentGlobalTrackId, {
+              lineIdx: i,
+              colStart: 0,
+              text: beforeBrace,
+            });
+          }
+          currentGlobalTrackId = null;
+        } else {
+          pushSlice(globalTrackSlices, currentGlobalTrackId, {
+            lineIdx: i,
+            colStart: 0,
+            text: cleanLine,
+          });
+          globalPolyDepth = updatePolyDepth(cleanLine, globalPolyDepth);
+        }
       }
     }
 
-    // Track cursor position per (measureNumber, trackId)
-    const cursors = new Map<string, { lineIdx: number; colIdx: number }>();
+    if (measureTrackSlices.size === 0) {
+      for (let i = 0; i < strippedLines.length; i++) {
+        if (strippedLines[i].trim()) {
+          pushSlice(globalTrackSlices, '__sketch__', {
+            lineIdx: i,
+            colStart: 0,
+            text: strippedLines[i],
+          });
+        }
+      }
+    }
+
+    // Stage 3: Lazy per-(measure, track) token indexing & O(log k) binary-search attachment
+    interface IndexedTokenSpan {
+      token: string;
+      lineIdx: number;
+      colIdx: number;
+      offset: number;
+      voiceId: string | null;
+    }
+    interface TrackTokenIndex {
+      tokens: IndexedTokenSpan[];
+      byText: Map<string, number[]>;
+    }
+
+    const tokenIndexCache = new Map<string, TrackTokenIndex>();
+
+    const buildTrackTokenIndex = (slices: TrackLineSlice[]): TrackTokenIndex => {
+      const tokens: IndexedTokenSpan[] = [];
+      const byText = new Map<string, number[]>();
+
+      const addSpan = (
+        tokText: string,
+        lineIdx: number,
+        colIdx: number,
+        voiceId: string | null
+      ) => {
+        if (!tokText) return;
+        const offset = (lineStarts[lineIdx] ?? 0) + colIdx;
+        const idx = tokens.length;
+        tokens.push({ token: tokText, lineIdx, colIdx, offset, voiceId });
+        const pushKey = (key: string) => {
+          let arr = byText.get(key);
+          if (!arr) {
+            arr = [];
+            byText.set(key, arr);
+          }
+          arr.push(idx);
+        };
+        pushKey(tokText);
+        if (tokText.endsWith('~') && tokText.length > 1) {
+          pushKey(tokText.slice(0, -1));
+        }
+      };
+
+      const emitRawSpan = (
+        rawText: string,
+        lineIdx: number,
+        colIdx: number,
+        voiceId: string | null
+      ) => {
+        let tok = rawText;
+        let col = colIdx;
+        while (tok.startsWith('<(') && tok.length > 2) {
+          tok = tok.slice(2);
+          col += 2;
+        }
+        while (tok.endsWith(')>') && tok.length > 2) {
+          tok = tok.slice(0, -2);
+        }
+        if (!tok) return;
+
+        const isEuclidParens =
+          /^\(([^()\s]+)\):(\d+)\/(\d+)(?::(\d+\.?))?((?:\.[a-zA-Z_].*)?)$/.test(tok);
+        const tupletMatch = !isEuclidParens
+          ? tok.match(/^\((.+)\):(\d+)\/(\d+)((?:\.[a-zA-Z_].*)?)$/)
+          : null;
+        if (tupletMatch) {
+          const innerStream = tupletMatch[1];
+          const innerBaseCol = col + 1;
+          let iStart = -1;
+          let iBracket = 0;
+          let iParen = 0;
+          let iBrace = 0;
+          let iQuotes = false;
+          const flushInner = (endPos: number) => {
+            if (iStart === -1) return;
+            const innerTok = innerStream.slice(iStart, endPos);
+            const innerCol = innerBaseCol + iStart;
+            iStart = -1;
+            if (innerTok) {
+              emitRawSpan(innerTok, lineIdx, innerCol, voiceId);
+            }
+          };
+          for (let k = 0; k < innerStream.length; k++) {
+            const c = innerStream[k];
+            if (c === '"' && innerStream[k - 1] !== '\\') iQuotes = !iQuotes;
+            if (!iQuotes) {
+              if (c === '[') iBracket++;
+              else if (c === ']') iBracket = Math.max(0, iBracket - 1);
+              else if (c === '(' && innerStream[k - 1] !== '<') iParen++;
+              else if (c === ')' && innerStream[k + 1] !== '>') iParen = Math.max(0, iParen - 1);
+              else if (c === '{') iBrace++;
+              else if (c === '}') iBrace = Math.max(0, iBrace - 1);
+            }
+            if (/\s/.test(c) && !iQuotes && iBracket === 0 && iParen === 0 && iBrace === 0) {
+              flushInner(k);
+            } else if (iStart === -1) {
+              iStart = k;
+            }
+          }
+          flushInner(innerStream.length);
+          return;
+        }
+
+        const fused = tok.match(DocumentParser.FUSED_TOKEN_REGEX);
+        if (fused) {
+          addSpan(fused[1], lineIdx, col, voiceId);
+          addSpan(fused[2], lineIdx, col + fused[1].length, voiceId);
+        } else {
+          addSpan(tok, lineIdx, col, voiceId);
+        }
+      };
+
+      let polyStack = 0;
+      let transformBraceDepth = 0;
+      let voiceOrdinal = 1;
+      let currentVoiceId: string | null = null;
+
+      for (const slice of slices) {
+        const text = slice.text;
+        let tokStart = -1;
+        let inQuotes = false;
+        let parenDepth = 0;
+        let bracketDepth = 0;
+        let dictDepth = 0;
+
+        const flushToken = (endPos: number) => {
+          if (tokStart === -1) return;
+          const raw = text.slice(tokStart, endPos);
+          const col = slice.colStart + tokStart;
+          tokStart = -1;
+          if (!raw) return;
+
+          if (polyStack > 0 && /^[a-zA-Z0-9_]+:$/.test(raw)) {
+            currentVoiceId = raw.slice(0, -1);
+            return;
+          }
+
+          emitRawSpan(raw, slice.lineIdx, col, polyStack > 0 ? currentVoiceId : null);
+        };
+
+        for (let p = 0; p < text.length; p++) {
+          const ch = text[p];
+          if (ch === '"' && text[p - 1] !== '\\') {
+            if (transformBraceDepth === 0 && tokStart === -1) tokStart = p;
+            inQuotes = !inQuotes;
+            continue;
+          }
+          if (inQuotes) continue;
+
+          if (transformBraceDepth > 0) {
+            if (ch === '{') {
+              transformBraceDepth++;
+            } else if (ch === '}') {
+              transformBraceDepth--;
+            }
+            continue;
+          }
+
+          if (parenDepth === 0 && bracketDepth === 0 && dictDepth === 0) {
+            // Polyphonic container delimiters `<[`, `]>`, `|`, and non-`@` `{`/`}`
+            if (ch === '<' && text[p + 1] === '[') {
+              flushToken(p);
+              polyStack++;
+              if (polyStack === 1) {
+                voiceOrdinal = 1;
+                currentVoiceId = 'v1';
+              }
+              p++;
+              continue;
+            }
+            if (ch === ']' && text[p + 1] === '>') {
+              flushToken(p);
+              polyStack = Math.max(0, polyStack - 1);
+              if (polyStack === 0) currentVoiceId = null;
+              p++;
+              continue;
+            }
+            if (ch === '|') {
+              flushToken(p);
+              if (polyStack > 0) {
+                voiceOrdinal++;
+                currentVoiceId = `v${voiceOrdinal}`;
+              }
+              continue;
+            }
+            if (ch === '{' && text[p - 1] !== '@') {
+              flushToken(p);
+              const prev1 = tokens.length >= 1 ? tokens[tokens.length - 1].token : '';
+              const prev2 = tokens.length >= 2 ? tokens[tokens.length - 2].token.toLowerCase() : '';
+              const isTransformBlock =
+                prev1.toLowerCase() === 'rev' ||
+                ((prev2 === 'repeat' || prev2 === 'fast' || prev2 === 'slow') &&
+                  /^\d+(?:\.\d+)?$/.test(prev1));
+              if (isTransformBlock) {
+                transformBraceDepth = 1;
+              } else {
+                polyStack++;
+                if (polyStack === 1) {
+                  voiceOrdinal = 1;
+                  currentVoiceId = 'v1';
+                }
+              }
+              continue;
+            }
+            if (ch === '}') {
+              flushToken(p);
+              polyStack = Math.max(0, polyStack - 1);
+              if (polyStack === 0) currentVoiceId = null;
+              continue;
+            }
+            if (ch === ' ' || ch === '\t') {
+              flushToken(p);
+              continue;
+            }
+          }
+
+          if (tokStart === -1) tokStart = p;
+
+          if (ch === '@' && text[p + 1] === '{') {
+            dictDepth++;
+            p++;
+          } else if (dictDepth > 0 && ch === '{') {
+            dictDepth++;
+          } else if (dictDepth > 0 && ch === '}') {
+            dictDepth--;
+          } else if (ch === '(' && text[p - 1] !== '<') {
+            parenDepth++;
+          } else if (ch === ')' && text[p + 1] !== '>') {
+            parenDepth = Math.max(0, parenDepth - 1);
+          } else if (ch === '[') {
+            bracketDepth++;
+          } else if (ch === ']') {
+            bracketDepth = Math.max(0, bracketDepth - 1);
+          }
+        }
+
+        flushToken(text.length);
+      }
+
+      return { tokens, byText };
+    };
+
+    const getTokenIndex = (
+      mNum: number,
+      tIdLower: string,
+      containerType?: AtomicEvent['containerType']
+    ): TrackTokenIndex | null => {
+      const mSlices = measureTrackSlices.get(mNum)?.get(tIdLower);
+      if (mSlices && mSlices.length > 0) {
+        const cacheKey = `m::${mNum}::${tIdLower}`;
+        let idx = tokenIndexCache.get(cacheKey);
+        if (!idx) {
+          idx = buildTrackTokenIndex(mSlices);
+          tokenIndexCache.set(cacheKey, idx);
+        }
+        return idx;
+      }
+
+      if (measureTrackSlices.size === 0 || (containerType && containerType !== 'measure')) {
+        const gSlices = globalTrackSlices.get(tIdLower) ?? globalTrackSlices.get('__sketch__');
+        if (gSlices && gSlices.length > 0) {
+          const cacheKey = globalTrackSlices.has(tIdLower) ? `g::${tIdLower}` : 'g::__sketch__';
+          let idx = tokenIndexCache.get(cacheKey);
+          if (!idx) {
+            idx = buildTrackTokenIndex(gSlices);
+            tokenIndexCache.set(cacheKey, idx);
+          }
+          return idx;
+        }
+      }
+
+      return null;
+    };
+
+    const cursorPositions = new Map<string, number>();
+    const groupSpans = new Map<
+      number,
+      { rawToken: string; line: number; col: number; offset: number; endOffset: number }
+    >();
     const lastChordSpan = new Map<
       string,
       { rawToken: string; startWhole: number; line: number; col: number; offset: number }
@@ -2476,16 +3328,29 @@ export class DocumentParser {
 
     for (const ev of events) {
       const tokenStr = ev.rawToken;
-      if (!tokenStr) continue;
+      if (!tokenStr || ev.fromMacro) continue;
+
+      const groupId = this.eventSourceGroupIds.get(ev);
+      if (groupId !== undefined) {
+        const cached = groupSpans.get(groupId);
+        if (cached && cached.rawToken === tokenStr) {
+          ev.line = cached.line;
+          ev.col = cached.col;
+          ev.sourceStartOffset = cached.offset;
+          ev.sourceEndOffset = cached.endOffset;
+          continue;
+        }
+      }
 
       const mNum = ev.measureNumber || 1;
-      const tId = ev.trackId || 'pno';
-      const cursorKey = `${mNum}::${tId}`;
+      const tIdLower = (ev.trackId || 'pno').toLowerCase();
+      const vId = ev.voiceId || 'v1';
+      const cursorKey = `${mNum}::${tIdLower}::${vId}`;
       const stWhole = ev.startTime
         ? ev.startTime.numerator / Math.max(1, ev.startTime.denominator)
         : 0;
 
-      // Simultaneous notes in a chord `[c4 e4 g4]:2` share the exact same source span
+      // Fallback simultaneous chord span reuse when no explicit token group id exists
       const prevChord = lastChordSpan.get(cursorKey);
       if (
         prevChord &&
@@ -2500,82 +3365,67 @@ export class DocumentParser {
         continue;
       }
 
-      const bounds = measureLineBounds.get(mNum) || {
-        startLineIdx: 0,
-        endLineIdx: lines.length - 1,
-      };
+      const index = getTokenIndex(mNum, tIdLower, ev.containerType);
+      if (!index) continue;
 
-      let cur = cursors.get(cursorKey);
-      if (!cur) {
-        const trackPrefixRegex = new RegExp(`^(\\s*${tId}\\s*:\\s*)`, 'i');
-        let foundTrackLine = bounds.startLineIdx;
-        let foundTrackCol = 0;
-        for (let lIdx = bounds.startLineIdx; lIdx <= bounds.endLineIdx; lIdx++) {
-          const codePart = stripLineComment(lines[lIdx]);
-          if (!codePart.trim()) continue;
-          const tm = codePart.match(trackPrefixRegex);
-          if (tm) {
-            foundTrackLine = lIdx;
-            foundTrackCol = tm[1].length;
-            break;
-          }
-        }
-        cur = { lineIdx: foundTrackLine, colIdx: foundTrackCol };
-        cursors.set(cursorKey, cur);
+      const indices = index.byText.get(tokenStr);
+      if (!indices || indices.length === 0) continue;
+
+      const cursorPos = cursorPositions.get(cursorKey) ?? 0;
+
+      // Binary search for first entry in `indices` >= `cursorPos`
+      let lo = 0;
+      let hi = indices.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (indices[mid] < cursorPos) lo = mid + 1;
+        else hi = mid;
       }
 
-      let matchedLineIdx = -1;
-      let matchedColIdx = -1;
-
-      for (let lIdx = cur.lineIdx; lIdx <= bounds.endLineIdx; lIdx++) {
-        const codePart = stripLineComment(lines[lIdx]);
-        const startSearchCol = lIdx === cur.lineIdx ? cur.colIdx : 0;
-        if (startSearchCol >= codePart.length) continue;
-
-        let probe = startSearchCol;
-        while (probe < codePart.length) {
-          const idx = codePart.indexOf(tokenStr, probe);
-          if (idx === -1) break;
-
-          const charBefore = idx > 0 ? codePart[idx - 1] : ' ';
-          const endIdx = idx + tokenStr.length;
-          const charAfter = endIdx < codePart.length ? codePart[endIdx] : ' ';
-          const validBefore = /[\s:{\[(|<>]/.test(charBefore);
-          const validAfter = /[\s|}\])>~]/.test(charAfter);
-
-          if (validBefore && validAfter) {
-            matchedLineIdx = lIdx;
-            matchedColIdx = idx;
-            break;
-          }
-          probe = idx + 1;
+      let matchedTokenIdx = -1;
+      let fallbackTokenIdx = -1;
+      for (let k = lo; k < indices.length; k++) {
+        const candIdx = indices[k];
+        if (fallbackTokenIdx === -1) fallbackTokenIdx = candIdx;
+        const spanVoice = index.tokens[candIdx].voiceId;
+        if (spanVoice === null || spanVoice === vId) {
+          matchedTokenIdx = candIdx;
+          break;
         }
+      }
+      if (matchedTokenIdx === -1) matchedTokenIdx = fallbackTokenIdx;
+      if (matchedTokenIdx === -1) continue;
 
-        if (matchedLineIdx !== -1) break;
+      const span = index.tokens[matchedTokenIdx];
+      const line1Based = span.lineIdx + 1;
+      const col1Based = span.colIdx + 1;
+      const endOffset = span.offset + tokenStr.length;
+
+      ev.line = line1Based;
+      ev.col = col1Based;
+      ev.sourceStartOffset = span.offset;
+      ev.sourceEndOffset = endOffset;
+
+      cursorPositions.set(cursorKey, matchedTokenIdx + 1);
+
+      if (groupId !== undefined) {
+        groupSpans.set(groupId, {
+          rawToken: tokenStr,
+          line: line1Based,
+          col: col1Based,
+          offset: span.offset,
+          endOffset,
+        });
       }
 
-      if (matchedLineIdx !== -1 && matchedColIdx !== -1) {
-        const line1Based = matchedLineIdx + 1;
-        const col1Based = matchedColIdx + 1;
-        const absOffset = (lineStarts[matchedLineIdx] ?? 0) + matchedColIdx;
-
-        ev.line = line1Based;
-        ev.col = col1Based;
-        ev.sourceStartOffset = absOffset;
-        ev.sourceEndOffset = absOffset + tokenStr.length;
-
-        cur.lineIdx = matchedLineIdx;
-        cur.colIdx = matchedColIdx + tokenStr.length;
-
-        if (tokenStr.startsWith('[')) {
-          lastChordSpan.set(cursorKey, {
-            rawToken: tokenStr,
-            startWhole: stWhole,
-            line: line1Based,
-            col: col1Based,
-            offset: absOffset,
-          });
-        }
+      if (tokenStr.startsWith('[')) {
+        lastChordSpan.set(cursorKey, {
+          rawToken: tokenStr,
+          startWhole: stWhole,
+          line: line1Based,
+          col: col1Based,
+          offset: span.offset,
+        });
       }
     }
   }
@@ -2665,8 +3515,219 @@ export class DocumentParser {
           ev.startTime.numerator * expectedStart.denominator;
 
         if (isContiguous) {
+          if (!prevTied.physics) prevTied.physics = { modifiers: [] };
+          const prevDurWhole =
+            prevTied.duration.numerator / Math.max(1, prevTied.duration.denominator);
+          const evDurWhole = ev.duration.numerator / Math.max(1, ev.duration.denominator);
+
+          if (!prevTied.physics.tiedSegments) {
+            prevTied.physics.tiedSegments = [
+              {
+                offsetWhole: 0,
+                durationWhole: prevDurWhole,
+                velocity: prevTied.physics.velocity ?? prevTied.velocity,
+                swell: prevTied.physics.swell,
+                startVelocity: prevTied.physics.startVelocity,
+                endVelocity: prevTied.physics.endVelocity,
+                dynamicAccent: prevTied.physics.dynamicAccent,
+                niente: prevTied.physics.niente,
+                expression: prevTied.physics.expression,
+                articulation: prevTied.physics.articulation,
+                mute: prevTied.physics.mute,
+                bowTechnique: prevTied.physics.bowTechnique,
+                vibrato: prevTied.physics.vibrato,
+                vibratoMode: prevTied.physics.vibratoMode,
+                tremolo: prevTied.physics.tremolo,
+                flutterTongue: prevTied.physics.flutterTongue,
+                harmonics: prevTied.physics.harmonics,
+                cutoff: prevTied.physics.cutoff,
+                detune: prevTied.physics.detune,
+              },
+            ];
+          }
+          prevTied.physics.tiedSegments.push({
+            offsetWhole: prevDurWhole,
+            durationWhole: evDurWhole,
+            velocity: ev.physics?.velocity ?? ev.velocity,
+            swell: ev.physics?.swell,
+            startVelocity: ev.physics?.startVelocity,
+            endVelocity: ev.physics?.endVelocity,
+            dynamicAccent: ev.physics?.dynamicAccent,
+            niente: ev.physics?.niente,
+            expression: ev.physics?.expression,
+            articulation: ev.physics?.articulation,
+            mute: ev.physics?.mute,
+            bowTechnique: ev.physics?.bowTechnique,
+            vibrato: ev.physics?.vibrato,
+            vibratoMode: ev.physics?.vibratoMode,
+            tremolo: ev.physics?.tremolo,
+            flutterTongue: ev.physics?.flutterTongue,
+            harmonics: ev.physics?.harmonics,
+            cutoff: ev.physics?.cutoff,
+            detune: ev.physics?.detune,
+          });
+
           prevTied.duration = this.addFractions(prevTied.duration, ev.duration);
-          if (ev.physics?.vibrato && prevTied.physics) prevTied.physics.vibrato = true;
+          if (
+            prevTied.durationChronoSec !== undefined &&
+            ev.durationChronoSec !== undefined
+          ) {
+            prevTied.durationChronoSec += ev.durationChronoSec;
+          }
+
+          // Preserve continuation automations & CC without mutating shared entries or duplicating `.cc(...)`
+          const mergedAutoParams = new Set<string>();
+          if (ev.physics?.automations && ev.physics.automations.length > 0) {
+            if (!prevTied.physics.automations) {
+              prevTied.physics.automations = [];
+            } else {
+              prevTied.physics.automations = prevTied.physics.automations.map((a) => ({
+                ...a,
+                values: [...a.values],
+              }));
+            }
+            for (const auto of ev.physics.automations) {
+              mergedAutoParams.add(auto.param);
+              const existingIdx = prevTied.physics.automations.findIndex(
+                (a) => a.param === auto.param
+              );
+              if (existingIdx !== -1) {
+                const existing = prevTied.physics.automations[existingIdx];
+                prevTied.physics.automations[existingIdx] = {
+                  ...existing,
+                  values: [...existing.values, ...auto.values],
+                };
+              } else {
+                prevTied.physics.automations.push({ ...auto, values: [...auto.values] });
+              }
+            }
+          }
+          if (ev.physics?.cc) {
+            const ccParam = `cc:${ev.physics.cc.controller}`;
+            if (!prevTied.physics.cc) {
+              prevTied.physics.cc = {
+                ...ev.physics.cc,
+                values: [...ev.physics.cc.values],
+              };
+            } else if (prevTied.physics.cc.controller === ev.physics.cc.controller) {
+              prevTied.physics.cc = {
+                ...prevTied.physics.cc,
+                values: [...prevTied.physics.cc.values, ...ev.physics.cc.values],
+              };
+            }
+            if (!mergedAutoParams.has(ccParam)) {
+              if (!prevTied.physics.automations) {
+                prevTied.physics.automations = [];
+              } else {
+                prevTied.physics.automations = prevTied.physics.automations.map((a) => ({
+                  ...a,
+                  values: [...a.values],
+                }));
+              }
+              const existingCcIdx = prevTied.physics.automations.findIndex(
+                (a) => a.param === ccParam
+              );
+              if (existingCcIdx !== -1) {
+                const existing = prevTied.physics.automations[existingCcIdx];
+                prevTied.physics.automations[existingCcIdx] = {
+                  ...existing,
+                  values: [...existing.values, ...ev.physics.cc.values],
+                };
+              } else {
+                prevTied.physics.automations.push({
+                  param: ccParam,
+                  controller: ev.physics.cc.controller,
+                  values: [...ev.physics.cc.values],
+                  curve: ev.physics.cc.curve,
+                });
+              }
+            }
+          }
+
+          // Preserve continuation swells, expression curves, MPE & sustained orchestral flags
+          if (ev.physics?.swell) {
+            if (!prevTied.physics.swell) {
+              prevTied.physics.swell = ev.physics.swell;
+              prevTied.physics.startVelocity =
+                prevTied.physics.velocity ?? ev.physics.startVelocity;
+              prevTied.physics.endVelocity = ev.physics.endVelocity ?? ev.physics.velocity;
+            } else if (ev.physics.endVelocity !== undefined) {
+              prevTied.physics.endVelocity = ev.physics.endVelocity;
+            }
+          }
+          if (ev.physics?.expression) {
+            const prevExpr = prevTied.physics.expression;
+            if (!prevExpr) {
+              prevTied.physics.expression = { ...ev.physics.expression };
+            } else {
+              const prevCurve = prevExpr.curve ?? [prevExpr.start, prevExpr.end];
+              const nextCurve = ev.physics.expression.curve ?? [
+                ev.physics.expression.start,
+                ev.physics.expression.end,
+              ];
+              prevTied.physics.expression = {
+                start: prevCurve[0],
+                end: nextCurve[nextCurve.length - 1],
+                curve: [...prevCurve, ...nextCurve],
+              };
+            }
+          } else if (prevTied.physics.tiedSegments.length >= 2) {
+            const segVels = prevTied.physics.tiedSegments.map(
+              (seg) => seg.endVelocity ?? seg.velocity ?? prevTied.physics?.velocity ?? 80
+            );
+            const hasDynChange = segVels.some((v) => v !== segVels[0]);
+            if (hasDynChange) {
+              const startV =
+                prevTied.physics.tiedSegments[0].startVelocity ??
+                prevTied.physics.tiedSegments[0].velocity ??
+                segVels[0];
+              const curve = [startV, ...segVels.slice(1)];
+              prevTied.physics.expression = {
+                start: curve[0],
+                end: curve[curve.length - 1],
+                curve,
+              };
+            }
+          }
+
+          if (ev.physics?.vibrato === true) {
+            prevTied.physics.vibrato = true;
+            if (!prevTied.physics.vibratoMode) prevTied.physics.vibratoMode = 'vib';
+          }
+          if (ev.physics?.vibratoMode && !prevTied.physics.vibratoMode) {
+            prevTied.physics.vibratoMode = ev.physics.vibratoMode;
+          }
+          if (ev.physics?.tremolo) prevTied.physics.tremolo = true;
+          if (ev.physics?.flutterTongue) prevTied.physics.flutterTongue = true;
+          if (ev.physics?.harmonics) prevTied.physics.harmonics = true;
+          if (ev.physics?.niente) prevTied.physics.niente = true;
+          if (ev.physics?.articulation && !prevTied.physics.articulation) {
+            prevTied.physics.articulation = ev.physics.articulation;
+          }
+          if (ev.physics?.mute && !prevTied.physics.mute) {
+            prevTied.physics.mute = ev.physics.mute;
+          }
+          if (ev.physics?.bowTechnique && !prevTied.physics.bowTechnique) {
+            prevTied.physics.bowTechnique = ev.physics.bowTechnique;
+          }
+          if (ev.physics?.mpe) {
+            const pm = prevTied.physics.mpe || {};
+            prevTied.physics.mpe = {
+              bend:
+                pm.bend || ev.physics.mpe.bend
+                  ? [...(pm.bend || []), ...(ev.physics.mpe.bend || [])]
+                  : undefined,
+              slide:
+                pm.slide || ev.physics.mpe.slide
+                  ? [...(pm.slide || []), ...(ev.physics.mpe.slide || [])]
+                  : undefined,
+              pressure:
+                pm.pressure || ev.physics.mpe.pressure
+                  ? [...(pm.pressure || []), ...(ev.physics.mpe.pressure || [])]
+                  : undefined,
+            };
+          }
+
           if (!ev.physics?.tie) {
             activeTies.delete(key);
           }
@@ -2806,25 +3867,10 @@ export class DocumentParser {
       }
 
       // Normalize multiline track lines inside the container
-      const rawBodyLines = rawBody.split(/\r?\n/);
-      const normalizedLines: string[] = [];
-      for (const rl of rawBodyLines) {
-        const trimmed = rl.trim();
-        if (!trimmed) continue;
-        if (
-          !/^(?:meta\b|cue\b|locator\b|[a-zA-Z0-9_]+[ \t]*:)/i.test(trimmed) &&
-          normalizedLines.length > 0 &&
-          /^[ \t]*[a-zA-Z0-9_]+[ \t]*:/.test(normalizedLines[normalizedLines.length - 1])
-        ) {
-          normalizedLines[normalizedLines.length - 1] += ' ' + trimmed;
-        } else {
-          normalizedLines.push(rl);
-        }
-      }
-      const normalizedBody = normalizedLines.join('\n');
+      const normalizedBody = this.foldMultilineTrackBody(rawBody);
 
       const assignmentRegex =
-        /^[ \t]*([a-zA-Z0-9_]+)[ \t]*:[ \t]*(<\[[\s\S]*?\]>|\{[\s\S]*?\}|[^\r\n]*)$/gm;
+        /^[ \t]*([a-zA-Z0-9_]+)[ \t]*:(?:[ \t]+|(?=<\[|\{|$))(<\[[\s\S]*?\]>|\{[\s\S]*?\}|[^\r\n]*)$/gm;
       let assignMatch: RegExpExecArray | null;
       let maxBlockWholeSpan = { numerator: 0, denominator: 1 };
 
@@ -2953,6 +3999,7 @@ export class DocumentParser {
               const durFrac = this.wholeNumberToFraction(clippedDurSec / secPerWhole);
               allEvents.push({
                 ...openEocEv,
+                physics: openEocEv.physics ? { ...openEocEv.physics } : undefined,
                 pitch: {
                   midi,
                   frequency: freq,
@@ -2995,6 +4042,7 @@ export class DocumentParser {
                 const durFrac = this.wholeNumberToFraction(clippedDurSec / secPerWhole);
                 allEvents.push({
                   ...bev,
+                  physics: bev.physics ? { ...bev.physics } : undefined,
                   startTime: stFrac,
                   duration: {
                     ...bev.duration,
@@ -3101,6 +4149,7 @@ export class DocumentParser {
               const durFrac = this.wholeNumberToFraction(clippedDur / secPerWhole);
               allEvents.push({
                 ...cev,
+                physics: cev.physics ? { ...cev.physics } : undefined,
                 startTime: stFrac,
                 duration: {
                   ...cev.duration,

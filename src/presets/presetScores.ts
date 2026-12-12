@@ -1515,6 +1515,155 @@ export const PRESET_SCORES: PresetScore[] = [
 }`,
   },
   {
+    id: 'concertgebouw_hybrid_symphony',
+    title: 'Symphony in D Minor — Concert Hall Showcase (Three-Tier Orchestra)',
+    genre: '76-116 BPM • Three-Tier Hybrid Orchestra',
+    code: `tenuto "6.0" {
+  meta @{
+    title: "Symphony in D Minor — Concert Hall Showcase",
+    tempo: 76,
+    time: "4/4",
+    key: "D",
+    scale: "minor",
+    scale_lock: false,
+    seating: "european",
+    soundfont_tier: "auto"
+  }
+
+  return hall_bus "Concert Hall True Stereo Stage"
+    .fx(concert_hall, @{ seating: "european", mix: 1.0 })
+    .fx(signalsmith_reverb, @{ decay: 3.2, damp_hz: 5600, mod_depth: 0.30, mix: 0.48 })
+
+  def vln1    "16 First Violins"         style=standard patch="violin"          sends=@{ hall_bus: 0.42 }
+  def vln2    "14 Second Violins"        style=standard patch="violin"          sends=@{ hall_bus: 0.44 }
+  def vla     "12 Violas Section"        style=standard patch="viola"           sends=@{ hall_bus: 0.46 }
+  def vc      "10 Violoncellos Section"  style=standard patch="cello"           sends=@{ hall_bus: 0.44 }
+  def cb      "8 Contrabasses Section"   style=standard patch="contrabass"      sends=@{ hall_bus: 0.40 }
+  def fl      "3 Concert Flutes"         style=standard patch="flute"           sends=@{ hall_bus: 0.50 }
+  def ob      "3 Oboes"                  style=standard patch="oboe"            sends=@{ hall_bus: 0.48 }
+  def cl      "3 Clarinets"              style=standard patch="clarinet"        sends=@{ hall_bus: 0.50 }
+  def bsn     "3 Bassoons"               style=standard patch="bassoon"         sends=@{ hall_bus: 0.50 }
+  def hn      "6 French Horns Section"   style=standard patch="french_horn"     sends=@{ hall_bus: 0.62 }
+  def tpt     "4 Orchestral Trumpets"    style=standard patch="trumpet"         sends=@{ hall_bus: 0.56 }
+  def tbn     "3 Trombones Section"      style=standard patch="trombone"        sends=@{ hall_bus: 0.58 }
+  def tba     "Contrabass Tuba"          style=standard patch="tuba"            sends=@{ hall_bus: 0.54 }
+  def timp    "Orchestral Timpani"       style=grid     patch="timpani"         sends=@{ hall_bus: 0.46 }
+  def harp    "Concert Harp"             style=standard patch="orchestral_harp" sends=@{ hall_bus: 0.48 }
+  def soprano "Soprano Choir Divisi"     style=standard patch="choir_aahs"      sends=@{ hall_bus: 0.64 }
+  def alto    "Alto Choir Divisi"        style=standard patch="voice_oohs"      sends=@{ hall_bus: 0.64 }
+
+  group strings_bus "Symphonic Strings" tracks=[vln1, vln2, vla, vc, cb]
+  group winds_bus   "Woodwind Choir"    tracks=[fl, ob, cl, bsn]
+  group brass_bus   "Concert Brass"     tracks=[hn, tpt, tbn, tba]
+  group choir_bus   "SATB Chorus"       tracks=[soprano, alto]
+
+  locator adagio "I. Adagio dal Niente" at measure 1
+  locator allegro "II. Allegro Maestoso" at measure 5
+
+  %% M1: Dal niente opening, sul tasto, con sordino, non_vib & stopped French horns
+  measure 1 {
+    meta @{ tempo: 76 }
+    cb:   d1:1.pp.niente.cresc~ |
+    vc:   d2:1.pp.sul_tasto.niente.cresc~ |
+    vla:  [a3 d4]:1.pp.con_sord.non_vib.niente.cresc |
+    harp: d2:8.pp.ped a2:8 d3:8 f3:8 a3:8 d4:8 f4:8 a4:8 |
+    hn:   d4:2.pp.stopped.niente.cresc a3:2.p.stopped.dim |
+  }
+
+  %% M2: Tied swell bloom, woodwind chiff, oboe expression curve & SATB choir entrance
+  measure 2 {
+    cb:      d1:1.mp.arco |
+    vc:      d2:2.mp.legato f2:2.mf.legato |
+    vln1:    r:4 f5:4.pp.sul_tasto.cresc(28, 92) g5:4.mp.legato a5:4.mf.vib |
+    vln2:    [d4 f4]:2.p.con_sord.legato [e4 g4]:2.mp.con_sord.legato |
+    fl:      r:2 d6:4.p.vib c6:4.p.legato |
+    ob:      r:2 a4:4.p.expr(35, 95) bb4:4.mp.legato |
+    soprano: r:2 d5:2.p.lyric("ah").vib |
+    alto:    r:2 a4:2.p.lyric("ah").non_vib |
+  }
+
+  %% M3: Portamento leap, string harmonics, sul ponticello, straight/cup/harmon mutes & rfz
+  measure 3 {
+    cb:   bb0:2.mf.legato g0:2.mf.legato |
+    vc:   bb1:2.mf.vib g1:2.f.cresc |
+    vln1: bb5:2.f.portamento.vib d6:4.f.legato c6:4.mf.legato |
+    vln2: d5:2.p.harmonics.non_vib bb4:2.mp.sul_pont.trem |
+    cl:   bb4:4.mp.legato d5:4.mf.legato g4:2.mp.dim |
+    bsn:  bb2:2.mp.legato g2:2.mf.legato |
+    tpt:  d5:2.mp.straight_mute.fp f5:2.p.cup_mute.cresc |
+    tbn:  [bb2 d3 f3]:2.mp.harmon_mute.rfz [g2 bb2 d3]:2.mf.legato |
+  }
+
+  %% M4: Dominant tension — fp/sfz/subp, flute flutter-tongue & timpani crescendo roll
+  measure 4 {
+    cb:   a0:1.f.trem.cresc(70, 122) |
+    vc:   a1:1.f.sul_pont.trem.cresc(70, 122) |
+    vla:  [e3 a3 c#4]:2.ff.fp [e3 a3 c#4]:2.subp.cresc(40, 118) |
+    vln1: a5:2.f.vib~ a5:4.legato g5:8.legato f5:8.legato |
+    fl:   e6:2.f.flutter a5:2.ff.flutter |
+    timp: k:1.mp.roll(8).cresc(42, 124) |
+    hn:   [a3 c#4 e4]:2.ff.sfz [a3 c#4 e4]:2.subp.cresc(45, 120) |
+  }
+
+  %% M5: Allegro Maestoso — Spiccato RR, col legno, 4-note Auto-Divisi chords & brass fanfare
+  measure 5 {
+    meta @{ tempo: 116 }
+    vln1: d5:8.f.spicc d5:8.f.spicc d5:8.f.spicc d5:8.f.spicc f5:4.ff.marc a5:4.ff.marc |
+    vln2: [d4 f4 a4 d5]:2.ff.sfz [c4 e4 g4 c5]:2.f.marc |
+    vla:  d4:8.mf.col_legno d4:8.col_legno a3:8.col_legno a3:8.col_legno d4:4.f.spicc f4:4.f.spicc |
+    vc:   d2:4.ff.marc a2:4.f.spicc d3:4.f.spicc f2:4.f.marc |
+    cb:   d1:4.ff.pizz a0:4.f.pizz d1:4.f.pizz f1:4.f.pizz |
+    tpt:  d5:4.ff.sfz a4:8.f.stacc d5:8.f.stacc f5:2.ff.vib |
+    hn:   [d3 a3 d4 f4]:2.ff.rfz [c3 g3 c4 e4]:2.f.marc |
+    tbn:  [d2 a2 d3]:2.ff.marc [c2 g2 c3]:2.f.marc |
+    tba:  d1:2.ff.marc c1:2.f.marc |
+    timp: k:4.ff.marc r:4 k:8.f k:8.f k:4.ff.marc |
+  }
+
+  %% M6: Contrapuntal woodwinds, harp sympathetic shimmer & SATB Singer's Formant projection
+  measure 6 {
+    vln1:    g5:8.f.spicc g5:8.f.spicc a5:8.f.spicc bb5:8.f.spicc c6:4.ff.vib a5:4.f.legato |
+    vln2:    [bb3 d4 f4 bb4]:2.f.legato [a3 c4 e4 a4]:2.f.legato |
+    vc:      bb1:2.f.arco.legato a1:2.f.legato |
+    cb:      bb0:2.f.arco a0:2.f.arco |
+    fl:      g6:4.f.vib f6:4.legato e6:4.legato d6:4.legato |
+    ob:      bb5:4.f.vib a5:4.legato g5:4.legato e5:4.legato |
+    harp:    bb2:8.mf.ped f3:8 bb3:8 d4:8 a2:8.ped e3:8 a3:8 c#4:8 |
+    soprano: bb5:2.ff.lyric("ah").vib a5:2.ff.lyric("oh").vib |
+    alto:    f5:2.f.lyric("ah").vib e5:2.f.lyric("oh").vib |
+  }
+
+  %% M7: Full symphonic tutti fff climax
+  measure 7 {
+    vln1:    d6:1.fff.vib |
+    vln2:    [d5 f5 a5 d6]:1.fff.trem |
+    vla:     [a3 d4 f4 a4]:1.fff.trem |
+    vc:      d2:2.fff.marc a2:2.fff.trem |
+    cb:      d1:1.fff.marc |
+    tpt:     [d5 f5 a5]:1.fff.sfz |
+    hn:      [d3 a3 d4 f4]:1.fff.rfz |
+    tbn:     [d2 a2 d3 f3]:1.fff |
+    tba:     d1:1.fff |
+    timp:    k:2.fff.marc k:2.fff.roll(8) |
+    soprano: d6:1.fff.lyric("ah").vib |
+    alto:    a5:1.fff.lyric("ah").vib |
+  }
+
+  %% M8: Concert hall al niente Picardy D-major resolution
+  measure 8 {
+    vln1:    d6:1.f.con_sord.dim.niente |
+    vln2:    [d5 f#5 a5]:1.mp.sul_tasto.non_vib.dim.niente |
+    vla:     [a3 d4]:1.p.con_sord.dim.niente |
+    vc:      d2:1.mp.dim.niente |
+    cb:      d1:1.p.dim.niente |
+    hn:      d4:1.mp.dim(72, 0) |
+    harp:    d2:4.p.ped a2:4.p.ped d3:4.pp.ped [f#3 a3 d4]:4.ppp.ped.arp |
+    soprano: d5:1.mp.lyric("ah").dim.niente |
+    alto:    f#4:1.p.lyric("ah").dim.niente |
+  }
+}`,
+  },
+  {
     id: 'minimal_sketch',
     title: 'Minimal Piano Sketch (Default)',
     genre: '120 BPM',

@@ -1,22 +1,30 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import WebGPUCanvas from './WebGPUCanvas';
 import Inspector from './Inspector';
 import Mixer, { ASTState } from './Mixer';
 import CodeEditor from './CodeEditor';
 import Transport, { MainStudioView, BottomDockTab } from './Transport';
 import SessionView from './SessionView';
-import ArrangementView from './ArrangementView';
-import DeviceChainDock from './DeviceChainDock';
+import ArrangementView, { ArrangementViewProps } from './ArrangementView';
+import DeviceChainDock, {
+  DeviceSeatingToggleValue,
+  DeviceSoundFontTierChoice,
+  LoadedSoundFontSummary,
+  toCanonicalOrchestralTier,
+  toDeviceTierChoice,
+} from './DeviceChainDock';
 import TabChordFlowView from './TabChordFlowView';
 import { CommandManager } from '../commands/CommandManager';
 import { ASTCommand } from '../commands/ASTCommand';
 import { AudioContextManager } from '../audio/AudioContextManager';
 import { PlaybackOrchestrator } from '../audio/PlaybackOrchestrator';
 import { ASTSerializer } from '../parser/ASTSerializer';
+import { CompiledScore } from '../parser/DocumentParser';
 import { TCALManager } from '../audio/TCALManager';
 import { IncrementalCompiler } from '../parser/IncrementalCompiler';
 import { TopologicalMutator } from '../mutator/TopologicalMutator';
 import { StudioAudioEngine } from '../audio/StudioAudioEngine';
+import { AutomationLane } from '../audio/AutomationEngine';
 import { MetronomeAndCaptureEngine } from '../audio/MetronomeAndCaptureEngine';
 import { SuperColliderEngine } from '../audio/scsynth/SuperColliderEngine';
 import { StrudelAndMusicXmlExporter } from '../audio/export/StrudelAndMusicXmlExporter';
@@ -28,6 +36,12 @@ import {
 import { DebouncedCodeMemory } from '../utils/DebouncedCodeMemory';
 import { usePlaybackAutoHideTopBar } from '../utils/usePlaybackAutoHideTopBar';
 import { useDisplayRefreshRate } from '../utils/useDisplayRefreshRate';
+import { PlayheadBus, PlayheadSnapshot } from '../utils/IntervalTimeIndex';
+import {
+  normalizeOrchestralTier,
+  normalizeSeatingPreset,
+  type OrchestralTelemetrySnapshot,
+} from '../audio/orchestra/types';
 
 export const IPHONE_15_PRO_STORAGE_KEY = 'tenuto_viewport_iphone15pro_v1';
 
@@ -40,6 +54,266 @@ export const IPHONE_15_PRO_VIEWPORT = {
   devicePixelRatio: 3,
 } as const;
 
+const SYNC_COMPILE_MAX_LINES = 250;
+const SYNC_COMPILE_MAX_CHARS = 12_000;
+const LARGE_SCORE_DEBOUNCE_MS = 180;
+const UNDO_BATCH_WINDOW_MS = 600;
+const UNDO_BATCH_MAX_DELTA_CHARS = 64;
+const EMPTY_AUTOMATION_LANES: AutomationLane[] = [];
+
+export function shouldCompileSynchronously(code: string, isTestEnv: boolean): boolean {
+  if (isTestEnv) return true;
+  if (code.length > SYNC_COMPILE_MAX_CHARS) return false;
+  let lineCount = 1;
+  for (let i = 0; i < code.length; i++) {
+    if (code.charCodeAt(i) === 10) {
+      lineCount++;
+      if (lineCount > SYNC_COMPILE_MAX_LINES) return false;
+    }
+  }
+  return true;
+}
+
+interface ScoreMetaState {
+  title: string;
+  tempo: number;
+  time: string;
+  key?: string;
+  scale?: string;
+}
+
+function areScoreMetasEqual(a: ScoreMetaState, b: ScoreMetaState): boolean {
+  return (
+    a.title === b.title &&
+    a.tempo === b.tempo &&
+    a.time === b.time &&
+    a.key === b.key &&
+    a.scale === b.scale
+  );
+}
+
+function areRecordShallowEqual(
+  a?: Record<string, number>,
+  b?: Record<string, number>
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const k = keysA[i];
+    if (a[k] !== b[k]) return false;
+  }
+  return true;
+}
+
+function areStringArraysEqual(a: string[], b: string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function areAstStatesStructurallyEqual(a: ASTState, b: ASTState): boolean {
+  if (a.meta.sidechain !== b.meta.sidechain) return false;
+  if (a.tracks.length !== b.tracks.length) return false;
+  for (let i = 0; i < a.tracks.length; i++) {
+    const ta = a.tracks[i];
+    const tb = b.tracks[i];
+    if (
+      ta.id !== tb.id ||
+      ta.name !== tb.name ||
+      ta.volume !== tb.volume ||
+      ta.pan !== tb.pan ||
+      Boolean(ta.isReturn) !== Boolean(tb.isReturn) ||
+      !areStringArraysEqual(ta.fx, tb.fx) ||
+      !areRecordShallowEqual(ta.sends, tb.sends)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/* =========================================================================
+ * React.memo Leaf Wrappers for Unowned Components (0 Hz SplitWorkspace renders)
+ * ========================================================================= */
+
+type TransportPropType = Parameters<typeof Transport>[0];
+
+type PlayheadBoundTransportProps = Omit<
+  TransportPropType,
+  'currentBeat' | 'displayRefreshRateHz'
+> & {
+  playheadBus: PlayheadBus;
+  idleRefreshRateHz: number;
+};
+
+const PlayheadBoundTransport = React.memo(function PlayheadBoundTransport({
+  playheadBus,
+  idleRefreshRateHz,
+  ...rest
+}: PlayheadBoundTransportProps) {
+  const [clock, setClock] = useState<{ beat: number; hz: number }>(() => {
+    const snap = playheadBus.getSnapshot();
+    return {
+      beat: Math.floor(snap.quarterBeat),
+      hz: snap.isPlaying && snap.refreshRateHz > 0 ? snap.refreshRateHz : idleRefreshRateHz,
+    };
+  });
+
+  useEffect(() => {
+    const sync = (snap: Readonly<PlayheadSnapshot>) => {
+      const nextBeat = Math.floor(snap.quarterBeat);
+      const nextHz =
+        snap.isPlaying && snap.refreshRateHz > 0 ? snap.refreshRateHz : idleRefreshRateHz;
+      setClock((prev) =>
+        prev.beat === nextBeat && prev.hz === nextHz ? prev : { beat: nextBeat, hz: nextHz }
+      );
+    };
+
+    const unsubBeat = playheadBus.subscribeBeat(sync, true);
+    const unsubMeta = playheadBus.subscribeTransportMeta(sync, false);
+    return () => {
+      unsubBeat();
+      unsubMeta();
+    };
+  }, [playheadBus, idleRefreshRateHz]);
+
+  return <Transport {...rest} currentBeat={clock.beat} displayRefreshRateHz={clock.hz} />;
+});
+
+interface PlayheadBoundMixerProps {
+  baseAstState: ASTState;
+  playheadBus: PlayheadBus;
+  studioAudio: StudioAudioEngine;
+  compiledScore: CompiledScore | null;
+  isMeterActive: boolean;
+  isPlaying: boolean;
+  onUpdateAST: (payload: any) => void;
+  onToggleMute: (trackId: string) => void;
+  onToggleSolo: (trackId: string) => void;
+  onToggleArm: (trackId: string) => void;
+  onToggleGroupMute: (groupId: string) => void;
+  onToggleGroupSolo: (groupId: string) => void;
+  onInspectTrackDevices: (trackId: string) => void;
+}
+
+const PlayheadBoundMixer = React.memo(function PlayheadBoundMixer({
+  baseAstState,
+  playheadBus,
+  studioAudio,
+  compiledScore,
+  isMeterActive,
+  isPlaying,
+  onUpdateAST,
+  onToggleMute,
+  onToggleSolo,
+  onToggleArm,
+  onToggleGroupMute,
+  onToggleGroupSolo,
+  onInspectTrackDevices,
+}: PlayheadBoundMixerProps) {
+  const [meterBeat, setMeterBeat] = useState<number>(0);
+
+  useEffect(() => {
+    if (!isMeterActive || !isPlaying) {
+      setMeterBeat((prev) => (prev === 0 ? prev : 0));
+      return;
+    }
+    const sync = (snap: Readonly<PlayheadSnapshot>) => {
+      const quantized = Math.round(snap.quarterBeat * 2) / 2;
+      setMeterBeat((prev) => (prev === quantized ? prev : quantized));
+    };
+    return playheadBus.subscribeBeat(sync, true);
+  }, [playheadBus, isMeterActive, isPlaying]);
+
+  const enrichedAstState = useMemo<ASTState>(() => {
+    if (!isMeterActive) {
+      return baseAstState;
+    }
+    const meterMap = studioAudio.getTrackMeterLevels(compiledScore, meterBeat);
+    return {
+      ...baseAstState,
+      tracks: baseAstState.tracks.map((t) => {
+        const m = meterMap[t.id];
+        return {
+          ...t,
+          peakDb: m?.peakDb,
+          rmsDb: m?.rmsDb,
+          peakNorm: m?.peakNorm,
+          rmsNorm: m?.rmsNorm,
+          clipping: m?.clipping,
+        };
+      }),
+    };
+  }, [baseAstState, isMeterActive, studioAudio, compiledScore, meterBeat]);
+
+  return (
+    <Mixer
+      astState={enrichedAstState}
+      onUpdateAST={onUpdateAST}
+      onToggleMute={onToggleMute}
+      onToggleSolo={onToggleSolo}
+      onToggleArm={onToggleArm}
+      onToggleGroupMute={onToggleGroupMute}
+      onToggleGroupSolo={onToggleGroupSolo}
+      onInspectTrackDevices={onInspectTrackDevices}
+    />
+  );
+});
+
+const LARGE_SCORE_ARRANGEMENT_EVENT_THRESHOLD = 500;
+
+interface PlayheadBoundArrangementViewProps extends Omit<ArrangementViewProps, 'playheadBeat'> {
+  playheadBus: PlayheadBus;
+}
+
+const PlayheadBoundArrangementView = React.memo(function PlayheadBoundArrangementView({
+  playheadBus,
+  score,
+  ...rest
+}: PlayheadBoundArrangementViewProps) {
+  const isLargeScore = (score?.events?.length ?? 0) > LARGE_SCORE_ARRANGEMENT_EVENT_THRESHOLD;
+  const [beat, setBeat] = useState<number>(() => playheadBus.getSnapshot().quarterBeat);
+
+  useEffect(() => {
+    if (isLargeScore) {
+      const syncMeasure = (snap: Readonly<PlayheadSnapshot>) => {
+        const next = Math.round(snap.quarterBeat * 4) / 4;
+        setBeat((prev) => (prev === next ? prev : next));
+      };
+      return playheadBus.subscribeMeasure(syncMeasure, true);
+    }
+
+    let lastEmitTs = 0;
+    const sync = (snap: Readonly<PlayheadSnapshot>) => {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (!snap.isPlaying || now - lastEmitTs >= 50) {
+        lastEmitTs = now;
+        const next = Math.round(snap.quarterBeat * 4) / 4;
+        setBeat((prev) => (prev === next ? prev : next));
+      }
+    };
+    const unsubFrame = playheadBus.subscribeFrame(sync, true);
+    const unsubBeat = playheadBus.subscribeBeat((snap) => {
+      const next = Math.round(snap.quarterBeat * 4) / 4;
+      setBeat((prev) => (prev === next ? prev : next));
+    }, false);
+    return () => {
+      unsubFrame();
+      unsubBeat();
+    };
+  }, [playheadBus, isLargeScore]);
+
+  return <ArrangementView {...rest} score={score} playheadBeat={beat} />;
+});
+
+const MemoSessionView = React.memo(SessionView);
+
 export default function SplitWorkspace() {
   const codeMemory = useMemo(() => new DebouncedCodeMemory(), []);
   const [sourceCode, setSourceCode] = useState<string>(() => codeMemory.load('pno: c4:4'));
@@ -48,14 +322,23 @@ export default function SplitWorkspace() {
   const [activeSelection, setActiveSelection] = useState<any>(null);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [isLooping, setIsLooping] = useState<boolean>(false);
-  const [playheadBeat, setPlayheadBeat] = useState<number>(0);
   const [masterVolume, setMasterVolume] = useState<number>(80);
   const displayRefreshTelemetry = useDisplayRefreshRate();
-  const [livePlaybackHz, setLivePlaybackHz] = useState<number | null>(null);
   const [activeMainView, setActiveMainView] = useState<MainStudioView>('piano_roll');
   const [activeBottomDock, setActiveBottomDock] = useState<BottomDockTab>(null);
   const [isCodeVisible, setIsCodeVisible] = useState<boolean>(true);
-  const [compiledScoreState, setCompiledScoreState] = useState<any>(null);
+  const [compiledScoreState, setCompiledScoreState] = useState<CompiledScore | null>(null);
+  const [isCompilingLargeScore, setIsCompilingLargeScore] = useState<boolean>(false);
+  const [soundFontTier, setSoundFontTier] = useState<DeviceSoundFontTierChoice>('auto');
+  const [seatingPreset, setSeatingPreset] = useState<DeviceSeatingToggleValue>('american');
+  const [loadedSoundBank, setLoadedSoundBank] = useState<LoadedSoundFontSummary | null>(null);
+  const [soundFontUploadError, setSoundFontUploadError] = useState<string | null>(null);
+  const [isUploadingSoundFont, setIsUploadingSoundFont] = useState<boolean>(false);
+  const soundFontTierRef = useRef<DeviceSoundFontTierChoice>(soundFontTier);
+  soundFontTierRef.current = soundFontTier;
+  const loadedSoundBankRef = useRef<LoadedSoundFontSummary | null>(loadedSoundBank);
+  loadedSoundBankRef.current = loadedSoundBank;
+  const preUploadSoundFontTierRef = useRef<DeviceSoundFontTierChoice | null>(null);
   const [activeClipsByTrack, setActiveClipsByTrack] = useState<Record<string, string>>({});
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
   const [deviceDockTrackId, setDeviceDockTrackId] = useState<string | null>(null);
@@ -99,14 +382,6 @@ export default function SplitWorkspace() {
       );
     } catch {
       // Ignore storage or event dispatch errors
-    }
-  };
-
-  const handleToggleIphonePortrait = () => {
-    const next = !isIphonePortrait;
-    handleSetIphonePortrait(next);
-    if (next && activeMainView !== 'tab_flow' && activeMainView !== 'piano_roll') {
-      setActiveMainView('tab_flow');
     }
   };
 
@@ -192,16 +467,11 @@ export default function SplitWorkspace() {
   );
   const topologicalMutator = useMemo(() => new TopologicalMutator(), []);
   const studioAudio = useMemo(() => new StudioAudioEngine(), []);
+  const playheadBus = useMemo(() => new PlayheadBus(), []);
   const metronomeCapture = useMemo(() => new MetronomeAndCaptureEngine(), []);
 
   const [compiledEvents, setCompiledEvents] = useState<any[]>([]);
-  const [scoreMeta, setScoreMeta] = useState<{
-    title: string;
-    tempo: number;
-    time: string;
-    key?: string;
-    scale?: string;
-  }>({
+  const [scoreMeta, setScoreMeta] = useState<ScoreMetaState>({
     title: 'Sketch',
     tempo: 120,
     time: '4/4',
@@ -209,30 +479,73 @@ export default function SplitWorkspace() {
     scale: 'chromatic',
   });
 
+  // Latest-value refs to keep child callbacks referentially stable across renders
+  const sourceCodeRef = useRef<string>(sourceCode);
+  sourceCodeRef.current = sourceCode;
+  const compiledScoreRef = useRef<CompiledScore | null>(compiledScoreState);
+  compiledScoreRef.current = compiledScoreState;
+  const compiledEventsRef = useRef<any[]>(compiledEvents);
+  compiledEventsRef.current = compiledEvents;
+  const astStateRef = useRef<ASTState>(astState);
+  astStateRef.current = astState;
+  const scoreMetaRef = useRef<ScoreMetaState>(scoreMeta);
+  scoreMetaRef.current = scoreMeta;
+  const activeSelectionRef = useRef<any>(activeSelection);
+  activeSelectionRef.current = activeSelection;
+  const isPlayingRef = useRef<boolean>(isPlaying);
+  isPlayingRef.current = isPlaying;
+  const isLoopingRef = useRef<boolean>(isLooping);
+  isLoopingRef.current = isLooping;
+  const loopEndMeasureRef = useRef<number | null>(loopEndMeasure);
+  loopEndMeasureRef.current = loopEndMeasure;
+  const isMetronomeEnabledRef = useRef<boolean>(isMetronomeEnabled);
+  isMetronomeEnabledRef.current = isMetronomeEnabled;
+  const isFullscreenRef = useRef<boolean>(isFullscreen);
+  isFullscreenRef.current = isFullscreen;
+  const isIphonePortraitRef = useRef<boolean>(isIphonePortrait);
+  isIphonePortraitRef.current = isIphonePortrait;
+  const activeMainViewRef = useRef<MainStudioView>(activeMainView);
+  activeMainViewRef.current = activeMainView;
+  const mobileFocusPaneRef = useRef<'code' | 'visual'>(mobileFocusPane);
+  mobileFocusPaneRef.current = mobileFocusPane;
+  const compileTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastCompiledCodeRef = useRef<string>('');
+  const editBatchRef = useRef<{
+    startedAt: number;
+    lastAt: number;
+    latestCode: string;
+    prevCode: string;
+  } | null>(null);
+
+  // Zero-Hz root playhead bridge: `studioAudio.subscribePlayhead` -> `playheadBus.publish(...)` (0 root setState/tick!)
   useEffect(() => {
-    studioAudio.onProgress = (progress) => {
-      setPlayheadBeat(progress.currentQuarterBeat);
-      if (progress.currentTempoBpm && progress.isPlaying) {
-        setScoreMeta((prev) =>
-          prev.tempo === progress.currentTempoBpm
-            ? prev
-            : { ...prev, tempo: progress.currentTempoBpm! }
-        );
+    const unsubAudio = studioAudio.subscribePlayhead(
+      (beat, seconds, _measure, _beatInMeasure, playing, bpm) => {
+        playheadBus.publish(beat, playing, seconds, bpm);
       }
-      if (progress.currentRefreshRateHz && progress.isPlaying) {
-        setLivePlaybackHz(progress.currentRefreshRateHz);
-      } else if (!progress.isPlaying) {
-        setLivePlaybackHz(null);
-      }
-      if (!progress.isPlaying) {
-        setIsPlaying(false);
-        const baseTempo = compiledScoreState?.meta?.tempo || progress.currentTempoBpm;
+    );
+
+    const unsubMeta = playheadBus.subscribeTransportMeta((snap) => {
+      if (snap.isPlaying) {
+        if (snap.tempoBpm > 0) {
+          setScoreMeta((prev) =>
+            prev.tempo === snap.tempoBpm ? prev : { ...prev, tempo: snap.tempoBpm }
+          );
+        }
+      } else {
+        setIsPlaying((prev) => (prev ? false : prev));
+        const baseTempo = compiledScoreRef.current?.meta?.tempo || snap.tempoBpm;
         if (baseTempo) {
           setScoreMeta((prev) => (prev.tempo === baseTempo ? prev : { ...prev, tempo: baseTempo }));
         }
       }
+    });
+
+    return () => {
+      unsubAudio();
+      unsubMeta();
     };
-  }, [studioAudio, compiledScoreState]);
+  }, [studioAudio, playheadBus]);
 
   useEffect(() => {
     return () => {
@@ -279,8 +592,8 @@ export default function SplitWorkspace() {
     };
   }, []);
 
-  const handleToggleFullscreen = async () => {
-    const nextFs = !isFullscreen;
+  const handleToggleFullscreen = useCallback(async () => {
+    const nextFs = !isFullscreenRef.current;
     setIsFullscreen(nextFs);
     setIsAppFullscreen(nextFs);
     try {
@@ -304,52 +617,136 @@ export default function SplitWorkspace() {
     } catch {
       // Fallback: `.tenuto-fullscreen-active` CSS class still maximizes the studio inside restricted iframes or iOS Safari
     }
-  };
+  }, []);
 
-  const handleResetCodeMemory = () => {
+  const handleResetCodeMemory = useCallback(() => {
+    editBatchRef.current = null;
     codeMemory.clear();
     setMemoryStatus('saved');
+    sourceCodeRef.current = 'pno: c4:4';
     setSourceCode('pno: c4:4');
-  };
+  }, [codeMemory]);
+
+  const applyCompiledResult = useCallback(
+    (codeToCompile: string, useTransitionCommit: boolean): CompiledScore | null => {
+      try {
+        const parsedEvents = incrementalCompiler.update(codeToCompile);
+        const compiledScore = incrementalCompiler.getLastCompiledScore();
+        lastCompiledCodeRef.current = codeToCompile;
+        compiledEventsRef.current = parsedEvents;
+        if (compiledScore) {
+          compiledScoreRef.current = compiledScore;
+        }
+
+        const commit = () => {
+          setCompiledEvents(parsedEvents);
+          if (compiledScore) {
+            setCompiledScoreState(compiledScore);
+
+            const nextMeta: ScoreMetaState = {
+              title: compiledScore.meta.title || 'Sketch',
+              tempo: compiledScore.meta.tempo || 120,
+              time: compiledScore.meta.time || '4/4',
+              key: compiledScore.meta.key || 'C',
+              scale: compiledScore.meta.scale || 'chromatic',
+            };
+            setScoreMeta((prev) => (areScoreMetasEqual(prev, nextMeta) ? prev : nextMeta));
+
+            if (compiledScore.meta.seating) {
+              const normSeating = normalizeSeatingPreset(compiledScore.meta.seating);
+              setSeatingPreset((prev) => (prev === normSeating ? prev : normSeating));
+              studioAudio.setOrchestralSeating(normSeating);
+            }
+            if (compiledScore.meta.soundfontTier) {
+              const normTier = toDeviceTierChoice(compiledScore.meta.soundfontTier);
+              setSoundFontTier((prev) => (prev === normTier ? prev : normTier));
+              studioAudio.setOrchestralTier(normTier);
+            }
+
+            if (
+              codeToCompile !== 'pno: c4:4' &&
+              compiledScore.defs.length > 0 &&
+              /\b(tenuto|def|measure)\b/i.test(codeToCompile)
+            ) {
+              const nextAst: ASTState = {
+                tracks: compiledScore.defs.map((d) => ({
+                  id: d.id,
+                  name: d.name,
+                  volume: d.volume,
+                  pan: d.pan,
+                  fx: d.fx,
+                  sends: d.sends,
+                  isReturn: d.isReturn,
+                })),
+                meta: { sidechain: compiledScore.meta.sidechain },
+              };
+              setAstState((prev) =>
+                areAstStatesStructurallyEqual(prev, nextAst) ? prev : nextAst
+              );
+            }
+          }
+          setIsCompilingLargeScore(false);
+        };
+
+        if (useTransitionCommit && typeof React.startTransition === 'function') {
+          React.startTransition(commit);
+        } else {
+          commit();
+        }
+        return compiledScore;
+      } catch {
+        setIsCompilingLargeScore(false);
+        return compiledScoreRef.current;
+      }
+    },
+    [incrementalCompiler, studioAudio]
+  );
+
+  const flushPendingCompile = useCallback((): CompiledScore => {
+    if (compileTimerRef.current !== null) {
+      clearTimeout(compileTimerRef.current);
+      compileTimerRef.current = null;
+    }
+    const curCode = sourceCodeRef.current;
+    if (lastCompiledCodeRef.current !== curCode || !compiledScoreRef.current) {
+      const fresh = applyCompiledResult(curCode, false);
+      if (fresh) return fresh;
+    }
+    return (
+      compiledScoreRef.current ||
+      incrementalCompiler.getLastCompiledScore() ||
+      incrementalCompiler.compileDocument(curCode)
+    );
+  }, [applyCompiledResult, incrementalCompiler]);
 
   useEffect(() => {
-    try {
-      const parsedEvents = incrementalCompiler.update(sourceCode);
-      setCompiledEvents(parsedEvents);
-
-      const compiledScore = incrementalCompiler.getLastCompiledScore();
-      if (compiledScore) {
-        setCompiledScoreState(compiledScore);
-        setScoreMeta({
-          title: compiledScore.meta.title || 'Sketch',
-          tempo: compiledScore.meta.tempo || 120,
-          time: compiledScore.meta.time || '4/4',
-          key: compiledScore.meta.key || 'C',
-          scale: compiledScore.meta.scale || 'chromatic',
-        });
-
-        if (sourceCode !== 'pno: c4:4' && compiledScore.defs.length > 0 && /\b(tenuto|def|measure)\b/i.test(sourceCode)) {
-          setAstState({
-            tracks: compiledScore.defs.map((d) => ({
-              id: d.id,
-              name: d.name,
-              volume: d.volume,
-              pan: d.pan,
-              fx: d.fx,
-              sends: d.sends,
-              isReturn: d.isReturn,
-            })),
-            meta: { sidechain: compiledScore.meta.sidechain },
-          });
-        }
-      }
-    } catch {
-      // Graceful Degradation: Retain last valid compiled events during active typing
+    if (compileTimerRef.current !== null) {
+      clearTimeout(compileTimerRef.current);
+      compileTimerRef.current = null;
     }
-  }, [sourceCode, incrementalCompiler]);
 
-  const handleTogglePlay = async () => {
-    const nextPlaying = !isPlaying;
+    const isTestEnv = studioAudio.soundfontLoader.isTestEnvironment();
+    if (shouldCompileSynchronously(sourceCode, isTestEnv)) {
+      applyCompiledResult(sourceCode, false);
+      return;
+    }
+
+    setIsCompilingLargeScore(true);
+    compileTimerRef.current = setTimeout(() => {
+      compileTimerRef.current = null;
+      applyCompiledResult(sourceCode, true);
+    }, LARGE_SCORE_DEBOUNCE_MS);
+
+    return () => {
+      if (compileTimerRef.current !== null) {
+        clearTimeout(compileTimerRef.current);
+        compileTimerRef.current = null;
+      }
+    };
+  }, [sourceCode, studioAudio, applyCompiledResult]);
+
+  const handleTogglePlay = useCallback(async () => {
+    const nextPlaying = !isPlayingRef.current;
     if (nextPlaying) {
       // Unlock WebAudio synchronously inside the immediate user-gesture stack frame
       // BEFORE any async worklet/sample fetch awaits can expire browser gesture activation!
@@ -372,24 +769,26 @@ export default function SplitWorkspace() {
     setIsPlaying(nextPlaying);
 
     if (nextPlaying) {
+      const compiledScore = flushPendingCompile();
       if (isTestEnv) {
         try {
-          Promise.resolve(playbackOrchestrator.compileAndPlay(compiledEvents)).catch(() => {});
+          Promise.resolve(playbackOrchestrator.compileAndPlay(compiledEventsRef.current)).catch(
+            () => {}
+          );
         } catch {
           // Ignore legacy buffer limit
         }
       }
       try {
-        const compiledScore =
-          incrementalCompiler.getLastCompiledScore() || incrementalCompiler.compileDocument(sourceCode);
         await studioAudio.playScore(compiledScore);
       } catch (err) {
         console.warn('Playback warning:', err);
       }
     } else {
       studioAudio.stop();
+      playheadBus.reset(compiledScoreRef.current?.meta?.tempo);
     }
-  };
+  }, [studioAudio, audioManager, playbackOrchestrator, flushPendingCompile, playheadBus]);
 
   const togglePlayRef = useRef(handleTogglePlay);
   togglePlayRef.current = handleTogglePlay;
@@ -405,6 +804,7 @@ export default function SplitWorkspace() {
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
+        editBatchRef.current = null;
         if (e.shiftKey) {
           commandManager.redo();
         } else {
@@ -429,52 +829,63 @@ export default function SplitWorkspace() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [commandManager]);
 
-  const handleStop = () => {
+  const handleStop = useCallback(() => {
     studioAudio.stop();
+    playheadBus.reset(compiledScoreRef.current?.meta?.tempo);
     setIsPlaying(false);
-    setPlayheadBeat(0);
-  };
+  }, [studioAudio, playheadBus]);
 
-  const handleToggleLoop = () => {
-    const next = !isLooping;
+  const handleToggleLoop = useCallback(() => {
+    const next = !isLoopingRef.current;
     setIsLooping(next);
     studioAudio.setLoop(next);
-  };
+  }, [studioAudio]);
 
-  const handleMasterVolumeChange = (volPercent: number) => {
-    setMasterVolume(volPercent);
-    studioAudio.setMasterVolume(volPercent / 100);
-  };
+  const handleMasterVolumeChange = useCallback(
+    (volPercent: number) => {
+      setMasterVolume(volPercent);
+      studioAudio.setMasterVolume(volPercent / 100);
+    },
+    [studioAudio]
+  );
 
-  const handleKeyScaleChange = (newKey: string, newScale: string) => {
-    setScoreMeta((prev) => ({ ...prev, key: newKey, scale: newScale }));
-    let nextCode = topologicalMutator.applyMixerMutationToSource(sourceCode, {
-      mutationType: 'META_UPDATE',
-      metaKey: 'key',
-      metaValue: newKey,
-    });
-    nextCode = topologicalMutator.applyMixerMutationToSource(nextCode, {
-      mutationType: 'META_UPDATE',
-      metaKey: 'scale',
-      metaValue: newScale,
-    });
-    if (nextCode !== sourceCode) {
-      const prevCode = sourceCode;
-      commandManager.executeCommand({
-        execute: () => setSourceCode(nextCode),
-        undo: () => setSourceCode(prevCode),
+  const handleKeyScaleChange = useCallback(
+    (newKey: string, newScale: string) => {
+      editBatchRef.current = null;
+      const curCode = sourceCodeRef.current;
+      setScoreMeta((prev) => ({ ...prev, key: newKey, scale: newScale }));
+      let nextCode = topologicalMutator.applyMixerMutationToSource(curCode, {
+        mutationType: 'META_UPDATE',
+        metaKey: 'key',
+        metaValue: newKey,
       });
-    }
-  };
+      nextCode = topologicalMutator.applyMixerMutationToSource(nextCode, {
+        mutationType: 'META_UPDATE',
+        metaKey: 'scale',
+        metaValue: newScale,
+      });
+      if (nextCode !== curCode) {
+        const prevCode = curCode;
+        commandManager.executeCommand({
+          execute: () => {
+            sourceCodeRef.current = nextCode;
+            setSourceCode(nextCode);
+          },
+          undo: () => {
+            sourceCodeRef.current = prevCode;
+            setSourceCode(prevCode);
+          },
+        });
+      }
+    },
+    [topologicalMutator, commandManager]
+  );
 
-  const handlePredownloadScore = async () => {
+  const handlePredownloadScore = useCallback(async () => {
     try {
       studioAudio.unlockAudioContext();
       setPredownloadState({ status: 'downloading', percent: 0, label: 'Starting...' });
-      const compiledScore =
-        compiledScoreState ||
-        incrementalCompiler.getLastCompiledScore() ||
-        incrementalCompiler.compileDocument(sourceCode);
+      const compiledScore = flushPendingCompile();
       await studioAudio.predownloadAndCacheScore(compiledScore, (prog) => {
         setPredownloadState({
           status: prog.done ? 'ready' : 'downloading',
@@ -486,17 +897,16 @@ export default function SplitWorkspace() {
     } catch {
       setPredownloadState({ status: 'error', label: 'Retry Cache' });
     }
-  };
+  }, [studioAudio, flushPendingCompile]);
 
-  const handleExportWav = async () => {
+  const handleExportWav = useCallback(async () => {
     try {
-      const compiledScore =
-        incrementalCompiler.getLastCompiledScore() || incrementalCompiler.compileDocument(sourceCode);
+      const compiledScore = flushPendingCompile();
       const wavBlob = await studioAudio.exportWavBlob(compiledScore);
       const url = URL.createObjectURL(wavBlob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${(scoreMeta.title || 'tenuto_score').toLowerCase().replace(/\s+/g, '_')}.wav`;
+      a.download = `${(scoreMetaRef.current.title || 'tenuto_score').toLowerCase().replace(/\s+/g, '_')}.wav`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -504,20 +914,17 @@ export default function SplitWorkspace() {
     } catch (e) {
       console.error('WAV Export failed:', e);
     }
-  };
+  }, [studioAudio, flushPendingCompile]);
 
-  const handleExportScd = () => {
+  const handleExportScd = useCallback(() => {
     try {
-      const compiledScore =
-        compiledScoreState ||
-        incrementalCompiler.getLastCompiledScore() ||
-        incrementalCompiler.compileDocument(sourceCode);
+      const compiledScore = flushPendingCompile();
       const scdSource = SuperColliderEngine.exportSuperColliderScd(compiledScore);
       const scdBlob = new Blob([scdSource], { type: 'text/plain;charset=utf-8' });
       const url = URL.createObjectURL(scdBlob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${(scoreMeta.title || 'tenuto_score').toLowerCase().replace(/\s+/g, '_')}.scd`;
+      a.download = `${(scoreMetaRef.current.title || 'tenuto_score').toLowerCase().replace(/\s+/g, '_')}.scd`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -525,20 +932,17 @@ export default function SplitWorkspace() {
     } catch (e) {
       console.error('SuperCollider .scd Export failed:', e);
     }
-  };
+  }, [flushPendingCompile]);
 
-  const handleExportStrudel = () => {
+  const handleExportStrudel = useCallback(() => {
     try {
-      const compiledScore =
-        compiledScoreState ||
-        incrementalCompiler.getLastCompiledScore() ||
-        incrementalCompiler.compileDocument(sourceCode);
+      const compiledScore = flushPendingCompile();
       const strudelCode = StrudelAndMusicXmlExporter.compileScoreToStrudel(compiledScore);
       const blob = new Blob([strudelCode], { type: 'text/plain;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${(scoreMeta.title || 'tenuto_score').toLowerCase().replace(/\s+/g, '_')}.strudel`;
+      a.download = `${(scoreMetaRef.current.title || 'tenuto_score').toLowerCase().replace(/\s+/g, '_')}.strudel`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -546,20 +950,17 @@ export default function SplitWorkspace() {
     } catch (e) {
       console.error('Strudel .strudel Export failed:', e);
     }
-  };
+  }, [flushPendingCompile]);
 
-  const handleExportMusicXml = () => {
+  const handleExportMusicXml = useCallback(() => {
     try {
-      const compiledScore =
-        compiledScoreState ||
-        incrementalCompiler.getLastCompiledScore() ||
-        incrementalCompiler.compileDocument(sourceCode);
+      const compiledScore = flushPendingCompile();
       const xmlCode = StrudelAndMusicXmlExporter.compileScoreToMusicXml(compiledScore);
       const blob = new Blob([xmlCode], { type: 'application/vnd.recordare.musicxml+xml;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${(scoreMeta.title || 'tenuto_score').toLowerCase().replace(/\s+/g, '_')}.musicxml`;
+      a.download = `${(scoreMetaRef.current.title || 'tenuto_score').toLowerCase().replace(/\s+/g, '_')}.musicxml`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -567,212 +968,341 @@ export default function SplitWorkspace() {
     } catch (e) {
       console.error('MusicXML .musicxml Export failed:', e);
     }
-  };
+  }, [flushPendingCompile]);
 
-  const handleUpdateAST = (newStatePayload: any) => {
-    const prevState = { ...astState };
-    const nextState = { ...astState, ...newStatePayload };
-    const prevCode = sourceCode;
-    const nextCode =
-      newStatePayload && newStatePayload.mutationType
-        ? topologicalMutator.applyMixerMutationToSource(sourceCode, newStatePayload)
-        : sourceCode;
+  const handleUpdateAST = useCallback(
+    (newStatePayload: any) => {
+      editBatchRef.current = null;
+      const curAst = astStateRef.current;
+      const prevState = { ...curAst };
+      const nextState = { ...curAst, ...newStatePayload };
+      const prevCode = sourceCodeRef.current;
+      const nextCode =
+        newStatePayload && newStatePayload.mutationType
+          ? topologicalMutator.applyMixerMutationToSource(prevCode, newStatePayload)
+          : prevCode;
 
-    if (newStatePayload?.mutationType === 'VOLUME_UPDATE' && newStatePayload.trackId) {
-      studioAudio.setTrackVolume(newStatePayload.trackId, Number(newStatePayload.value));
-    } else if (newStatePayload?.mutationType === 'PAN_UPDATE' && newStatePayload.trackId) {
-      studioAudio.setTrackPan(newStatePayload.trackId, Number(newStatePayload.value));
-    } else if (
-      newStatePayload?.mutationType === 'SEND_UPDATE' &&
-      newStatePayload.trackId &&
-      newStatePayload.sendId
-    ) {
-      const lvl = Number(newStatePayload.sendLevel ?? 0);
-      const mode = newStatePayload.sendMode || 'post';
-      try {
-        studioAudio.setTrackSend(newStatePayload.trackId, newStatePayload.sendId, lvl, mode);
-      } catch {
-        // Ignore circular send route
+      if (newStatePayload?.mutationType === 'VOLUME_UPDATE' && newStatePayload.trackId) {
+        studioAudio.setTrackVolume(newStatePayload.trackId, Number(newStatePayload.value));
+      } else if (newStatePayload?.mutationType === 'PAN_UPDATE' && newStatePayload.trackId) {
+        studioAudio.setTrackPan(newStatePayload.trackId, Number(newStatePayload.value));
+      } else if (
+        newStatePayload?.mutationType === 'SEND_UPDATE' &&
+        newStatePayload.trackId &&
+        newStatePayload.sendId
+      ) {
+        const lvl = Number(newStatePayload.sendLevel ?? 0);
+        const mode = newStatePayload.sendMode || 'post';
+        try {
+          studioAudio.setTrackSend(newStatePayload.trackId, newStatePayload.sendId, lvl, mode);
+        } catch {
+          // Ignore circular send route
+        }
+        nextState.tracks = curAst.tracks.map((t) =>
+          t.id === newStatePayload.trackId
+            ? {
+                ...t,
+                sends: { ...(t.sends || {}), [newStatePayload.sendId]: lvl },
+                sendModes: { ...(t.sendModes || {}), [newStatePayload.sendId]: mode },
+              }
+            : t
+        );
+      } else if (newStatePayload?.mutationType === 'GROUP_VOLUME_UPDATE' && newStatePayload.groupId) {
+        studioAudio.setGroupVolume(newStatePayload.groupId, Number(newStatePayload.value));
+      } else if (
+        newStatePayload?.mutationType === 'META_SIDECHAIN_TAP_UPDATE' &&
+        newStatePayload.tapMode
+      ) {
+        studioAudio.setSidechainTapMode(newStatePayload.tapMode);
+      } else if (newStatePayload?.mutationType === 'META_UPDATE') {
+        if (newStatePayload.metaKey === 'seating') {
+          const norm = normalizeSeatingPreset(String(newStatePayload.metaValue ?? ''));
+          setSeatingPreset(norm);
+          studioAudio.setOrchestralSeating(norm);
+        } else if (newStatePayload.metaKey === 'soundfont_tier') {
+          const norm = normalizeOrchestralTier(String(newStatePayload.metaValue ?? ''));
+          setSoundFontTier(norm);
+          studioAudio.setOrchestralTier(norm);
+        }
       }
-      nextState.tracks = astState.tracks.map((t) =>
-        t.id === newStatePayload.trackId
-          ? {
-              ...t,
-              sends: { ...(t.sends || {}), [newStatePayload.sendId]: lvl },
-              sendModes: { ...(t.sendModes || {}), [newStatePayload.sendId]: mode },
-            }
-          : t
-      );
-    } else if (newStatePayload?.mutationType === 'GROUP_VOLUME_UPDATE' && newStatePayload.groupId) {
-      studioAudio.setGroupVolume(newStatePayload.groupId, Number(newStatePayload.value));
-    } else if (newStatePayload?.mutationType === 'META_SIDECHAIN_TAP_UPDATE' && newStatePayload.tapMode) {
-      studioAudio.setSidechainTapMode(newStatePayload.tapMode);
-    }
 
-    commandManager.executeCommand({
-      execute: () => {
-        setAstState(nextState);
-        if (nextCode !== prevCode) setSourceCode(nextCode);
-      },
-      undo: () => {
-        setAstState(prevState);
-        if (nextCode !== prevCode) setSourceCode(prevCode);
-      },
-    });
-  };
+      commandManager.executeCommand({
+        execute: () => {
+          setAstState(nextState);
+          if (nextCode !== prevCode) {
+            sourceCodeRef.current = nextCode;
+            setSourceCode(nextCode);
+          }
+        },
+        undo: () => {
+          setAstState(prevState);
+          if (nextCode !== prevCode) {
+            sourceCodeRef.current = prevCode;
+            setSourceCode(prevCode);
+          }
+        },
+      });
+    },
+    [topologicalMutator, studioAudio, commandManager]
+  );
 
-  const handleToggleBottomDock = (tab: 'mixer' | 'devices' | 'inspector') => {
+  const handleToggleBottomDock = useCallback((tab: 'mixer' | 'devices' | 'inspector') => {
     setActiveBottomDock((prev) => (prev === tab ? null : tab));
-  };
+  }, []);
 
-  const handleLaunchClip = async (clip: any) => {
-    studioAudio.unlockAudioContext();
-    setSelectedClipId(clip.id);
-    setActiveClipsByTrack((prev) => ({ ...prev, [clip.trackId]: clip.id }));
-    setIsPlaying(true);
-    try {
-      const compiledScore =
-        compiledScoreState ||
-        incrementalCompiler.getLastCompiledScore() ||
-        incrementalCompiler.compileDocument(sourceCode);
-      await studioAudio.launchClip(compiledScore, clip.id, clip.trackId, clip.events || []);
-    } catch {
-      // Ignore WebAudio absence in headless JSDOM tests
-    }
-  };
-
-  const handleLaunchScene = async (sceneIndex: number, clipsInScene: any[], sceneTempo?: number) => {
-    studioAudio.unlockAudioContext();
-    const nextMap: Record<string, string> = {};
-    const combinedEvents: any[] = [];
-    for (const c of clipsInScene) {
-      nextMap[c.trackId] = c.id;
-      if (c.events) combinedEvents.push(...c.events);
-    }
-    setActiveClipsByTrack(nextMap);
-    setIsPlaying(true);
-    try {
-      const compiledScore =
-        compiledScoreState ||
-        incrementalCompiler.getLastCompiledScore() ||
-        incrementalCompiler.compileDocument(sourceCode);
-      await studioAudio.launchScene(compiledScore, sceneIndex, combinedEvents, nextMap, sceneTempo);
-    } catch {
-      // Ignore WebAudio absence in headless JSDOM tests
-    }
-  };
-
-  const handleStopTrackClip = (trackId: string) => {
-    studioAudio.stopTrackClip(trackId);
-    setActiveClipsByTrack((prev) => {
-      const next = { ...prev };
-      delete next[trackId];
-      if (Object.keys(next).length === 0) {
-        setIsPlaying(false);
-      }
-      return next;
-    });
-  };
-
-  const handleStopAllClips = () => {
-    studioAudio.stop();
-    setActiveClipsByTrack({});
-    setIsPlaying(false);
-    setPlayheadBeat(0);
-  };
-
-  const handleQuantizeLaunchChange = (quantize: string) => {
-    handleUpdateAST({
-      mutationType: 'META_UPDATE',
-      metaKey: 'quantize_launch',
-      metaValue: quantize,
-    });
-  };
-
-  const handleCreateClipInSlot = (trackId: string, sceneIndex: number) => {
-    const newClipId = `${trackId}_s${sceneIndex}`;
-    const snippet = `\n  clip ${newClipId} "${trackId.toUpperCase()} Scene ${sceneIndex}" track=${trackId} scene=${sceneIndex} bars=1 {\n    c4:4 e4:4 g4:2\n  }\n`;
-    const lastBraceIdx = sourceCode.lastIndexOf('}');
-    const nextCode =
-      lastBraceIdx !== -1
-        ? sourceCode.slice(0, lastBraceIdx) + snippet + sourceCode.slice(lastBraceIdx)
-        : `${sourceCode}\n${snippet}`;
-    handleCodeEdit(nextCode);
-  };
-
-  const handleToggleTrackMute = (trackId: string) => {
-    studioAudio.toggleTrackMute(trackId);
-    setMutedTracks(studioAudio.getMutedTracks());
-  };
-
-  const handleToggleTrackSolo = (trackId: string) => {
-    studioAudio.toggleTrackSolo(trackId);
-    setSoloedTracks(studioAudio.getSoloedTracks());
-  };
-
-  const handleToggleTrackArm = (trackId: string) => {
-    studioAudio.toggleTrackArm(trackId);
-    setArmedTracks(studioAudio.getArmedTracks());
-  };
-
-  const handleToggleGroupMute = (groupId: string) => {
-    studioAudio.toggleGroupMute(groupId);
-    setMutedGroups(studioAudio.getMutedGroups());
-  };
-
-  const handleToggleGroupSolo = (groupId: string) => {
-    studioAudio.toggleGroupSolo(groupId);
-    setSoloedGroups(studioAudio.getSoloedGroups());
-  };
-
-  const handleSeekToMeasure = async (measureNumber: number) => {
-    setPlayheadBeat(Math.max(0, (measureNumber - 1) * 4));
-    if (isPlaying) {
+  const handleLaunchClip = useCallback(
+    async (clip: any) => {
       studioAudio.unlockAudioContext();
+      setSelectedClipId(clip.id);
+      setActiveClipsByTrack((prev) => ({ ...prev, [clip.trackId]: clip.id }));
+      setIsPlaying(true);
       try {
-        const compiledScore =
-          compiledScoreState ||
-          incrementalCompiler.getLastCompiledScore() ||
-          incrementalCompiler.compileDocument(sourceCode);
-        await studioAudio.seekToMeasure(compiledScore, measureNumber, loopEndMeasure);
+        const compiledScore = flushPendingCompile();
+        await studioAudio.launchClip(compiledScore, clip.id, clip.trackId, clip.events || []);
       } catch {
         // Ignore WebAudio absence in headless JSDOM tests
       }
-    }
-  };
+    },
+    [studioAudio, flushPendingCompile]
+  );
 
-  const handleLoopRangeChange = (startM: number | null, endM: number | null) => {
-    setLoopStartMeasure(startM);
-    setLoopEndMeasure(endM);
-    studioAudio.setArrangementLoopRange(startM, endM);
-    if (startM !== null && endM !== null) {
-      setIsLooping(true);
-      studioAudio.setLoop(true);
-    }
-  };
+  const handleLaunchScene = useCallback(
+    async (sceneIndex: number, clipsInScene: any[], sceneTempo?: number) => {
+      studioAudio.unlockAudioContext();
+      const nextMap: Record<string, string> = {};
+      const combinedEvents: any[] = [];
+      for (const c of clipsInScene) {
+        nextMap[c.trackId] = c.id;
+        if (c.events) combinedEvents.push(...c.events);
+      }
+      setActiveClipsByTrack(nextMap);
+      setIsPlaying(true);
+      try {
+        const compiledScore = flushPendingCompile();
+        await studioAudio.launchScene(
+          compiledScore,
+          sceneIndex,
+          combinedEvents,
+          nextMap,
+          sceneTempo
+        );
+      } catch {
+        // Ignore WebAudio absence in headless JSDOM tests
+      }
+    },
+    [studioAudio, flushPendingCompile]
+  );
 
-  const handleAddLocator = (name: string, measureNumber: number) => {
-    const snippet = `\n  locator "${name}" at measure ${measureNumber}\n`;
-    const firstMeasureIdx = sourceCode.search(/\bmeasure\s+\d+/i);
-    const nextCode =
-      firstMeasureIdx !== -1
-        ? sourceCode.slice(0, firstMeasureIdx) + snippet + '  ' + sourceCode.slice(firstMeasureIdx)
-        : `${sourceCode}\n${snippet}`;
-    handleCodeEdit(nextCode);
-  };
+  const handleStopTrackClip = useCallback(
+    (trackId: string) => {
+      studioAudio.stopTrackClip(trackId);
+      setActiveClipsByTrack((prev) => {
+        const next = { ...prev };
+        delete next[trackId];
+        if (Object.keys(next).length === 0) {
+          setIsPlaying(false);
+        }
+        return next;
+      });
+    },
+    [studioAudio]
+  );
 
-  const handleToggleMetronome = () => {
-    const next = !isMetronomeEnabled;
+  const handleStopAllClips = useCallback(() => {
+    studioAudio.stop();
+    playheadBus.reset(compiledScoreRef.current?.meta?.tempo);
+    setActiveClipsByTrack({});
+    setIsPlaying(false);
+  }, [studioAudio, playheadBus]);
+
+  const handleQuantizeLaunchChange = useCallback(
+    (quantize: string) => {
+      handleUpdateAST({
+        mutationType: 'META_UPDATE',
+        metaKey: 'quantize_launch',
+        metaValue: quantize,
+      });
+    },
+    [handleUpdateAST]
+  );
+
+  const handleCodeEdit = useCallback(
+    (nextCode: string) => {
+      const prevCode = sourceCodeRef.current;
+      sourceCodeRef.current = nextCode;
+      const isTestEnv = studioAudio.soundfontLoader.isTestEnvironment();
+
+      if (!isTestEnv && prevCode.length > SYNC_COMPILE_MAX_CHARS) {
+        const now = Date.now();
+        const batch = editBatchRef.current;
+        if (
+          batch &&
+          now - batch.lastAt < UNDO_BATCH_WINDOW_MS &&
+          Math.abs(nextCode.length - batch.latestCode.length) < UNDO_BATCH_MAX_DELTA_CHARS
+        ) {
+          batch.latestCode = nextCode;
+          batch.lastAt = now;
+          setSourceCode(nextCode);
+          return;
+        }
+        const newBatch = {
+          startedAt: now,
+          lastAt: now,
+          latestCode: nextCode,
+          prevCode,
+        };
+        editBatchRef.current = newBatch;
+        commandManager.executeCommand({
+          execute: () => {
+            sourceCodeRef.current = newBatch.latestCode;
+            setSourceCode(newBatch.latestCode);
+          },
+          undo: () => {
+            sourceCodeRef.current = newBatch.prevCode;
+            setSourceCode(newBatch.prevCode);
+          },
+        });
+        return;
+      }
+
+      editBatchRef.current = null;
+      commandManager.executeCommand({
+        execute: () => {
+          sourceCodeRef.current = nextCode;
+          setSourceCode(nextCode);
+        },
+        undo: () => {
+          sourceCodeRef.current = prevCode;
+          setSourceCode(prevCode);
+        },
+      });
+    },
+    [studioAudio, commandManager]
+  );
+
+  const handleSelectPreset = useCallback(
+    (presetCode: string) => {
+      editBatchRef.current = null;
+      handleCodeEdit(presetCode);
+    },
+    [handleCodeEdit]
+  );
+
+  const handleCreateClipInSlot = useCallback(
+    (trackId: string, sceneIndex: number) => {
+      editBatchRef.current = null;
+      const curCode = sourceCodeRef.current;
+      const newClipId = `${trackId}_s${sceneIndex}`;
+      const snippet = `\n  clip ${newClipId} "${trackId.toUpperCase()} Scene ${sceneIndex}" track=${trackId} scene=${sceneIndex} bars=1 {\n    c4:4 e4:4 g4:2\n  }\n`;
+      const lastBraceIdx = curCode.lastIndexOf('}');
+      const nextCode =
+        lastBraceIdx !== -1
+          ? curCode.slice(0, lastBraceIdx) + snippet + curCode.slice(lastBraceIdx)
+          : `${curCode}\n${snippet}`;
+      handleCodeEdit(nextCode);
+    },
+    [handleCodeEdit]
+  );
+
+  const handleToggleTrackMute = useCallback(
+    (trackId: string) => {
+      studioAudio.toggleTrackMute(trackId);
+      setMutedTracks(studioAudio.getMutedTracks());
+    },
+    [studioAudio]
+  );
+
+  const handleToggleTrackSolo = useCallback(
+    (trackId: string) => {
+      studioAudio.toggleTrackSolo(trackId);
+      setSoloedTracks(studioAudio.getSoloedTracks());
+    },
+    [studioAudio]
+  );
+
+  const handleToggleTrackArm = useCallback(
+    (trackId: string) => {
+      studioAudio.toggleTrackArm(trackId);
+      setArmedTracks(studioAudio.getArmedTracks());
+    },
+    [studioAudio]
+  );
+
+  const handleToggleGroupMute = useCallback(
+    (groupId: string) => {
+      studioAudio.toggleGroupMute(groupId);
+      setMutedGroups(studioAudio.getMutedGroups());
+    },
+    [studioAudio]
+  );
+
+  const handleToggleGroupSolo = useCallback(
+    (groupId: string) => {
+      studioAudio.toggleGroupSolo(groupId);
+      setSoloedGroups(studioAudio.getSoloedGroups());
+    },
+    [studioAudio]
+  );
+
+  const handleSeekToMeasure = useCallback(
+    async (measureNumber: number) => {
+      playheadBus.seek(Math.max(0, (measureNumber - 1) * 4));
+      if (isPlayingRef.current) {
+        studioAudio.unlockAudioContext();
+        try {
+          const compiledScore = flushPendingCompile();
+          await studioAudio.seekToMeasure(compiledScore, measureNumber, loopEndMeasureRef.current);
+        } catch {
+          // Ignore WebAudio absence in headless JSDOM tests
+        }
+      }
+    },
+    [playheadBus, studioAudio, flushPendingCompile]
+  );
+
+  const handleLoopRangeChange = useCallback(
+    (startM: number | null, endM: number | null) => {
+      setLoopStartMeasure(startM);
+      setLoopEndMeasure(endM);
+      studioAudio.setArrangementLoopRange(startM, endM);
+      if (startM !== null && endM !== null) {
+        setIsLooping(true);
+        studioAudio.setLoop(true);
+      }
+    },
+    [studioAudio]
+  );
+
+  const handleAddLocator = useCallback(
+    (name: string, measureNumber: number) => {
+      editBatchRef.current = null;
+      const curCode = sourceCodeRef.current;
+      const snippet = `\n  locator "${name}" at measure ${measureNumber}\n`;
+      const firstMeasureIdx = curCode.search(/\bmeasure\s+\d+/i);
+      const nextCode =
+        firstMeasureIdx !== -1
+          ? curCode.slice(0, firstMeasureIdx) + snippet + '  ' + curCode.slice(firstMeasureIdx)
+          : `${curCode}\n${snippet}`;
+      handleCodeEdit(nextCode);
+    },
+    [handleCodeEdit]
+  );
+
+  const handleToggleMetronome = useCallback(() => {
+    const next = !isMetronomeEnabledRef.current;
     setIsMetronomeEnabled(next);
     studioAudio.setMetronomeEnabled(next);
-  };
+  }, [studioAudio]);
 
-  const handleCountInBarsChange = (bars: number) => {
-    setCountInBars(bars);
-    studioAudio.setCountInBars(bars);
-  };
+  const handleCountInBarsChange = useCallback(
+    (bars: number) => {
+      setCountInBars(bars);
+      studioAudio.setCountInBars(bars);
+    },
+    [studioAudio]
+  );
 
-  const handleTapTempo = () => {
+  const handleTapTempo = useCallback(() => {
     const detectedBpm = metronomeCapture.registerTap(Date.now());
     if (detectedBpm !== null) {
       setScoreMeta((prev) => ({ ...prev, tempo: detectedBpm }));
@@ -782,48 +1312,44 @@ export default function SplitWorkspace() {
         metaValue: detectedBpm,
       });
     }
-  };
+  }, [metronomeCapture, handleUpdateAST]);
 
-  const handleCaptureMidi = () => {
-    const firstTrackId = compiledScoreState?.defs?.[0]?.id || 'pno';
-    const existingMeasures = (compiledScoreState?.events || []).reduce(
+  const handleCaptureMidi = useCallback(() => {
+    editBatchRef.current = null;
+    const curScore = compiledScoreRef.current;
+    const curCode = sourceCodeRef.current;
+    const firstTrackId = curScore?.defs?.[0]?.id || 'pno';
+    const existingMeasures = (curScore?.events || []).reduce(
       (maxM: number, ev: any) => Math.max(maxM, ev.measureNumber || 1),
       0
     );
     const nextMeasureNum = existingMeasures + 1;
     const captured = metronomeCapture.flushCapturedNotesToTenutoMeasure(
-      scoreMeta.tempo || 120,
+      scoreMetaRef.current.tempo || 120,
       firstTrackId,
       nextMeasureNum
     );
     if (!captured) return;
 
-    if (/\btenuto\b/i.test(sourceCode) || /\bmeasure\s+\d+/i.test(sourceCode)) {
-      const lastBraceIdx = sourceCode.lastIndexOf('}');
+    if (/\btenuto\b/i.test(curCode) || /\bmeasure\s+\d+/i.test(curCode)) {
+      const lastBraceIdx = curCode.lastIndexOf('}');
       const nextCode =
         lastBraceIdx !== -1
-          ? `${sourceCode.slice(0, lastBraceIdx)}\n${captured.measureCode}\n}`
-          : `${sourceCode}\n${captured.measureCode}`;
+          ? `${curCode.slice(0, lastBraceIdx)}\n${captured.measureCode}\n}`
+          : `${curCode}\n${captured.measureCode}`;
       handleCodeEdit(nextCode);
     } else {
-      const nextCode = `${sourceCode.trim()} ${captured.tokens.join(' ')}`;
+      const nextCode = `${curCode.trim()} ${captured.tokens.join(' ')}`;
       handleCodeEdit(nextCode);
     }
-  };
+  }, [metronomeCapture, handleCodeEdit]);
 
-  const handleCodeEdit = (nextCode: string) => {
-    const prevCode = sourceCode;
-    commandManager.executeCommand({
-      execute: () => setSourceCode(nextCode),
-      undo: () => setSourceCode(prevCode),
-    });
-  };
-
-  const handlePasteTenFromClipboard = async () => {
+  const handlePasteTenFromClipboard = useCallback(async () => {
     try {
       if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
         const clipText = await navigator.clipboard.readText();
         if (clipText && clipText.trim().length > 0) {
+          editBatchRef.current = null;
           handleCodeEdit(clipText);
           setIsCodeVisible(true);
         }
@@ -831,200 +1357,370 @@ export default function SplitWorkspace() {
     } catch {
       // Browser requires explicit user gesture or native long-press inside textarea
     }
-  };
+  }, [handleCodeEdit]);
 
-  const handleCanvasMutation = (
-    eventData: any,
-    deltaX: number,
-    semitoneDelta: number = 0,
-    zScale: number = 100
-  ) => {
-    if (!eventData || !eventData.rawToken) return;
-    try {
-      const preferFlats = ['F', 'Bb', 'Eb', 'Ab', 'Db', 'Gb'].includes(
-        scoreMeta.key || ''
-      );
-
-      if (eventData.isBeatWideMutation && semitoneDelta !== 0) {
-        const beatWhole =
-          typeof eventData.beatStartWhole === 'number'
-            ? eventData.beatStartWhole
-            : eventData.startTime
-              ? eventData.startTime.numerator /
-                Math.max(1, eventData.startTime.denominator)
-              : 0;
-        const nextCode = topologicalMutator.transposeBeatEventsInSource(
-          sourceCode,
-          compiledEvents,
-          beatWhole,
-          semitoneDelta,
-          preferFlats
+  const handleCanvasMutation = useCallback(
+    (eventData: any, deltaX: number, semitoneDelta: number = 0, zScale: number = 100) => {
+      if (!eventData || !eventData.rawToken) return;
+      editBatchRef.current = null;
+      const curCode = sourceCodeRef.current;
+      try {
+        const preferFlats = ['F', 'Bb', 'Eb', 'Ab', 'Db', 'Gb'].includes(
+          scoreMetaRef.current.key || ''
         );
-        if (nextCode === sourceCode) return;
-        const prevCode = sourceCode;
+
+        if (eventData.isBeatWideMutation && semitoneDelta !== 0) {
+          const beatWhole =
+            typeof eventData.beatStartWhole === 'number'
+              ? eventData.beatStartWhole
+              : eventData.startTime
+                ? eventData.startTime.numerator /
+                  Math.max(1, eventData.startTime.denominator)
+                : 0;
+          const nextCode = topologicalMutator.transposeBeatEventsInSource(
+            curCode,
+            compiledEventsRef.current,
+            beatWhole,
+            semitoneDelta,
+            preferFlats
+          );
+          if (nextCode === curCode) return;
+          const prevCode = curCode;
+          const cmd = new ASTCommand(nextCode);
+          cmd.execute = () => {
+            sourceCodeRef.current = nextCode;
+            setSourceCode(nextCode);
+          };
+          cmd.undo = () => {
+            sourceCodeRef.current = prevCode;
+            setSourceCode(prevCode);
+          };
+          commandManager.executeCommand(cmd);
+          return;
+        }
+
+        let mutatedToken = eventData.rawToken;
+        if (deltaX !== 0) {
+          mutatedToken = topologicalMutator.resizeDuration(
+            mutatedToken,
+            deltaX,
+            zScale,
+            eventData.duration
+          );
+        }
+        if (semitoneDelta !== 0) {
+          mutatedToken = topologicalMutator.transposePitch(
+            mutatedToken,
+            semitoneDelta,
+            preferFlats,
+            eventData.pitch?.midi
+          );
+        }
+        if (mutatedToken === eventData.rawToken) return;
+
+        const nextCode = topologicalMutator.replaceEventInSource(
+          curCode,
+          eventData,
+          mutatedToken
+        );
+        const prevCode = curCode;
         const cmd = new ASTCommand(nextCode);
-        cmd.execute = () => setSourceCode(nextCode);
-        cmd.undo = () => setSourceCode(prevCode);
-        commandManager.executeCommand(cmd);
-        return;
-      }
-
-      let mutatedToken = eventData.rawToken;
-      if (deltaX !== 0) {
-        mutatedToken = topologicalMutator.resizeDuration(
-          mutatedToken,
-          deltaX,
-          zScale,
-          eventData.duration
-        );
-      }
-      if (semitoneDelta !== 0) {
-        mutatedToken = topologicalMutator.transposePitch(
-          mutatedToken,
-          semitoneDelta,
-          preferFlats,
-          eventData.pitch?.midi
-        );
-      }
-      if (mutatedToken === eventData.rawToken) return;
-
-      const nextCode = topologicalMutator.replaceEventInSource(
-        sourceCode,
-        eventData,
-        mutatedToken
-      );
-      const prevCode = sourceCode;
-      const cmd = new ASTCommand(nextCode);
-      cmd.execute = () => setSourceCode(nextCode);
-      cmd.undo = () => setSourceCode(prevCode);
-      commandManager.executeCommand(cmd);
-    } catch {
-      // Ignore invalid resize or transpose bounds
-    }
-  };
-
-  const handleInspectorUpdate = (updates: any) => {
-    if (!activeSelection || !activeSelection.rawToken) return;
-    try {
-      let mutatedToken = activeSelection.rawToken;
-      if (typeof updates.transposeSemitones === 'number' && updates.transposeSemitones !== 0) {
-        mutatedToken = topologicalMutator.transposePitch(
-          mutatedToken,
-          updates.transposeSemitones
-        );
-      } else {
-        mutatedToken = topologicalMutator.mutateTokenModifiers(mutatedToken, {
-          duration: updates.duration,
-          velocity: updates.velocity,
-          pan: updates.pan,
-          chance: updates.chance,
-          articulation: updates.articulation,
-          lyric: updates.lyric,
-          swell: updates.swell,
-          ornament: updates.ornament as any,
-          pullMs: updates.pullMs,
-        });
-      }
-      const nextCode = topologicalMutator.replaceEventInSource(sourceCode, activeSelection, mutatedToken);
-      const prevCode = sourceCode;
-      const nextSelection = {
-        ...activeSelection,
-        ...updates,
-        rawToken: mutatedToken,
-        sourceEndOffset:
-          typeof activeSelection.sourceStartOffset === 'number'
-            ? activeSelection.sourceStartOffset + mutatedToken.length
-            : undefined,
-      };
-      const prevSelection = { ...activeSelection };
-
-      commandManager.executeCommand({
-        execute: () => {
+        cmd.execute = () => {
+          sourceCodeRef.current = nextCode;
           setSourceCode(nextCode);
-          setActiveSelection(nextSelection);
-        },
-        undo: () => {
+        };
+        cmd.undo = () => {
+          sourceCodeRef.current = prevCode;
           setSourceCode(prevCode);
-          setActiveSelection(prevSelection);
-        },
+        };
+        commandManager.executeCommand(cmd);
+      } catch {
+        // Ignore invalid resize or transpose bounds
+      }
+    },
+    [topologicalMutator, commandManager]
+  );
+
+  const handleInspectorUpdate = useCallback(
+    (updates: any) => {
+      const curSelection = activeSelectionRef.current;
+      if (!curSelection || !curSelection.rawToken) return;
+      editBatchRef.current = null;
+      const curCode = sourceCodeRef.current;
+      try {
+        let mutatedToken = curSelection.rawToken;
+        if (typeof updates.transposeSemitones === 'number' && updates.transposeSemitones !== 0) {
+          mutatedToken = topologicalMutator.transposePitch(
+            mutatedToken,
+            updates.transposeSemitones
+          );
+        } else {
+          mutatedToken = topologicalMutator.mutateTokenModifiers(mutatedToken, {
+            duration: updates.duration,
+            velocity: updates.velocity,
+            pan: updates.pan,
+            chance: updates.chance,
+            articulation: updates.articulation,
+            mute: updates.mute,
+            bowTechnique: updates.bowTechnique,
+            dynamicAccent: updates.dynamicAccent,
+            vibratoMode: updates.vibratoMode,
+            niente: updates.niente,
+            flutterTongue: updates.flutterTongue,
+            harmonics: updates.harmonics,
+            portamento: updates.portamento,
+            detune: updates.detune,
+            lyric: updates.lyric,
+            swell: updates.swell,
+            ornament: updates.ornament as any,
+            pullMs: updates.pullMs,
+          });
+        }
+        const nextCode = topologicalMutator.replaceEventInSource(curCode, curSelection, mutatedToken);
+        const prevCode = curCode;
+        const nextSelection = {
+          ...curSelection,
+          ...updates,
+          rawToken: mutatedToken,
+          sourceEndOffset:
+            typeof curSelection.sourceStartOffset === 'number'
+              ? curSelection.sourceStartOffset + mutatedToken.length
+              : undefined,
+        };
+        const prevSelection = { ...curSelection };
+
+        commandManager.executeCommand({
+          execute: () => {
+            sourceCodeRef.current = nextCode;
+            setSourceCode(nextCode);
+            setActiveSelection(nextSelection);
+          },
+          undo: () => {
+            sourceCodeRef.current = prevCode;
+            setSourceCode(prevCode);
+            setActiveSelection(prevSelection);
+          },
+        });
+      } catch {
+        // Ignore invalid inspector token updates
+      }
+    },
+    [topologicalMutator, commandManager]
+  );
+
+  const handleCommitAutomation = useCallback(
+    (
+      trackId: string,
+      measureNumber: number,
+      param: string,
+      values: number[],
+      curve: string
+    ) => {
+      editBatchRef.current = null;
+      const curCode = sourceCodeRef.current;
+      const nextCode = topologicalMutator.upsertTrackAutomationInSource(
+        curCode,
+        trackId,
+        measureNumber,
+        param,
+        values,
+        curve
+      );
+      if (nextCode !== curCode) {
+        handleCodeEdit(nextCode);
+      }
+    },
+    [topologicalMutator, handleCodeEdit]
+  );
+
+  const handleApplyMidiTransform = useCallback(
+    (transform: MidiTransformType, targetTrackId?: string | null) => {
+      editBatchRef.current = null;
+      const curCode = sourceCodeRef.current;
+      const nextCode = MidiTransformAndGeneratorEngine.applyTransformToSource(
+        curCode,
+        transform,
+        targetTrackId
+      );
+      if (nextCode !== curCode) {
+        handleCodeEdit(nextCode);
+      }
+    },
+    [handleCodeEdit]
+  );
+
+  const handleGenerateMidiPattern = useCallback(
+    (generator: MidiGeneratorType, targetTrackId?: string | null) => {
+      editBatchRef.current = null;
+      const curCode = sourceCodeRef.current;
+      const curScore = compiledScoreRef.current;
+      const activeTrack = targetTrackId || curScore?.defs?.[0]?.id || 'pno';
+      const trackDef = (curScore?.defs || []).find((d: any) => d.id === activeTrack);
+      const isGrid = trackDef?.style === 'grid';
+      const nextCode = MidiTransformAndGeneratorEngine.injectGeneratedPatternIntoSource(
+        curCode,
+        generator,
+        activeTrack,
+        scoreMetaRef.current.key || 'C',
+        scoreMetaRef.current.scale || 'minor',
+        isGrid
+      );
+      if (nextCode !== curCode) {
+        handleCodeEdit(nextCode);
+      }
+    },
+    [handleCodeEdit]
+  );
+
+  // Orchestral DeviceChainDock callbacks
+  const handleSoundFontTierChange = useCallback(
+    (choice: DeviceSoundFontTierChoice) => {
+      const canonical = toCanonicalOrchestralTier(choice);
+      setSoundFontTier(canonical);
+      studioAudio.setOrchestralTier(canonical);
+      handleUpdateAST({
+        mutationType: 'META_UPDATE',
+        metaKey: 'soundfont_tier',
+        metaValue: canonical,
       });
-    } catch {
-      // Ignore invalid inspector token updates
+    },
+    [studioAudio, handleUpdateAST]
+  );
+
+  const handleSeatingPresetChange = useCallback(
+    (preset: DeviceSeatingToggleValue) => {
+      const norm = normalizeSeatingPreset(preset);
+      setSeatingPreset(norm);
+      studioAudio.setOrchestralSeating(norm);
+      handleUpdateAST({
+        mutationType: 'META_UPDATE',
+        metaKey: 'seating',
+        metaValue: norm,
+      });
+    },
+    [studioAudio, handleUpdateAST]
+  );
+
+  const handleUploadSoundFont = useCallback(
+    async (file: File) => {
+      setIsUploadingSoundFont(true);
+      setSoundFontUploadError(null);
+      try {
+        const buf = await file.arrayBuffer();
+        const info = await studioAudio.loadUserSoundFontBuffer(buf, file.name);
+        if (!loadedSoundBankRef.current) {
+          const scoreMetaTier = compiledScoreRef.current?.meta?.soundfontTier;
+          preUploadSoundFontTierRef.current = scoreMetaTier
+            ? toDeviceTierChoice(scoreMetaTier)
+            : soundFontTierRef.current !== 'spessasynth'
+              ? soundFontTierRef.current
+              : 'auto';
+        }
+        setLoadedSoundBank({
+          id: info.id,
+          name: info.name,
+          format: info.format,
+          byteLength: info.byteLength,
+          presetCount: info.presets?.length ?? 0,
+          source: 'file',
+        });
+        handleSoundFontTierChange('spessasynth');
+      } catch (err) {
+        setSoundFontUploadError(
+          err instanceof Error ? err.message : 'Invalid SoundFont file'
+        );
+      } finally {
+        setIsUploadingSoundFont(false);
+      }
+    },
+    [studioAudio, handleSoundFontTierChange]
+  );
+
+  const handleClearSoundFont = useCallback(() => {
+    studioAudio.clearUserSoundFont();
+    setLoadedSoundBank(null);
+    setSoundFontUploadError(null);
+    const preUploadTier = preUploadSoundFontTierRef.current;
+    preUploadSoundFontTierRef.current = null;
+    const scoreMetaTier = compiledScoreRef.current?.meta?.soundfontTier;
+    if (
+      soundFontTierRef.current === 'spessasynth' ||
+      (scoreMetaTier && toDeviceTierChoice(scoreMetaTier) === 'spessasynth')
+    ) {
+      const scoreFallback =
+        scoreMetaTier && toDeviceTierChoice(scoreMetaTier) !== 'spessasynth'
+          ? toDeviceTierChoice(scoreMetaTier)
+          : null;
+      const revertedTier: DeviceSoundFontTierChoice =
+        preUploadTier && preUploadTier !== 'spessasynth'
+          ? preUploadTier
+          : scoreFallback ?? 'auto';
+      handleSoundFontTierChange(revertedTier);
     }
-  };
+  }, [studioAudio, handleSoundFontTierChange]);
 
-  const handleCommitAutomation = (
-    trackId: string,
-    measureNumber: number,
-    param: string,
-    values: number[],
-    curve: string
-  ) => {
-    const nextCode = topologicalMutator.upsertTrackAutomationInSource(
-      sourceCode,
-      trackId,
-      measureNumber,
-      param,
-      values,
-      curve
-    );
-    if (nextCode !== sourceCode) {
-      handleCodeEdit(nextCode);
+  const getOrchestralTelemetry = useCallback((): OrchestralTelemetrySnapshot => {
+    return studioAudio.getOrchestralTelemetry();
+  }, [studioAudio]);
+
+  // Stable UI callbacks for Transport/Session/Arrangement/Inspector/Mixer
+  const handleMainViewChange = useCallback((view: MainStudioView) => {
+    setActiveMainView(view);
+    setMobileFocusPane('visual');
+  }, []);
+
+  const handleToggleCodeVisible = useCallback(() => {
+    setIsCodeVisible((prev) => {
+      const next = !prev;
+      if (next && mobileFocusPaneRef.current === 'visual') {
+        setMobileFocusPane('code');
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleIphonePortraitStable = useCallback(() => {
+    const next = !isIphonePortraitRef.current;
+    handleSetIphonePortrait(next);
+    if (
+      next &&
+      activeMainViewRef.current !== 'tab_flow' &&
+      activeMainViewRef.current !== 'piano_roll'
+    ) {
+      setActiveMainView('tab_flow');
     }
-  };
+  }, []);
 
-  const handleApplyMidiTransform = (transform: MidiTransformType, targetTrackId?: string | null) => {
-    const nextCode = MidiTransformAndGeneratorEngine.applyTransformToSource(
-      sourceCode,
-      transform,
-      targetTrackId
-    );
-    if (nextCode !== sourceCode) {
-      handleCodeEdit(nextCode);
-    }
-  };
+  const handleSelectClip = useCallback((clip: any) => {
+    setSelectedClipId(clip.id);
+  }, []);
 
-  const handleGenerateMidiPattern = (generator: MidiGeneratorType, targetTrackId?: string | null) => {
-    const activeTrack =
-      targetTrackId || compiledScoreState?.defs?.[0]?.id || 'pno';
-    const trackDef = (compiledScoreState?.defs || []).find((d: any) => d.id === activeTrack);
-    const isGrid = trackDef?.style === 'grid';
-    const nextCode = MidiTransformAndGeneratorEngine.injectGeneratedPatternIntoSource(
-      sourceCode,
-      generator,
-      activeTrack,
-      scoreMeta.key || 'C',
-      scoreMeta.scale || 'minor',
-      isGrid
-    );
-    if (nextCode !== sourceCode) {
-      handleCodeEdit(nextCode);
-    }
-  };
+  const handleOpenTrackInPianoRoll = useCallback(() => {
+    setActiveMainView('piano_roll');
+  }, []);
 
-  const mixerMeterBeat = activeBottomDock === 'mixer' ? Math.round(playheadBeat * 2) / 2 : 0;
+  const handleUpdateScoreMeta = useCallback(
+    (key: string, val: string | number | boolean) => {
+      handleUpdateAST({ mutationType: 'META_UPDATE', metaKey: key, metaValue: val });
+    },
+    [handleUpdateAST]
+  );
 
-  const enrichedMixerAstState = useMemo<ASTState>(() => {
-    const meterMap =
-      activeBottomDock === 'mixer'
-        ? studioAudio.getTrackMeterLevels(compiledScoreState, mixerMeterBeat)
-        : {};
+  const handleInspectTrackDevices = useCallback((trackId: string) => {
+    setDeviceDockTrackId(trackId);
+    setActiveBottomDock('devices');
+  }, []);
+
+  // Base Mixer AST state (no playheadBeat — meter polling lives inside <PlayheadBoundMixer />)
+  const baseMixerAstState = useMemo<ASTState>(() => {
     return {
       ...astState,
-      tracks: astState.tracks.map((t) => {
-        const m = meterMap[t.id];
-        return {
-          ...t,
-          muted: mutedTracks.includes(t.id),
-          soloed: soloedTracks.includes(t.id),
-          armed: armedTracks.includes(t.id),
-          peakDb: m?.peakDb,
-          rmsDb: m?.rmsDb,
-          peakNorm: m?.peakNorm,
-          rmsNorm: m?.rmsNorm,
-          clipping: m?.clipping,
-        };
-      }),
+      tracks: astState.tracks.map((t) => ({
+        ...t,
+        muted: mutedTracks.includes(t.id),
+        soloed: soloedTracks.includes(t.id),
+        armed: armedTracks.includes(t.id),
+      })),
       groups: (compiledScoreState?.groups || []).map((g: any) => ({
         id: g.id,
         name: g.name,
@@ -1042,8 +1738,6 @@ export default function SplitWorkspace() {
   }, [
     astState,
     compiledScoreState,
-    activeBottomDock,
-    mixerMeterBeat,
     mutedTracks,
     soloedTracks,
     armedTracks,
@@ -1215,7 +1909,9 @@ export default function SplitWorkspace() {
             onMouseMove={revealTopBar}
             className={isImmersiveStage ? 'sr-only' : 'shrink-0'}
           >
-            <Transport
+            <PlayheadBoundTransport
+              playheadBus={playheadBus}
+              idleRefreshRateHz={displayRefreshTelemetry.snappedHz}
               isPlaying={isPlaying}
               onTogglePlay={handleTogglePlay}
               onStop={handleStop}
@@ -1224,11 +1920,10 @@ export default function SplitWorkspace() {
               tempo={scoreMeta.tempo}
               timeSignature={scoreMeta.time}
               title={scoreMeta.title}
-              currentBeat={playheadBeat}
               rootKey={scoreMeta.key}
               scaleName={scoreMeta.scale}
               onKeyScaleChange={handleKeyScaleChange}
-              onSelectPreset={(presetCode) => handleCodeEdit(presetCode)}
+              onSelectPreset={handleSelectPreset}
               onPredownloadScore={handlePredownloadScore}
               predownloadState={predownloadState}
               onExportWav={handleExportWav}
@@ -1238,22 +1933,11 @@ export default function SplitWorkspace() {
               masterVolume={masterVolume}
               onMasterVolumeChange={handleMasterVolumeChange}
               activeMainView={activeMainView}
-              onMainViewChange={(view) => {
-                setActiveMainView(view);
-                setMobileFocusPane('visual');
-              }}
+              onMainViewChange={handleMainViewChange}
               activeBottomDock={activeBottomDock}
               onToggleBottomDock={handleToggleBottomDock}
               isCodeVisible={isCodeVisible}
-              onToggleCodeVisible={() => {
-                setIsCodeVisible((prev) => {
-                  const next = !prev;
-                  if (next && mobileFocusPane === 'visual') {
-                    setMobileFocusPane('code');
-                  }
-                  return next;
-                });
-              }}
+              onToggleCodeVisible={handleToggleCodeVisible}
               isMetronomeEnabled={isMetronomeEnabled}
               onToggleMetronome={handleToggleMetronome}
               countInBars={countInBars}
@@ -1263,8 +1947,7 @@ export default function SplitWorkspace() {
               isFullscreen={isFullscreen}
               onToggleFullscreen={handleToggleFullscreen}
               isIphonePortrait={isIphonePortrait}
-              onToggleIphonePortrait={handleToggleIphonePortrait}
-              displayRefreshRateHz={livePlaybackHz ?? displayRefreshTelemetry.snappedHz}
+              onToggleIphonePortrait={handleToggleIphonePortraitStable}
             />
           </div>
 
@@ -1302,6 +1985,14 @@ export default function SplitWorkspace() {
               >
                 {memoryStatus === 'saving' ? '● Saving...' : '✓ Saved'}
               </span>
+              {isCompilingLargeScore && (
+                <span
+                  data-testid="large-score-compiling-badge"
+                  className="text-[10px] font-mono px-1.5 py-0.5 rounded border bg-sky-500/15 border-sky-500/40 text-sky-300"
+                >
+                  ⟳ Compiling...
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-2">
@@ -1334,7 +2025,8 @@ export default function SplitWorkspace() {
               code={sourceCode}
               onChange={handleCodeEdit}
               events={compiledEvents}
-              playheadBeat={playheadBeat}
+              playheadBus={playheadBus}
+              isVisible={!isImmersiveStage && isCodeVisible}
               isPlaying={isPlaying}
             />
           </div>
@@ -1381,11 +2073,12 @@ export default function SplitWorkspace() {
                 onSelect={setActiveSelection}
                 onMutation={handleCanvasMutation}
                 events={compiledEvents}
-                playheadBeat={activeMainView === 'piano_roll' ? playheadBeat : 0}
+                playheadBus={playheadBus}
+                isActiveView={activeMainView === 'piano_roll'}
                 isPlaying={activeMainView === 'piano_roll' ? isPlaying : false}
                 rootKey={scoreMeta.key}
                 scaleName={scoreMeta.scale}
-                automationLanes={compiledScoreState?.automationLanes || []}
+                automationLanes={compiledScoreState?.automationLanes || EMPTY_AUTOMATION_LANES}
                 onCommitAutomation={handleCommitAutomation}
                 onApplyMidiTransform={handleApplyMidiTransform}
                 onGenerateMidiPattern={handleGenerateMidiPattern}
@@ -1396,7 +2089,7 @@ export default function SplitWorkspace() {
               <TabChordFlowView
                 score={compiledScoreState}
                 events={compiledEvents}
-                playheadBeat={playheadBeat}
+                playheadBus={playheadBus}
                 isPlaying={isPlaying}
                 rootKey={scoreMeta.key}
               />
@@ -1404,7 +2097,7 @@ export default function SplitWorkspace() {
 
             {/* Session View Container */}
             {activeMainView === 'session' && (
-              <SessionView
+              <MemoSessionView
                 score={compiledScoreState}
                 activeClipsByTrack={activeClipsByTrack}
                 selectedClipId={selectedClipId}
@@ -1414,16 +2107,16 @@ export default function SplitWorkspace() {
                 onStopTrackClip={handleStopTrackClip}
                 onStopAllClips={handleStopAllClips}
                 onLaunchScene={handleLaunchScene}
-                onSelectClip={(clip) => setSelectedClipId(clip.id)}
+                onSelectClip={handleSelectClip}
                 onCreateClipInSlot={handleCreateClipInSlot}
               />
             )}
 
             {/* Arrangement View Container */}
             {activeMainView === 'arrangement' && (
-              <ArrangementView
+              <PlayheadBoundArrangementView
+                playheadBus={playheadBus}
                 score={compiledScoreState}
-                playheadBeat={playheadBeat}
                 isPlaying={isPlaying}
                 mutedTracks={mutedTracks}
                 soloedTracks={soloedTracks}
@@ -1434,7 +2127,7 @@ export default function SplitWorkspace() {
                 onSeekToMeasure={handleSeekToMeasure}
                 onLoopRangeChange={handleLoopRangeChange}
                 onAddLocator={handleAddLocator}
-                onOpenTrackInPianoRoll={() => setActiveMainView('piano_roll')}
+                onOpenTrackInPianoRoll={handleOpenTrackInPianoRoll}
                 onCommitAutomation={handleCommitAutomation}
               />
             )}
@@ -1468,9 +2161,8 @@ export default function SplitWorkspace() {
             onUpdate={handleInspectorUpdate}
             score={compiledScoreState}
             onSelectEventFromInspector={setActiveSelection}
-            onUpdateScoreMeta={(key, val) =>
-              handleUpdateAST({ mutationType: 'META_UPDATE', metaKey: key, metaValue: val })
-            }
+            onUpdateScoreMeta={handleUpdateScoreMeta}
+            isActive={activeBottomDock === 'inspector' && !isImmersiveStage}
           />
         </div>
         <div
@@ -1483,6 +2175,17 @@ export default function SplitWorkspace() {
             selectedTrackId={deviceDockTrackId}
             onSelectTrack={setDeviceDockTrackId}
             onUpdateAST={handleUpdateAST}
+            isActive={activeBottomDock === 'devices' && !isImmersiveStage}
+            soundFontTier={soundFontTier}
+            onSoundFontTierChange={handleSoundFontTierChange}
+            seatingPreset={seatingPreset}
+            onSeatingPresetChange={handleSeatingPresetChange}
+            loadedSoundBank={loadedSoundBank}
+            soundFontUploadError={soundFontUploadError}
+            isUploadingSoundFont={isUploadingSoundFont}
+            onUploadSoundFont={handleUploadSoundFont}
+            onClearSoundFont={handleClearSoundFont}
+            getOrchestralTelemetry={getOrchestralTelemetry}
           />
         </div>
         <div
@@ -1494,18 +2197,20 @@ export default function SplitWorkspace() {
                 : ''
           }
         >
-          <Mixer
-            astState={enrichedMixerAstState}
+          <PlayheadBoundMixer
+            baseAstState={baseMixerAstState}
+            playheadBus={playheadBus}
+            studioAudio={studioAudio}
+            compiledScore={compiledScoreState}
+            isMeterActive={activeBottomDock === 'mixer' && !isImmersiveStage}
+            isPlaying={isPlaying}
             onUpdateAST={handleUpdateAST}
             onToggleMute={handleToggleTrackMute}
             onToggleSolo={handleToggleTrackSolo}
             onToggleArm={handleToggleTrackArm}
             onToggleGroupMute={handleToggleGroupMute}
             onToggleGroupSolo={handleToggleGroupSolo}
-            onInspectTrackDevices={(trackId) => {
-              setDeviceDockTrackId(trackId);
-              setActiveBottomDock('devices');
-            }}
+            onInspectTrackDevices={handleInspectTrackDevices}
           />
         </div>
       </div>

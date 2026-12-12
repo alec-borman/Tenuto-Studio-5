@@ -1,9 +1,57 @@
 /// <reference types="vitest" />
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import * as esbuild from 'esbuild';
 import fs from 'fs';
 import path from 'path';
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
+
+const WORKLET_PLACEHOLDER_RE = /(['"])__TENUTO_WORKLET_BUNDLE_PLACEHOLDER__\1/;
+
+function tenutoWorkletInlinePlugin(): Plugin {
+  let isBuild = false;
+  return {
+    name: 'tenuto-worklet-inline',
+    enforce: 'pre',
+    configResolved(config) {
+      isBuild = config.command === 'build';
+    },
+    transform(code, id) {
+      const normalizedId = id.split('?')[0].replace(/\\/g, '/');
+      if (
+        !normalizedId.endsWith('/src/audio/StudioAudioEngine.ts') ||
+        !WORKLET_PLACEHOLDER_RE.test(code)
+      ) {
+        return null;
+      }
+
+      const entryPoint = path.resolve(__dirname, 'src/audio/TenutoProcessor.ts');
+      const result = esbuild.buildSync({
+        entryPoints: [entryPoint],
+        bundle: true,
+        format: 'iife',
+        platform: 'browser',
+        target: 'es2022',
+        write: false,
+        minify: isBuild,
+        treeShaking: true,
+        metafile: true,
+      });
+
+      if (!isBuild && result.metafile?.inputs) {
+        for (const inputRel of Object.keys(result.metafile.inputs)) {
+          this.addWatchFile(path.resolve(__dirname, inputRel));
+        }
+      }
+
+      const bundledJs = result.outputFiles?.[0]?.text ?? '';
+      return {
+        code: code.replace(WORKLET_PLACEHOLDER_RE, () => JSON.stringify(bundledJs)),
+        map: null,
+      };
+    },
+  };
+}
 
 const BLOAT_PATHS = [
   'public/assets/aistudio',
@@ -41,9 +89,13 @@ export default defineConfig(({ mode }) => {
           purgeRepositoryBloat();
         },
       },
+      tenutoWorkletInlinePlugin(),
       react(),
       tailwindcss(),
     ],
+    optimizeDeps: {
+      exclude: ['spessasynth_lib', 'spessasynth_core'],
+    },
     define: {
       'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY),
     },

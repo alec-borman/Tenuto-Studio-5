@@ -1,7 +1,36 @@
 import { PitchEngine, PitchResult, TuningConfiguration } from './PitchEngine';
 import { TemporalEngine, TemporalResult } from './TemporalEngine';
+import type {
+  BowTechnique,
+  DynamicAccentType,
+  DynamicCurveType,
+  MuteType,
+  VibratoMode,
+} from '../audio/orchestra/types';
 
 export type WarpMode = 'beats' | 'tones' | 'texture' | 'repitch' | 'complex' | 'complex_pro';
+
+export interface TiedEventSegment {
+  offsetWhole: number;
+  durationWhole: number;
+  velocity?: number;
+  swell?: 'crescendo' | 'diminuendo';
+  startVelocity?: number;
+  endVelocity?: number;
+  dynamicAccent?: DynamicAccentType;
+  niente?: boolean;
+  expression?: { start: number; end: number; curve?: number[] };
+  articulation?: string;
+  mute?: MuteType;
+  bowTechnique?: BowTechnique;
+  vibrato?: boolean;
+  vibratoMode?: VibratoMode;
+  tremolo?: boolean;
+  flutterTongue?: boolean;
+  harmonics?: boolean;
+  cutoff?: number;
+  detune?: number;
+}
 
 export interface AutomationEnvelopeSpec {
   param: string;
@@ -168,6 +197,31 @@ export interface EventPhysics {
   eocCycleMs?: number;
   eocJitterPct?: number;
   automationLoopSeconds?: number;
+  mute?: MuteType;
+  bowTechnique?: BowTechnique;
+  playingTechnique?:
+    | 'normal'
+    | 'flutter_tongue'
+    | 'harmonics'
+    | 'stopped'
+    | 'col_legno'
+    | 'sul_pont'
+    | 'sul_tasto'
+    | 'portamento';
+  vibratoMode?: VibratoMode;
+  dynamicAccent?: DynamicAccentType;
+  dynamicCurve?: DynamicCurveType;
+  sfz?: boolean;
+  rfz?: boolean;
+  subp?: boolean;
+  niente?: boolean;
+  expression?: { start: number; end: number; curve?: number[] };
+  tremolo?: boolean;
+  flutterTongue?: boolean;
+  harmonics?: boolean;
+  portamento?: boolean;
+  hasExplicitSwell?: boolean;
+  tiedSegments?: TiedEventSegment[];
 }
 
 export interface AtomicEvent {
@@ -254,6 +308,7 @@ export interface AtomicEvent {
   anchorId?: string;
   startTimeChronoSec?: number;
   durationChronoSec?: number;
+  fromMacro?: boolean;
 }
 
 export class ASTSerializer {
@@ -308,7 +363,11 @@ export class ASTSerializer {
         const isDottedDuration =
           core === null &&
           current.includes(':') &&
-          (nextChar === '' || nextChar === '.' || nextChar === '*' || /\d/.test(nextChar));
+          (nextChar === '' ||
+            nextChar === '.' ||
+            nextChar === '*' ||
+            nextChar === '~' ||
+            /\d/.test(nextChar));
 
         if (isDottedDuration) {
           current += ch;
@@ -392,55 +451,324 @@ export class ASTSerializer {
       velocity: defaultVelocity,
     };
 
-    const dynamicVelocities: Record<string, number> = {
-      pp: 40,
-      p: 60,
-      mp: 75,
-      mf: 90,
-      f: 105,
-      ff: 120,
-      sfz: 124,
-    };
+    let explicitDynamicVel: number | null = null;
 
     for (const mod of modifiers) {
-      if (['stacc', 'staccato', 'marc', 'ten', 'tenuto', 'accent'].includes(mod)) {
-        physics.articulation = mod;
-      } else if (mod === 'slur' || mod === 'legato') {
-        physics.articulation = mod;
-        physics.legato = true;
-      } else if (mod === 'pizz' || mod === 'pizzicato') {
-        physics.articulation = 'pizz';
-        physics.pizz = true;
-      } else if (mod === 'ped' || mod === 'pedal') {
-        physics.pedal = true;
-      } else if (mod === 'arp' || mod === 'strum' || mod === 'rolled') {
-        physics.arp = true;
-      } else if (mod === 'vib' || mod === 'vibrato') {
-        physics.vibrato = true;
-      } else if (mod === 'fermata' || mod === 'hold') {
-        physics.fermata = true;
-      } else if (mod === 'fp' || mod === 'sfp') {
-        physics.fp = true;
-        physics.velocity = 118;
-      } else if (mod === 'tr' || mod === 'trill') {
-        physics.trill = true;
-      } else if (mod === 'mordent' || mod === 'turn') {
-        physics.mordent = true;
-      } else if (mod === 'trem' || mod === 'tremolo') {
-        physics.roll = 4;
-      } else if (mod.startsWith('roll(') && mod.endsWith(')')) {
+      if (!mod.includes('(')) {
+        let handledBare = true;
+        switch (mod) {
+          // 1. Dynamics
+          case 'ppp':
+            physics.velocity = 22;
+            explicitDynamicVel = 22;
+            break;
+          case 'pp':
+            physics.velocity = 40;
+            explicitDynamicVel = 40;
+            break;
+          case 'p':
+            physics.velocity = 60;
+            explicitDynamicVel = 60;
+            break;
+          case 'mp':
+            physics.velocity = 75;
+            explicitDynamicVel = 75;
+            break;
+          case 'mf':
+            physics.velocity = 90;
+            explicitDynamicVel = 90;
+            break;
+          case 'f':
+            physics.velocity = 105;
+            explicitDynamicVel = 105;
+            break;
+          case 'ff':
+            physics.velocity = 120;
+            explicitDynamicVel = 120;
+            break;
+          case 'fff':
+            physics.velocity = 127;
+            explicitDynamicVel = 127;
+            break;
+          case 'fp':
+          case 'sfp':
+            physics.fp = true;
+            physics.velocity = 118;
+            physics.dynamicAccent = 'fp';
+            physics.dynamicCurve = 'fp';
+            explicitDynamicVel = 118;
+            break;
+          case 'sfz':
+            physics.sfz = true;
+            physics.velocity = 124;
+            physics.dynamicAccent = 'sfz';
+            physics.dynamicCurve = 'sfz';
+            explicitDynamicVel = 124;
+            break;
+          case 'rfz':
+            physics.rfz = true;
+            physics.velocity = 118;
+            physics.dynamicAccent = 'rfz';
+            physics.dynamicCurve = 'rfz';
+            explicitDynamicVel = 118;
+            break;
+          case 'subp':
+          case 'sub_p':
+            physics.subp = true;
+            physics.velocity = 54;
+            physics.dynamicAccent = 'subp';
+            physics.dynamicCurve = 'subp';
+            explicitDynamicVel = 54;
+            break;
+          case 'niente':
+          case 'al_niente':
+          case 'dal_niente':
+            physics.niente = true;
+            break;
+
+          // 2. Primary articulations (never clobbered by mutes/bowing/vibrato)
+          case 'stacc':
+          case 'staccato':
+          case 'marc':
+          case 'marcato':
+          case 'ten':
+          case 'tenuto':
+          case 'accent':
+            physics.articulation = mod;
+            break;
+          case 'spicc':
+          case 'spiccato':
+            physics.articulation = 'spicc';
+            if (!physics.bowTechnique) physics.bowTechnique = 'spicc';
+            break;
+          case 'slur':
+          case 'legato':
+            physics.articulation = mod;
+            physics.legato = true;
+            break;
+          case 'pizz':
+          case 'pizzicato':
+            physics.articulation = 'pizz';
+            physics.pizz = true;
+            physics.bowTechnique = 'pizz';
+            break;
+          case 'arco':
+            physics.articulation = 'arco';
+            physics.pizz = false;
+            physics.bowTechnique = 'arco';
+            break;
+
+          // 3. Orthogonal bow placements
+          case 'sul_pont':
+          case 'sul_ponticello':
+            physics.bowTechnique = 'sul_pont';
+            physics.playingTechnique = 'sul_pont';
+            if (physics.bowPosition === undefined) physics.bowPosition = 92;
+            break;
+          case 'sul_tasto':
+          case 'tasto':
+          case 'flautando':
+            physics.bowTechnique = 'sul_tasto';
+            physics.playingTechnique = 'sul_tasto';
+            if (physics.bowPosition === undefined) physics.bowPosition = 12;
+            break;
+          case 'col_legno':
+          case 'col_legno_battuto':
+          case 'col_legno_tratto':
+            physics.bowTechnique = 'col_legno';
+            physics.playingTechnique = 'col_legno';
+            break;
+
+          // 4. Orthogonal mutes
+          case 'con_sord':
+          case 'con_sordino':
+          case 'sordino':
+            physics.mute = 'con_sord';
+            break;
+          case 'senza_sord':
+          case 'senza_sordino':
+            physics.mute = 'none';
+            break;
+          case 'straight_mute':
+            physics.mute = 'straight_mute';
+            break;
+          case 'cup_mute':
+            physics.mute = 'cup_mute';
+            break;
+          case 'harmon_mute':
+            physics.mute = 'harmon_mute';
+            break;
+          case 'stopped':
+          case 'gestopft':
+            physics.mute = 'stopped';
+            physics.playingTechnique = 'stopped';
+            break;
+
+          // 5. Vibrato / non_vib
+          case 'vib':
+          case 'vibrato':
+            physics.vibrato = true;
+            physics.vibratoMode = 'vib';
+            break;
+          case 'non_vib':
+          case 'senza_vib':
+          case 'nv':
+            physics.vibrato = false;
+            physics.vibratoMode = 'non_vib';
+            break;
+
+          // 6. Playing techniques (Veto P-07: bare .flutter & .flutter_tongue omit flutterRateHz)
+          case 'flutter':
+          case 'flutter_tongue':
+          case 'flz':
+            physics.flutterTongue = true;
+            physics.playingTechnique = 'flutter_tongue';
+            break;
+          case 'harmonics':
+          case 'harmonic':
+          case 'flageolet':
+            physics.harmonics = true;
+            physics.bowTechnique = 'harmonics';
+            physics.playingTechnique = 'harmonics';
+            break;
+          case 'portamento':
+          case 'port':
+            physics.portamento = true;
+            physics.playingTechnique = 'portamento';
+            if (!physics.articulation) physics.articulation = 'portamento';
+            physics.legato = true;
+            break;
+
+          // 7. Ornaments & swells
+          case 'ped':
+          case 'pedal':
+            physics.pedal = true;
+            break;
+          case 'arp':
+          case 'strum':
+          case 'rolled':
+            physics.arp = true;
+            break;
+          case 'fermata':
+          case 'hold':
+            physics.fermata = true;
+            break;
+          case 'tr':
+          case 'trill':
+            physics.trill = true;
+            break;
+          case 'mordent':
+          case 'turn':
+            physics.mordent = true;
+            break;
+          case 'trem':
+          case 'tremolo':
+            physics.roll = 4;
+            physics.tremolo = true;
+            break;
+          case 'cresc':
+          case 'crescendo':
+            physics.swell = 'crescendo';
+            break;
+          case 'dim':
+          case 'diminuendo':
+          case 'decresc':
+          case 'decrescendo':
+            physics.swell = 'diminuendo';
+            break;
+
+          // 8. Existing bare DAW / synth / plainchant keywords
+          case 'reverse':
+            physics.reverse = true;
+            break;
+          case 'stretch':
+            physics.stretch = true;
+            break;
+          case 'pick_one':
+          case 'chance_group':
+            physics.pickOne = true;
+            break;
+          case 'warble':
+            physics.warbleDepth = 45;
+            physics.warbleRateHz = 3.2;
+            break;
+          case 'tapestop':
+          case 'pitch_dip':
+            physics.pitchDipSt = -7;
+            physics.mpe = { ...(physics.mpe || {}), bend: [0, 0, -7, 0] };
+            break;
+          case 'duck':
+            physics.duckDepth = 0.78;
+            break;
+          case 'zap':
+          case 'pluck':
+            physics.pluckDecayMs = 18;
+            physics.pluckSemitones = 18;
+            break;
+          case 'pre_swell':
+          case 'reverse_swell':
+            physics.preSwell = true;
+            break;
+          case 'open_voice':
+          case 'drop2':
+            physics.openVoice = true;
+            break;
+          case 'ratchet':
+            physics.ratchet = { count: 2, curve: 'flat' };
+            break;
+          case 'swarm':
+            physics.swarmSpreadSemitones = 1.8;
+            break;
+          case 'plane':
+            physics.harmonicPlane = 'm9';
+            break;
+          case 'rootless':
+            physics.rootlessVoicing = true;
+            break;
+          case 'fold':
+            physics.wavefoldAmount = 65;
+            break;
+          case 'squeeze':
+            physics.osmoseSqueeze = 85;
+            break;
+          case 'wow_flutter':
+            physics.wowFlutter = { wowCents: 4.5, wowHz: 0.42, flutterCents: 2.5, flutterHz: 9.5 };
+            break;
+          case 'neg_harm':
+          case 'negative_harmony':
+            physics.negativeHarmony = true;
+            break;
+          case 'eoc_cycle':
+          case 'krell':
+            physics.krellEvents = 5;
+            break;
+          case 'lpg':
+            physics.lpg = { mode: 'both', decayMs: 420 };
+            break;
+          case 'binaural':
+            physics.binauralSpreadCents = 14;
+            break;
+          case 'degrade':
+            physics.chance = 50;
+            break;
+          case 'episema':
+            physics.episema = true;
+            break;
+          case 'mora':
+            physics.mora = true;
+            break;
+          default:
+            handledBare = false;
+            break;
+        }
+        if (handledBare) continue;
+      }
+
+      if (mod.startsWith('roll(') && mod.endsWith(')')) {
         const count = parseInt(mod.slice(5, -1), 10);
         if (!isNaN(count) && count > 1) {
           physics.roll = Math.min(16, count);
         }
-      } else if (dynamicVelocities[mod] !== undefined) {
-        physics.velocity = dynamicVelocities[mod];
-      } else if (mod === 'reverse') {
-        physics.reverse = true;
-      } else if (mod === 'stretch') {
-        physics.stretch = true;
-      } else if (mod === 'pick_one' || mod === 'chance_group') {
-        physics.pickOne = true;
       } else if ((mod.startsWith('chance(') || mod.startsWith('prob(')) && mod.endsWith(')')) {
         const inner = mod.slice(mod.indexOf('(') + 1, -1).trim();
         const isPercent = inner.endsWith('%');
@@ -459,6 +787,7 @@ export class ASTSerializer {
           const high = Math.max(1, Math.min(127, Math.round(Math.max(parts[0], parts[1]))));
           physics.velocityRange = [low, high];
           physics.velocity = Math.round((low + high) / 2);
+          explicitDynamicVel = physics.velocity;
         }
       } else if (mod.startsWith('warp(') && mod.endsWith(')')) {
         const modeRaw = mod.slice(5, -1).trim().replace(/^"|"$/g, '').toLowerCase();
@@ -484,6 +813,61 @@ export class ASTSerializer {
         const val = parseFloat(inner);
         if (!isNaN(val)) {
           physics.formant = Math.max(-100, Math.min(100, val));
+        }
+      } else if (mod.startsWith('expr(') && mod.endsWith(')')) {
+        const innerRaw = mod.slice(5, -1).trim();
+        const unwrapped =
+          innerRaw.startsWith('[') && innerRaw.endsWith(']')
+            ? innerRaw.slice(1, -1).trim()
+            : innerRaw;
+        const rawTokens = unwrapped
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const parsedTokens = rawTokens
+          .map((tok) => {
+            const isPercent = tok.endsWith('%');
+            const num = parseFloat(tok.replace('%', '').trim());
+            return { isPercent, num };
+          })
+          .filter((entry) => !isNaN(entry.num));
+        if (parsedTokens.length > 0) {
+          const anyPercent = parsedTokens.some((entry) => entry.isPercent);
+          const allUnitFloat =
+            !anyPercent && parsedTokens.every((entry) => entry.num >= 0 && entry.num <= 1);
+          const scaled = parsedTokens.map((entry) => {
+            const midiVal = entry.isPercent
+              ? Math.round(entry.num * 1.27)
+              : allUnitFloat
+                ? Math.round(entry.num * 127)
+                : Math.round(entry.num);
+            return Math.max(0, Math.min(127, midiVal));
+          });
+          const startVal = scaled[0];
+          const endVal = scaled[scaled.length - 1];
+          physics.expression =
+            scaled.length > 2
+              ? { start: startVal, end: endVal, curve: scaled }
+              : { start: startVal, end: endVal };
+          if (!physics.dynamicCurve) physics.dynamicCurve = 'linear';
+          if (!physics.automations) physics.automations = [];
+          physics.automations.push({
+            param: 'cc:11',
+            controller: 11,
+            values: scaled.length >= 2 ? scaled : [startVal, endVal],
+            curve: 'linear',
+          });
+        }
+      } else if ((mod.startsWith('portamento(') || mod.startsWith('port(')) && mod.endsWith(')')) {
+        const inner = mod.slice(mod.indexOf('(') + 1, -1).trim();
+        const val = parseFloat(inner);
+        physics.portamento = true;
+        physics.playingTechnique = 'portamento';
+        if (!physics.articulation) physics.articulation = 'portamento';
+        physics.legato = true;
+        if (!isNaN(val) && val > 0) {
+          const ms = inner.endsWith('s') && !inner.endsWith('ms') ? val * 1000 : val;
+          physics.glideMs = Math.max(10, Math.min(2000, ms));
         }
       } else if (mod.startsWith('cc(') && mod.endsWith(')')) {
         const inner = mod.slice(3, -1).trim();
@@ -549,58 +933,50 @@ export class ASTSerializer {
         physics.mpe = mpe;
       } else if (mod.startsWith('vol(') && mod.endsWith(')')) {
         const val = parseFloat(mod.slice(4, -1));
-        if (!isNaN(val)) physics.velocity = Math.max(0, Math.min(127, Math.round(val)));
+        if (!isNaN(val)) {
+          physics.velocity = Math.max(0, Math.min(127, Math.round(val)));
+          explicitDynamicVel = physics.velocity;
+        }
       } else if (
-        mod === 'cresc' ||
-        mod === 'crescendo' ||
-        mod.startsWith('cresc(') ||
-        mod.startsWith('crescendo(')
+        (mod.startsWith('cresc(') || mod.startsWith('crescendo(')) &&
+        mod.endsWith(')')
       ) {
         physics.swell = 'crescendo';
         const openIdx = mod.indexOf('(');
-        if (openIdx !== -1 && mod.endsWith(')')) {
-          const parts = mod
-            .slice(openIdx + 1, -1)
-            .split(',')
-            .map((s) => parseFloat(s.trim()));
-          if (parts.length >= 2 && !isNaN(parts[0]) && !isNaN(parts[1])) {
-            physics.startVelocity = Math.max(1, Math.min(127, Math.round(parts[0])));
-            physics.endVelocity = Math.max(1, Math.min(127, Math.round(parts[1])));
-            physics.velocity = Math.round((physics.startVelocity + physics.endVelocity) / 2);
+        const parts = mod
+          .slice(openIdx + 1, -1)
+          .split(',')
+          .map((s) => parseFloat(s.trim()));
+        if (parts.length >= 2 && !isNaN(parts[0]) && !isNaN(parts[1])) {
+          physics.startVelocity = Math.max(0, Math.min(127, Math.round(parts[0])));
+          physics.endVelocity = Math.max(0, Math.min(127, Math.round(parts[1])));
+          physics.velocity = Math.round((physics.startVelocity + physics.endVelocity) / 2);
+          physics.hasExplicitSwell = true;
+          if (physics.startVelocity === 0 || physics.endVelocity === 0) {
+            physics.niente = true;
           }
         }
-        if (physics.startVelocity === undefined || physics.endVelocity === undefined) {
-          const base = physics.velocity !== defaultVelocity ? physics.velocity! : 45;
-          physics.startVelocity = Math.max(20, Math.min(100, base));
-          physics.endVelocity = Math.min(124, physics.startVelocity + 55);
-          physics.velocity = Math.round((physics.startVelocity + physics.endVelocity) / 2);
-        }
       } else if (
-        mod === 'dim' ||
-        mod === 'diminuendo' ||
-        mod === 'decresc' ||
-        mod === 'decrescendo' ||
-        mod.startsWith('dim(') ||
-        mod.startsWith('diminuendo(')
+        (mod.startsWith('dim(') ||
+          mod.startsWith('diminuendo(') ||
+          mod.startsWith('decresc(') ||
+          mod.startsWith('decrescendo(')) &&
+        mod.endsWith(')')
       ) {
         physics.swell = 'diminuendo';
         const openIdx = mod.indexOf('(');
-        if (openIdx !== -1 && mod.endsWith(')')) {
-          const parts = mod
-            .slice(openIdx + 1, -1)
-            .split(',')
-            .map((s) => parseFloat(s.trim()));
-          if (parts.length >= 2 && !isNaN(parts[0]) && !isNaN(parts[1])) {
-            physics.startVelocity = Math.max(1, Math.min(127, Math.round(parts[0])));
-            physics.endVelocity = Math.max(1, Math.min(127, Math.round(parts[1])));
-            physics.velocity = Math.round((physics.startVelocity + physics.endVelocity) / 2);
-          }
-        }
-        if (physics.startVelocity === undefined || physics.endVelocity === undefined) {
-          const base = physics.velocity !== defaultVelocity ? physics.velocity! : 110;
-          physics.startVelocity = Math.max(50, Math.min(124, base));
-          physics.endVelocity = Math.max(20, physics.startVelocity - 55);
+        const parts = mod
+          .slice(openIdx + 1, -1)
+          .split(',')
+          .map((s) => parseFloat(s.trim()));
+        if (parts.length >= 2 && !isNaN(parts[0]) && !isNaN(parts[1])) {
+          physics.startVelocity = Math.max(0, Math.min(127, Math.round(parts[0])));
+          physics.endVelocity = Math.max(0, Math.min(127, Math.round(parts[1])));
           physics.velocity = Math.round((physics.startVelocity + physics.endVelocity) / 2);
+          physics.hasExplicitSwell = true;
+          if (physics.startVelocity === 0 || physics.endVelocity === 0) {
+            physics.niente = true;
+          }
         }
       } else if (mod.startsWith('pan(') && mod.endsWith(')')) {
         const val = parseFloat(mod.slice(4, -1));
@@ -666,18 +1042,26 @@ export class ASTSerializer {
         if (parsed) {
           physics.flutterRateHz = Math.max(1, Math.min(32, parsed.scalar));
           physics.flutterDepth = 0.65;
+          if (!inner.startsWith('[')) {
+            const parts = inner.split(',').map((s) => s.trim());
+            if (parts[1] && !parts[1].includes('..')) {
+              const depthRaw = parseFloat(parts[1].replace('%', ''));
+              if (!isNaN(depthRaw)) {
+                physics.flutterDepth = Math.max(
+                  0,
+                  Math.min(1, depthRaw > 1 ? depthRaw / 100 : depthRaw)
+                );
+              }
+            }
+          }
           if (parsed.spec.curve) physics.flutterCurve = parsed.spec.curve;
         }
-      } else if (mod === 'flutter') {
-        physics.flutterRateHz = 12;
-        physics.flutterDepth = 0.65;
+        physics.flutterTongue = true;
+        physics.playingTechnique = 'flutter_tongue';
       } else if (mod.startsWith('warble(') && mod.endsWith(')')) {
         const parts = mod.slice(7, -1).split(',').map((s) => parseFloat(s.replace(/%|hz/gi, '').trim()));
         if (!isNaN(parts[0])) physics.warbleDepth = Math.max(0, Math.min(100, parts[0]));
         if (parts[1] !== undefined && !isNaN(parts[1])) physics.warbleRateHz = Math.max(0.2, Math.min(16, parts[1]));
-      } else if (mod === 'warble') {
-        physics.warbleDepth = 45;
-        physics.warbleRateHz = 3.2;
       } else if ((mod.startsWith('pitch_dip(') || mod.startsWith('tapestop(')) && mod.endsWith(')')) {
         const inner = mod.slice(mod.indexOf('(') + 1, -1).replace(/st/gi, '');
         const val = parseFloat(inner);
@@ -686,9 +1070,6 @@ export class ASTSerializer {
           physics.pitchDipSt = Math.max(-24, Math.min(24, dip));
           physics.mpe = { ...(physics.mpe || {}), bend: [0, 0, physics.pitchDipSt, 0] };
         }
-      } else if (mod === 'tapestop' || mod === 'pitch_dip') {
-        physics.pitchDipSt = -7;
-        physics.mpe = { ...(physics.mpe || {}), bend: [0, 0, -7, 0] };
       } else if (mod.startsWith('stack(') && mod.endsWith(')')) {
         const mode = mod.slice(6, -1).replace(/^["']|["']$/g, '').trim().toLowerCase();
         if (mode === 'octaves' || mode === 'fifths' || mode === 'seventh' || mode === 'super') {
@@ -749,8 +1130,6 @@ export class ASTSerializer {
       } else if (mod.startsWith('duck(') && mod.endsWith(')')) {
         const v = parseFloat(mod.slice(5, -1).replace('%', ''));
         if (!isNaN(v)) physics.duckDepth = Math.max(0, Math.min(1, v > 1 ? v / 100 : v));
-      } else if (mod === 'duck') {
-        physics.duckDepth = 0.78;
       } else if (mod.startsWith('gate(') && mod.endsWith(')')) {
         const inner = mod.slice(5, -1).replace(/[\[\]]/g, '');
         const steps = inner.split(/[\s,]+/).map(Number).filter((n) => !isNaN(n));
@@ -759,9 +1138,6 @@ export class ASTSerializer {
         const parts = mod.slice(6, -1).split(',').map((s) => parseFloat(s.replace(/ms|st/gi, '').trim()));
         physics.pluckDecayMs = !isNaN(parts[0]) ? Math.max(4, Math.min(120, parts[0])) : 22;
         physics.pluckSemitones = parts[1] !== undefined && !isNaN(parts[1]) ? parts[1] : 12;
-      } else if (mod === 'zap' || mod === 'pluck') {
-        physics.pluckDecayMs = 18;
-        physics.pluckSemitones = 18;
       } else if (mod.startsWith('haas(') && mod.endsWith(')')) {
         const v = parseFloat(mod.slice(5, -1).replace(/ms/gi, ''));
         if (!isNaN(v)) physics.haasDelayMs = Math.max(0.5, Math.min(35, v));
@@ -777,10 +1153,6 @@ export class ASTSerializer {
       } else if (mod.startsWith('air(') && mod.endsWith(')')) {
         const v = parseFloat(mod.slice(4, -1).replace('%', ''));
         if (!isNaN(v)) physics.airSheen = Math.max(0, Math.min(100, v <= 1 ? v * 100 : v));
-      } else if (mod === 'pre_swell' || mod === 'reverse_swell') {
-        physics.preSwell = true;
-      } else if (mod === 'open_voice' || mod === 'drop2') {
-        physics.openVoice = true;
       } else if (mod.startsWith('drive(') && mod.endsWith(')')) {
         const parsed = this.parseWindowedOrCurveArg(mod.slice(6, -1), 100);
         if (parsed) physics.driveMod = parsed.spec;
@@ -825,8 +1197,6 @@ export class ASTSerializer {
               ? 'down'
               : 'flat';
         physics.ratchet = { count, curve };
-      } else if (mod === 'ratchet') {
-        physics.ratchet = { count: 2, curve: 'flat' };
       } else if (mod.startsWith('swarm(') && mod.endsWith(')')) {
         const inner = mod.slice(6, -1).trim();
         const parsed = this.parseWindowedOrCurveArg(inner, 12);
@@ -838,8 +1208,6 @@ export class ASTSerializer {
           }
           physics.swarmMod = parsed.spec;
         }
-      } else if (mod === 'swarm') {
-        physics.swarmSpreadSemitones = 1.8;
       } else if (mod.startsWith('vowel(') && mod.endsWith(')')) {
         const parts = mod.slice(6, -1).split(',').map((s) => s.trim());
         const from = (parts[0] || 'oh').replace(/["']/g, '').toLowerCase();
@@ -850,10 +1218,6 @@ export class ASTSerializer {
       } else if (mod.startsWith('plane(') && mod.endsWith(')')) {
         const chordType = mod.slice(6, -1).replace(/["']/g, '').trim().toLowerCase() || 'm9';
         physics.harmonicPlane = chordType;
-      } else if (mod === 'plane') {
-        physics.harmonicPlane = 'm9';
-      } else if (mod === 'rootless') {
-        physics.rootlessVoicing = true;
       } else if (mod.startsWith('fold(') && mod.endsWith(')')) {
         const inner = mod.slice(5, -1).trim();
         const parsed = this.parseWindowedOrCurveArg(inner, 100);
@@ -865,8 +1229,6 @@ export class ASTSerializer {
           }
           physics.wavefoldMod = parsed.spec;
         }
-      } else if (mod === 'fold') {
-        physics.wavefoldAmount = 65;
       } else if (mod.startsWith('squeeze(') && mod.endsWith(')')) {
         const parts = mod
           .slice(8, -1)
@@ -880,8 +1242,6 @@ export class ASTSerializer {
         } else {
           physics.osmoseSqueeze = 85;
         }
-      } else if (mod === 'squeeze') {
-        physics.osmoseSqueeze = 85;
       } else if (mod.startsWith('bend_voice(') && mod.endsWith(')')) {
         const parts = mod.slice(11, -1).split(',').map((s) => s.trim());
         const voiceIndex = Math.max(0, parseInt(parts[0] || '0', 10) || 0);
@@ -906,10 +1266,6 @@ export class ASTSerializer {
         const flutterCents = !isNaN(parts[2]) ? Math.max(0, Math.min(30, parts[2])) : 2.5;
         const flutterHz = !isNaN(parts[3]) ? Math.max(4, Math.min(25, parts[3])) : 9.5;
         physics.wowFlutter = { wowCents, wowHz, flutterCents, flutterHz };
-      } else if (mod === 'wow_flutter') {
-        physics.wowFlutter = { wowCents: 4.5, wowHz: 0.42, flutterCents: 2.5, flutterHz: 9.5 };
-      } else if (mod === 'neg_harm' || mod === 'negative_harmony') {
-        physics.negativeHarmony = true;
       } else if (
         (mod.startsWith('eoc_cycle(') || mod.startsWith('krell(')) &&
         mod.endsWith(')')
@@ -931,8 +1287,6 @@ export class ASTSerializer {
           const count = parseInt(innerArgs, 10);
           physics.krellEvents = !isNaN(count) && count >= 2 ? Math.min(16, count) : 5;
         }
-      } else if (mod === 'eoc_cycle' || mod === 'krell') {
-        physics.krellEvents = 5;
       } else if (mod.startsWith('lpg(') && mod.endsWith(')')) {
         const parts = mod.slice(4, -1).split(',').map((s) => s.trim());
         const rawMode = (parts[0] || 'both').replace(/["']/g, '').toLowerCase();
@@ -946,8 +1300,6 @@ export class ASTSerializer {
               : decayRaw
             : 420;
         physics.lpg = { mode, decayMs: Math.max(30, Math.min(4000, decayMs)) };
-      } else if (mod === 'lpg') {
-        physics.lpg = { mode: 'both', decayMs: 420 };
       } else if (
         (mod.startsWith('tri_fold(') || mod.startsWith('metalizer(')) &&
         mod.endsWith(')')
@@ -975,8 +1327,6 @@ export class ASTSerializer {
       } else if (mod.startsWith('binaural(') && mod.endsWith(')')) {
         const v = parseFloat(mod.slice(9, -1).replace(/c|cents/gi, ''));
         if (!isNaN(v)) physics.binauralSpreadCents = Math.max(0, Math.min(100, v));
-      } else if (mod === 'binaural') {
-        physics.binauralSpreadCents = 14;
       } else if (mod.startsWith('spin(') && mod.endsWith(')')) {
         const v = parseFloat(mod.slice(5, -1).replace(/hz/gi, ''));
         if (!isNaN(v)) physics.spinRateHz = Math.max(0.05, Math.min(20, v));
@@ -1054,8 +1404,6 @@ export class ASTSerializer {
           const normDrop = dropPct <= 1 ? dropPct * 100 : dropPct;
           physics.chance = Math.max(0, Math.min(100, 100 - normDrop));
         }
-      } else if (mod === 'degrade') {
-        physics.chance = 50;
       } else if (mod.startsWith('galactic(') && mod.endsWith(')')) {
         const v = parseFloat(mod.slice(9, -1).replace('%', ''));
         const mix = !isNaN(v) ? (v > 1 ? v / 100 : v) : 0.45;
@@ -1118,10 +1466,6 @@ export class ASTSerializer {
           physics.structure = Math.max(physics.structure ?? 0, 62);
           physics.structureAmount = Math.max(physics.structureAmount ?? 0, 62);
         }
-      } else if (mod === 'episema') {
-        physics.episema = true;
-      } else if (mod === 'mora') {
-        physics.mora = true;
       } else if (mod.startsWith('loop(') && mod.endsWith(')')) {
         const inner = mod.slice(5, -1).trim();
         const m = inner.match(/^([0-9]+(?:\.[0-9]+)?)(ms|s|m)?$/i);
@@ -1206,6 +1550,44 @@ export class ASTSerializer {
       }
     }
 
+    // Order-independent post-loop swell & niente reconciliation
+    if (physics.swell === 'crescendo' && !physics.hasExplicitSwell) {
+      if (physics.niente) {
+        physics.startVelocity = 0;
+        physics.endVelocity = explicitDynamicVel ?? 90;
+        physics.dynamicCurve = 'niente_in';
+      } else {
+        const base = explicitDynamicVel ?? 45;
+        physics.startVelocity = Math.max(20, Math.min(100, base));
+        physics.endVelocity = Math.min(124, physics.startVelocity + 55);
+        if (!physics.dynamicCurve) physics.dynamicCurve = 'exp_cresc';
+      }
+      physics.velocity = Math.round((physics.startVelocity + physics.endVelocity) / 2);
+    } else if (physics.swell === 'diminuendo' && !physics.hasExplicitSwell) {
+      if (physics.niente) {
+        physics.startVelocity = explicitDynamicVel ?? 90;
+        physics.endVelocity = 0;
+        physics.dynamicCurve = 'niente_out';
+      } else {
+        const base = explicitDynamicVel ?? 110;
+        physics.startVelocity = Math.max(50, Math.min(124, base));
+        physics.endVelocity = Math.max(20, physics.startVelocity - 55);
+        if (!physics.dynamicCurve) physics.dynamicCurve = 'log_dim';
+      }
+      physics.velocity = Math.round((physics.startVelocity + physics.endVelocity) / 2);
+    } else if (physics.swell && physics.hasExplicitSwell) {
+      if (physics.niente) {
+        physics.dynamicCurve = physics.swell === 'crescendo' ? 'niente_in' : 'niente_out';
+      } else if (!physics.dynamicCurve) {
+        physics.dynamicCurve = physics.swell === 'crescendo' ? 'exp_cresc' : 'log_dim';
+      }
+    } else if (physics.niente && !physics.swell) {
+      if (!physics.dynamicCurve) physics.dynamicCurve = 'niente_out';
+      if (explicitDynamicVel === null) {
+        physics.velocity = 0;
+      }
+    }
+
     return physics;
   }
 
@@ -1214,49 +1596,37 @@ export class ASTSerializer {
     if (!p) return ev;
     if (p.velocity !== undefined) ev.velocity = p.velocity;
     if (p.ratchet) ev.ratchet = p.ratchet;
+    let cs: Record<string, any> | undefined = ev.continuousSynth ? { ...ev.continuousSynth } : undefined;
+    const setCs = (key: string, value: any) => {
+      if (!cs) cs = {};
+      cs[key] = value;
+    };
+
     if (p.swarmSpreadSemitones !== undefined) {
       ev.swarmSpreadSemitones = p.swarmSpreadSemitones;
-      ev.continuousSynth = {
-        ...(ev.continuousSynth || {}),
-        swarmSpreadSemitones: p.swarmSpreadSemitones,
-      };
+      setCs('swarmSpreadSemitones', p.swarmSpreadSemitones);
     }
     if (p.vowelFormant) {
       ev.vowelFormant = p.vowelFormant;
-      ev.continuousSynth = {
-        ...(ev.continuousSynth || {}),
-        vowelFormant: p.vowelFormant,
-      };
+      setCs('vowelFormant', p.vowelFormant);
     }
     if (p.harmonicPlane) ev.harmonicPlane = p.harmonicPlane;
     if (p.rootlessVoicing) ev.rootlessVoicing = p.rootlessVoicing;
     if (p.wavefoldAmount !== undefined) {
       ev.wavefoldAmount = p.wavefoldAmount;
-      ev.continuousSynth = {
-        ...(ev.continuousSynth || {}),
-        wavefoldAmount: p.wavefoldAmount,
-      };
+      setCs('wavefoldAmount', p.wavefoldAmount);
     }
     if (p.osmoseSqueeze !== undefined) {
       ev.osmoseSqueeze = p.osmoseSqueeze;
-      ev.continuousSynth = {
-        ...(ev.continuousSynth || {}),
-        osmoseSqueeze: p.osmoseSqueeze,
-      };
+      setCs('osmoseSqueeze', p.osmoseSqueeze);
     }
     if (p.voiceBend) {
       ev.voiceBend = p.voiceBend;
-      ev.continuousSynth = {
-        ...(ev.continuousSynth || {}),
-        voiceBend: p.voiceBend,
-      };
+      setCs('voiceBend', p.voiceBend);
     }
     if (p.wowFlutter) {
       ev.wowFlutter = p.wowFlutter;
-      ev.continuousSynth = {
-        ...(ev.continuousSynth || {}),
-        wowFlutter: p.wowFlutter,
-      };
+      setCs('wowFlutter', p.wowFlutter);
     }
     if (p.negativeHarmony) {
       ev.negativeHarmony = true;
@@ -1266,95 +1636,90 @@ export class ASTSerializer {
     }
     if (p.lpg) {
       ev.lpg = p.lpg;
-      ev.continuousSynth = { ...(ev.continuousSynth || {}), lpg: p.lpg };
+      setCs('lpg', p.lpg);
     }
     if (p.metalizerAmount !== undefined) {
       ev.metalizerAmount = p.metalizerAmount;
       ev.metalizerMod = p.metalizerMod;
-      ev.continuousSynth = { ...(ev.continuousSynth || {}), metalizerAmount: p.metalizerAmount };
+      setCs('metalizerAmount', p.metalizerAmount);
     }
     if (p.bruteFactor !== undefined) {
       ev.bruteFactor = p.bruteFactor;
-      ev.continuousSynth = { ...(ev.continuousSynth || {}), bruteFactor: p.bruteFactor };
+      setCs('bruteFactor', p.bruteFactor);
     }
     if (p.cp3Drive !== undefined) {
       ev.cp3Drive = p.cp3Drive;
-      ev.continuousSynth = { ...(ev.continuousSynth || {}), cp3Drive: p.cp3Drive };
+      setCs('cp3Drive', p.cp3Drive);
     }
     if (p.binauralSpreadCents !== undefined) {
       ev.binauralSpreadCents = p.binauralSpreadCents;
-      ev.continuousSynth = {
-        ...(ev.continuousSynth || {}),
-        binauralSpreadCents: p.binauralSpreadCents,
-      };
+      setCs('binauralSpreadCents', p.binauralSpreadCents);
     }
     if (p.spinRateHz !== undefined) {
       ev.spinRateHz = p.spinRateHz;
-      ev.continuousSynth = { ...(ev.continuousSynth || {}), spinRateHz: p.spinRateHz };
+      setCs('spinRateHz', p.spinRateHz);
     }
     if (p.morphAmount !== undefined) {
       ev.morphAmount = p.morphAmount;
       ev.morphMod = p.morphMod;
-      ev.continuousSynth = { ...(ev.continuousSynth || {}), morphAmount: p.morphAmount };
+      setCs('morphAmount', p.morphAmount);
     }
     if (p.fullTouchMode !== undefined) {
       ev.fullTouchMode = p.fullTouchMode;
-      ev.continuousSynth = { ...(ev.continuousSynth || {}), fullTouchMode: p.fullTouchMode };
+      setCs('fullTouchMode', p.fullTouchMode);
     }
     if (p.aliasingAmount !== undefined) {
       ev.aliasingAmount = p.aliasingAmount;
-      ev.continuousSynth = { ...(ev.continuousSynth || {}), aliasingAmount: p.aliasingAmount };
+      setCs('aliasingAmount', p.aliasingAmount);
     }
     if (p.timbreAmount !== undefined) {
       ev.timbreAmount = p.timbreAmount;
       ev.timbreMod = p.timbreMod;
-      ev.continuousSynth = { ...(ev.continuousSynth || {}), timbreAmount: p.timbreAmount };
+      setCs('timbreAmount', p.timbreAmount);
     }
     if (p.harmonicsAmount !== undefined) {
       ev.harmonicsAmount = p.harmonicsAmount;
-      ev.continuousSynth = { ...(ev.continuousSynth || {}), harmonicsAmount: p.harmonicsAmount };
+      setCs('harmonicsAmount', p.harmonicsAmount);
     }
     if (p.structureAmount !== undefined) {
       ev.structureAmount = p.structureAmount;
-      ev.continuousSynth = { ...(ev.continuousSynth || {}), structureAmount: p.structureAmount };
+      setCs('structureAmount', p.structureAmount);
     }
     if (p.dampingAmount !== undefined) {
       ev.dampingAmount = p.dampingAmount;
-      ev.continuousSynth = { ...(ev.continuousSynth || {}), dampingAmount: p.dampingAmount };
+      setCs('dampingAmount', p.dampingAmount);
     }
     if (p.positionAmount !== undefined) {
       ev.positionAmount = p.positionAmount;
-      ev.continuousSynth = { ...(ev.continuousSynth || {}), positionAmount: p.positionAmount };
+      setCs('positionAmount', p.positionAmount);
     }
     if (p.breathAmount !== undefined) {
       ev.breathAmount = p.breathAmount;
-      ev.continuousSynth = { ...(ev.continuousSynth || {}), breathAmount: p.breathAmount };
+      setCs('breathAmount', p.breathAmount);
     }
     if (p.jetAmount !== undefined) {
       ev.jetAmount = p.jetAmount;
-      ev.continuousSynth = { ...(ev.continuousSynth || {}), jetAmount: p.jetAmount };
+      setCs('jetAmount', p.jetAmount);
     }
     if (p.bowPressure !== undefined) {
       ev.bowPressure = p.bowPressure;
       ev.bowPosition = p.bowPosition;
-      ev.continuousSynth = {
-        ...(ev.continuousSynth || {}),
-        bowPressure: p.bowPressure,
-        bowPosition: p.bowPosition,
-      };
+      setCs('bowPressure', p.bowPressure);
+      setCs('bowPosition', p.bowPosition);
     }
     if (p.jawariAmount !== undefined) {
       ev.jawariAmount = p.jawariAmount;
-      ev.continuousSynth = { ...(ev.continuousSynth || {}), jawariAmount: p.jawariAmount };
+      setCs('jawariAmount', p.jawariAmount);
     }
     if (p.pdhalfAmount !== undefined) {
       ev.pdhalfAmount = p.pdhalfAmount;
-      ev.continuousSynth = { ...(ev.continuousSynth || {}), pdhalfAmount: p.pdhalfAmount };
+      setCs('pdhalfAmount', p.pdhalfAmount);
     }
     if (p.gbuzzAmount !== undefined) {
       ev.gbuzzAmount = p.gbuzzAmount;
-      ev.continuousSynth = { ...(ev.continuousSynth || {}), gbuzzAmount: p.gbuzzAmount };
+      setCs('gbuzzAmount', p.gbuzzAmount);
     }
+    if (cs) ev.continuousSynth = cs;
     return ev;
   }
 
@@ -1369,10 +1734,13 @@ export class ASTSerializer {
       throw new Error(`Invalid token format, missing duration: ${token}`);
     }
 
-    const hasTie = trimmed.includes('~');
-    const withoutTie = trimmed.replace(/~/g, '');
+    const hasTrailingTie = trimmed.endsWith('~');
+    const withoutTie = hasTrailingTie ? trimmed.slice(0, -1) : trimmed;
 
-    const { core, modifiers } = this.splitModifiers(withoutTie);
+    const { core: rawCore, modifiers } = this.splitModifiers(withoutTie);
+    const hasCoreTie = rawCore.endsWith('~');
+    const core = hasCoreTie ? rawCore.slice(0, -1) : rawCore;
+    const hasTie = hasTrailingTie || hasCoreTie;
     const colonIdx = core.indexOf(':');
 
     let pitchStr = core;

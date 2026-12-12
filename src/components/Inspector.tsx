@@ -1,5 +1,14 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { CompiledScore } from '../parser/DocumentParser';
+import type { AtomicEvent } from '../parser/ASTSerializer';
+import type {
+  BowTechnique,
+  DynamicAccentType,
+  MuteType,
+  VibratoMode,
+} from '../audio/orchestra/types';
+
+const EMPTY_EVENTS: AtomicEvent[] = [];
 
 export interface SelectionData {
   type: string;
@@ -10,6 +19,15 @@ export interface SelectionData {
   rawToken?: string;
   trackId?: string;
   articulation?: string;
+  mute?: MuteType | '';
+  bowTechnique?: BowTechnique | '';
+  dynamicAccent?: DynamicAccentType | '';
+  vibratoMode?: VibratoMode | '';
+  niente?: boolean;
+  flutterTongue?: boolean;
+  harmonics?: boolean;
+  portamento?: boolean;
+  fromMacro?: boolean;
   chance?: number;
   pan?: number;
   lyric?: string;
@@ -28,22 +46,27 @@ interface InspectorProps {
   score?: CompiledScore | null;
   onSelectEventFromInspector?: (eventSelection: SelectionData) => void;
   onUpdateScoreMeta?: (metaKey: string, metaValue: string | number | boolean) => void;
+  isActive?: boolean;
 }
 
-export default function Inspector({
+const Inspector = React.memo(function Inspector({
   selection,
   onUpdate,
   score,
   onSelectEventFromInspector,
   onUpdateScoreMeta,
+  isActive = true,
 }: InspectorProps) {
   const [filterTrackId, setFilterTrackId] = useState<string>('');
   const [eventCursorIdx, setEventCursorIdx] = useState<number>(0);
 
-  const allEvents = score?.events || [];
-  const filteredEvents = filterTrackId
-    ? allEvents.filter((e) => (e.trackId || 'pno') === filterTrackId)
-    : allEvents;
+  const allEvents = score?.events || EMPTY_EVENTS;
+  const filteredEvents = useMemo(() => {
+    if (!isActive) return EMPTY_EVENTS;
+    return filterTrackId
+      ? allEvents.filter((e) => (e.trackId || 'pno') === filterTrackId)
+      : allEvents;
+  }, [allEvents, filterTrackId, isActive]);
 
   const selectEventAt = (idx: number) => {
     if (filteredEvents.length === 0 || !onSelectEventFromInspector) return;
@@ -52,23 +75,42 @@ export default function Inspector({
     const ev = filteredEvents[clampedIdx];
     const orn = ev.physics?.trill
       ? 'trill'
-      : ev.physics?.vibrato
-        ? 'vib'
-        : ev.physics?.mordent
-          ? 'mordent'
-          : ev.physics?.arp
-            ? 'arp'
-            : ev.physics?.pedal
-              ? 'ped'
-              : ev.physics?.fermata
-                ? 'fermata'
-                : '';
+      : ev.physics?.tremolo || (ev.physics?.roll && ev.physics.roll > 1)
+        ? 'trem'
+        : ev.physics?.vibrato === true
+          ? 'vib'
+          : ev.physics?.mordent
+            ? 'mordent'
+            : ev.physics?.arp
+              ? 'arp'
+              : ev.physics?.pedal
+                ? 'ped'
+                : ev.physics?.fermata
+                  ? 'fermata'
+                  : ev.physics?.portamento
+                    ? 'portamento'
+                    : '';
 
     onSelectEventFromInspector({
       type: 'PitchLit',
       duration: `${ev.duration?.numerator || 1}/${ev.duration?.denominator || 4}`,
       velocity: ev.physics?.velocity ?? 80,
       articulation: ev.physics?.articulation || '',
+      mute: ev.physics?.mute && ev.physics.mute !== 'none' ? ev.physics.mute : '',
+      bowTechnique:
+        ev.physics?.bowTechnique && ev.physics.bowTechnique !== 'arco'
+          ? ev.physics.bowTechnique
+          : '',
+      dynamicAccent:
+        ev.physics?.dynamicAccent && ev.physics.dynamicAccent !== 'none'
+          ? ev.physics.dynamicAccent
+          : '',
+      vibratoMode: ev.physics?.vibratoMode || 'auto',
+      niente: Boolean(ev.physics?.niente),
+      flutterTongue: Boolean(ev.physics?.flutterTongue),
+      harmonics: Boolean(ev.physics?.harmonics),
+      portamento: Boolean(ev.physics?.portamento),
+      fromMacro: ev.fromMacro,
       chance: ev.physics?.chance ?? 100,
       pan: ev.physics?.pan ?? 0,
       lyric: ev.physics?.lyric || '',
@@ -132,7 +174,7 @@ export default function Inspector({
         </div>
 
         {/* Global Score & Microtonal Tuning Settings Grid */}
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-3 my-auto">
+        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2.5 my-auto">
           <div className="bg-slate-950 border border-slate-800 rounded p-2.5">
             <label htmlFor="insp-tempo-input" className="block text-[10px] text-slate-400 mb-1">
               Project Tempo (BPM)
@@ -230,6 +272,42 @@ export default function Inspector({
             >
               {score?.meta?.scaleLock ? 'Scale Lock: ON' : 'Scale Lock: OFF'}
             </button>
+          </div>
+
+          <div className="bg-slate-950 border border-slate-800 rounded p-2.5">
+            <label htmlFor="insp-seating-select" className="block text-[10px] text-slate-400 mb-1">
+              Orchestral Seating
+            </label>
+            <select
+              id="insp-seating-select"
+              data-testid="insp-seating-select"
+              aria-label="Inspector Orchestral Seating"
+              value={score?.meta?.seating || 'american'}
+              onChange={(e) => onUpdateScoreMeta?.('seating', e.target.value)}
+              className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-violet-300"
+            >
+              <option value="american">American (Vln I/II Left)</option>
+              <option value="european">European (Antiphonal Vln)</option>
+            </select>
+          </div>
+
+          <div className="bg-slate-950 border border-slate-800 rounded p-2.5">
+            <label htmlFor="insp-soundfont-tier-select" className="block text-[10px] text-slate-400 mb-1">
+              Sound Engine Tier
+            </label>
+            <select
+              id="insp-soundfont-tier-select"
+              data-testid="insp-soundfont-tier-select"
+              aria-label="Inspector Sound Engine Tier"
+              value={score?.meta?.soundfontTier || 'auto'}
+              onChange={(e) => onUpdateScoreMeta?.('soundfont_tier', e.target.value)}
+              className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-sky-300"
+            >
+              <option value="auto">Auto (3-Tier Hybrid)</option>
+              <option value="sfz">SFZ Orchestral Pack</option>
+              <option value="spessasynth">SpessaSynth SF2/SF3</option>
+              <option value="procedural">Procedural Modeling</option>
+            </select>
           </div>
         </div>
 
@@ -329,14 +407,16 @@ export default function Inspector({
             onChange={(e) => onUpdate?.({ velocity: parseInt(e.target.value, 10) })}
             className="w-full accent-blue-500 cursor-pointer my-1"
           />
-          <div className="grid grid-cols-6 gap-0.5 text-[8px] font-mono">
+          <div className="grid grid-cols-8 gap-0.5 text-[8px] font-mono">
             {[
+              { label: 'ppp', v: 22 },
               { label: 'pp', v: 40 },
               { label: 'p', v: 60 },
               { label: 'mp', v: 75 },
               { label: 'mf', v: 90 },
               { label: 'f', v: 105 },
               { label: 'ff', v: 120 },
+              { label: 'fff', v: 127 },
             ].map((dyn) => (
               <button
                 key={dyn.label}
@@ -391,6 +471,9 @@ export default function Inspector({
             <option value="marc">Marcato (.marc)</option>
             <option value="ten">Tenuto (.ten)</option>
             <option value="pizz">Pizzicato (.pizz)</option>
+            <option value="spicc">Spiccato (.spicc)</option>
+            <option value="arco">Arco (.arco)</option>
+            <option value="accent">Accent (.accent)</option>
           </select>
         </div>
 
@@ -414,6 +497,7 @@ export default function Inspector({
             <option value="arp">Rolled Chord (.arp)</option>
             <option value="ped">Sustain Pedal (.ped)</option>
             <option value="fermata">Fermata Hold (.fermata)</option>
+            <option value="portamento">Portamento (.portamento)</option>
           </select>
         </div>
 
@@ -513,6 +597,112 @@ export default function Inspector({
         </div>
       </div>
 
+      {/* Compact Orchestral Technique Bar */}
+      <div
+        data-testid="inspector-orchestral-bar"
+        className="flex flex-wrap items-center gap-2 mt-2 pt-2 border-t border-slate-800/80 text-[10px] font-mono"
+      >
+        <div className="flex items-center gap-1">
+          <label htmlFor="insp-mute-select" className="text-slate-400">
+            Mute
+          </label>
+          <select
+            id="insp-mute-select"
+            aria-label="Orchestral Mute"
+            value={selection.mute || ''}
+            onChange={(e) => onUpdate?.({ mute: e.target.value as MuteType | '' })}
+            className="bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] text-amber-300 outline-none"
+          >
+            <option value="">Open</option>
+            <option value="con_sord">Con Sordino (.con_sord)</option>
+            <option value="straight_mute">Straight Mute (.straight_mute)</option>
+            <option value="cup_mute">Cup Mute (.cup_mute)</option>
+            <option value="harmon_mute">Harmon Mute (.harmon_mute)</option>
+            <option value="stopped">Stopped Horn (.stopped)</option>
+          </select>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <label htmlFor="insp-bow-select" className="text-slate-400">
+            Bow
+          </label>
+          <select
+            id="insp-bow-select"
+            aria-label="Bow Placement"
+            value={selection.bowTechnique || ''}
+            onChange={(e) => onUpdate?.({ bowTechnique: e.target.value as BowTechnique | '' })}
+            className="bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] text-cyan-300 outline-none"
+          >
+            <option value="">Normal (Arco)</option>
+            <option value="sul_pont">Sul Ponticello (.sul_pont)</option>
+            <option value="sul_tasto">Sul Tasto (.sul_tasto)</option>
+            <option value="col_legno">Col Legno (.col_legno)</option>
+          </select>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <label htmlFor="insp-dynamic-accent-select" className="text-slate-400">
+            Accent
+          </label>
+          <select
+            id="insp-dynamic-accent-select"
+            aria-label="Dynamic Accent"
+            value={selection.dynamicAccent || ''}
+            onChange={(e) =>
+              onUpdate?.({ dynamicAccent: e.target.value as DynamicAccentType | '' })
+            }
+            className="bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] text-rose-300 outline-none"
+          >
+            <option value="">None</option>
+            <option value="fp">.fp</option>
+            <option value="sfz">.sfz</option>
+            <option value="rfz">.rfz</option>
+            <option value="subp">.subp</option>
+          </select>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <label htmlFor="insp-vibrato-mode-select" className="text-slate-400">
+            Vibrato
+          </label>
+          <select
+            id="insp-vibrato-mode-select"
+            aria-label="Vibrato Mode"
+            value={selection.vibratoMode || 'auto'}
+            onChange={(e) => onUpdate?.({ vibratoMode: e.target.value as VibratoMode })}
+            className="bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] text-emerald-300 outline-none"
+          >
+            <option value="auto">Auto</option>
+            <option value="vib">Vibrato (.vib)</option>
+            <option value="non_vib">Senza Vib (.non_vib)</option>
+          </select>
+        </div>
+
+        <div className="flex items-center gap-1 ml-auto">
+          {[
+            { label: 'Niente', aria: 'Toggle Niente', active: Boolean(selection.niente), key: 'niente' as const },
+            { label: 'Harmonics', aria: 'Toggle Harmonics', active: Boolean(selection.harmonics), key: 'harmonics' as const },
+            { label: 'Flutter', aria: 'Toggle Flutter Tongue', active: Boolean(selection.flutterTongue), key: 'flutterTongue' as const },
+            { label: 'Portamento', aria: 'Toggle Portamento', active: Boolean(selection.portamento), key: 'portamento' as const },
+          ].map((pill) => (
+            <button
+              key={pill.key}
+              type="button"
+              aria-label={pill.aria}
+              aria-pressed={pill.active}
+              onClick={() => onUpdate?.({ [pill.key]: !pill.active })}
+              className={`px-2 py-0.5 rounded border cursor-pointer ${
+                pill.active
+                  ? 'bg-indigo-600/40 border-indigo-400 text-indigo-200 font-bold'
+                  : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {pill.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
       {/* Footer Bar */}
       <div className="pt-1 border-t border-slate-800 text-[10px] text-slate-500 font-mono flex items-center justify-between">
         <span>Bi-Directional AST Token Binding Active</span>
@@ -527,4 +717,6 @@ export default function Inspector({
       </div>
     </div>
   );
-}
+});
+
+export default Inspector;

@@ -1,5 +1,11 @@
 import { TemporalEngine } from '../parser/TemporalEngine';
 import { PitchEngine } from '../parser/PitchEngine';
+import type {
+  BowTechnique,
+  DynamicAccentType,
+  MuteType,
+  VibratoMode,
+} from '../audio/orchestra/types';
 
 export interface TokenModifierPatch {
   duration?: string;
@@ -7,9 +13,29 @@ export interface TokenModifierPatch {
   pan?: number;
   chance?: number;
   articulation?: string | null;
+  mute?: MuteType | '' | null;
+  bowTechnique?: BowTechnique | '' | null;
+  dynamicAccent?: DynamicAccentType | '' | null;
+  vibratoMode?: VibratoMode | '' | null;
+  niente?: boolean | null;
+  expression?: [number, number] | null;
+  flutterTongue?: boolean | null;
+  harmonics?: boolean | null;
+  portamento?: boolean | number | null;
+  detune?: number | null;
   lyric?: string;
   swell?: 'crescendo' | 'diminuendo' | '' | null;
-  ornament?: 'vib' | 'trill' | 'mordent' | 'arp' | 'ped' | 'fermata' | 'trem' | '' | null;
+  ornament?:
+    | 'vib'
+    | 'trill'
+    | 'mordent'
+    | 'arp'
+    | 'ped'
+    | 'fermata'
+    | 'trem'
+    | 'portamento'
+    | ''
+    | null;
   pushMs?: number | null;
   pullMs?: number | null;
 }
@@ -139,10 +165,11 @@ export class TopologicalMutator {
     durationPart: string | null;
     modifiers: string[];
     hasTie: boolean;
+    tiePosition?: 'mid' | 'end';
   } {
     const trimmed = rawToken.trim();
-    const hasTie = trimmed.includes('~');
-    const withoutTie = trimmed.replace(/~/g, '');
+    const hasTrailingTie = trimmed.endsWith('~');
+    const withoutTie = hasTrailingTie ? trimmed.slice(0, -1) : trimmed;
 
     const modifiers: string[] = [];
     let current = '';
@@ -175,7 +202,11 @@ export class TopologicalMutator {
         const isDottedDuration =
           core === null &&
           current.includes(':') &&
-          (nextChar === '' || nextChar === '.' || nextChar === '*' || /\d/.test(nextChar));
+          (nextChar === '' ||
+            nextChar === '.' ||
+            nextChar === '*' ||
+            nextChar === '~' ||
+            /\d/.test(nextChar));
 
         if (isDottedDuration) {
           current += ch;
@@ -201,9 +232,20 @@ export class TopologicalMutator {
       modifiers.push(current);
     }
 
+    const hasMidTie = core.endsWith('~');
+    if (hasMidTie) {
+      core = core.slice(0, -1);
+    }
+    const hasTie = hasTrailingTie || hasMidTie;
+    const tiePosition: 'mid' | 'end' | undefined = hasTie
+      ? hasMidTie && !hasTrailingTie && modifiers.length > 0
+        ? 'mid'
+        : 'end'
+      : undefined;
+
     const colonIdx = core.indexOf(':');
     if (colonIdx === -1) {
-      return { pitchPart: core, durationPart: null, modifiers, hasTie };
+      return { pitchPart: core, durationPart: null, modifiers, hasTie, tiePosition };
     }
 
     return {
@@ -211,6 +253,7 @@ export class TopologicalMutator {
       durationPart: core.slice(colonIdx + 1),
       modifiers,
       hasTie,
+      tiePosition,
     };
   }
 
@@ -219,15 +262,18 @@ export class TopologicalMutator {
     durationPart: string | null;
     modifiers: string[];
     hasTie: boolean;
+    tiePosition?: 'mid' | 'end';
   }): string {
     const durSuffix = parts.durationPart ? `:${parts.durationPart}` : '';
-    const isDottedDur = parts.durationPart?.endsWith('.') ?? false;
     const modSuffix =
-      parts.modifiers.length > 0
-        ? (isDottedDur ? '..' : '.') + parts.modifiers.join('.')
-        : '';
-    const tieSuffix = parts.hasTie ? '~' : '';
-    return `${parts.pitchPart}${durSuffix}${modSuffix}${tieSuffix}`;
+      parts.modifiers.length > 0 ? '.' + parts.modifiers.join('.') : '';
+    if (!parts.hasTie) {
+      return `${parts.pitchPart}${durSuffix}${modSuffix}`;
+    }
+    if (parts.tiePosition === 'mid' && parts.modifiers.length > 0) {
+      return `${parts.pitchPart}${durSuffix}~${modSuffix}`;
+    }
+    return `${parts.pitchPart}${durSuffix}${modSuffix}~`;
   }
 
   public resizeDuration(
@@ -237,7 +283,8 @@ export class TopologicalMutator {
     fallbackDuration?: { numerator: number; denominator: number },
     referenceBpm: number = 120
   ): string {
-    const { pitchPart, durationPart, modifiers, hasTie } = this.decomposeToken(rawToken);
+    const { pitchPart, durationPart, modifiers, hasTie, tiePosition } =
+      this.decomposeToken(rawToken);
 
     if (!durationPart && !fallbackDuration) {
       throw new Error(`Invalid token format, missing duration: ${rawToken}`);
@@ -261,6 +308,7 @@ export class TopologicalMutator {
         durationPart: newChronoPart,
         modifiers,
         hasTie,
+        tiePosition,
       });
     }
 
@@ -292,6 +340,7 @@ export class TopologicalMutator {
       durationPart: newDurationPart,
       modifiers,
       hasTie,
+      tiePosition,
     });
   }
 
@@ -315,7 +364,8 @@ export class TopologicalMutator {
     originalMidi?: number
   ): string {
     if (semitoneDelta === 0) return rawToken;
-    const { pitchPart, durationPart, modifiers, hasTie } = this.decomposeToken(rawToken);
+    const { pitchPart, durationPart, modifiers, hasTie, tiePosition } =
+      this.decomposeToken(rawToken);
 
     const useFlats =
       preferFlats !== undefined
@@ -347,6 +397,7 @@ export class TopologicalMutator {
         durationPart,
         modifiers,
         hasTie,
+        tiePosition,
       });
     }
 
@@ -364,6 +415,7 @@ export class TopologicalMutator {
       durationPart,
       modifiers,
       hasTie,
+      tiePosition,
     });
   }
 
@@ -393,9 +445,10 @@ export class TopologicalMutator {
 
     if (patch.velocity !== undefined) {
       const clampedVel = Math.max(0, Math.min(127, Math.round(patch.velocity)));
+      // Veto P-11: keep `sfz` orthogonal to `velocity` (stripped only by `dynamicAccent`)
       mods = mods.filter(
         (m) =>
-          !['pp', 'p', 'mp', 'mf', 'f', 'ff', 'sfz'].includes(m) &&
+          !['ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff'].includes(m) &&
           !m.startsWith('vol(')
       );
       mods.push(`vol(${clampedVel})`);
@@ -410,7 +463,22 @@ export class TopologicalMutator {
     if (patch.articulation !== undefined) {
       mods = mods.filter(
         (m) =>
-          !['stacc', 'staccato', 'marc', 'ten', 'tenuto', 'accent', 'legato', 'slur', 'pizz'].includes(m)
+          ![
+            'stacc',
+            'staccato',
+            'spicc',
+            'spiccato',
+            'marc',
+            'marcato',
+            'ten',
+            'tenuto',
+            'accent',
+            'legato',
+            'slur',
+            'pizz',
+            'pizzicato',
+            'arco',
+          ].includes(m)
       );
       if (patch.articulation) {
         mods.unshift(patch.articulation);
@@ -434,7 +502,9 @@ export class TopologicalMutator {
           !m.startsWith('cresc(') &&
           !m.startsWith('crescendo(') &&
           !m.startsWith('dim(') &&
-          !m.startsWith('diminuendo(')
+          !m.startsWith('diminuendo(') &&
+          !m.startsWith('decresc(') &&
+          !m.startsWith('decrescendo(')
       );
       if (patch.swell === 'crescendo') {
         mods.push('cresc');
@@ -462,7 +532,15 @@ export class TopologicalMutator {
             'hold',
             'trem',
             'tremolo',
-          ].includes(m) && !m.startsWith('roll(')
+            'portamento',
+            'port',
+          ].includes(m) &&
+          !(patch.ornament === 'vib' && ['non_vib', 'senza_vib', 'nv'].includes(m)) &&
+          !m.startsWith('roll(') &&
+          !m.startsWith('trem(') &&
+          !m.startsWith('trill(') &&
+          !m.startsWith('portamento(') &&
+          !m.startsWith('port(')
       );
       if (patch.ornament) {
         mods.push(patch.ornament);
@@ -485,6 +563,127 @@ export class TopologicalMutator {
       }
     }
 
+    // Orthogonal orchestral slots appended after existing slots (Veto P-11)
+    if (patch.mute !== undefined) {
+      mods = mods.filter(
+        (m) =>
+          ![
+            'con_sord',
+            'con_sordino',
+            'sordino',
+            'senza_sord',
+            'senza_sordino',
+            'straight_mute',
+            'cup_mute',
+            'harmon_mute',
+            'stopped',
+            'gestopft',
+          ].includes(m)
+      );
+      if (patch.mute && patch.mute !== 'none') {
+        mods.push(patch.mute);
+      }
+    }
+
+    if (patch.bowTechnique !== undefined) {
+      mods = mods.filter(
+        (m) =>
+          ![
+            'sul_pont',
+            'sul_ponticello',
+            'sul_tasto',
+            'tasto',
+            'flautando',
+            'col_legno',
+            'col_legno_battuto',
+            'col_legno_tratto',
+          ].includes(m)
+      );
+      if (
+        patch.bowTechnique === 'sul_pont' ||
+        patch.bowTechnique === 'sul_tasto' ||
+        patch.bowTechnique === 'col_legno'
+      ) {
+        mods.push(patch.bowTechnique);
+      }
+    }
+
+    if (patch.dynamicAccent !== undefined) {
+      mods = mods.filter((m) => !['fp', 'sfp', 'sfz', 'rfz', 'subp', 'sub_p'].includes(m));
+      if (patch.dynamicAccent && patch.dynamicAccent !== 'none') {
+        mods.push(patch.dynamicAccent);
+      }
+    }
+
+    if (patch.vibratoMode !== undefined) {
+      mods = mods.filter(
+        (m) =>
+          !['vib', 'vibrato', 'non_vib', 'senza_vib', 'nv', 'molto_vib'].includes(m) &&
+          !m.startsWith('vib(')
+      );
+      if (patch.vibratoMode === 'vib') {
+        mods.push('vib');
+      } else if (patch.vibratoMode === 'non_vib') {
+        mods.push('non_vib');
+      }
+    }
+
+    if (patch.niente !== undefined) {
+      mods = mods.filter((m) => !['niente', 'al_niente', 'dal_niente'].includes(m));
+      if (patch.niente === true) {
+        mods.push('niente');
+      }
+    }
+
+    if (patch.expression !== undefined) {
+      mods = mods.filter((m) => !m.startsWith('expr('));
+      if (Array.isArray(patch.expression) && patch.expression.length >= 2) {
+        const a = Math.max(0, Math.min(127, Math.round(patch.expression[0])));
+        const b = Math.max(0, Math.min(127, Math.round(patch.expression[1])));
+        mods.push(`expr(${a},${b})`);
+      }
+    }
+
+    if (patch.flutterTongue !== undefined) {
+      // Veto P-07: strip bare flutter/flutter_tongue/flz only (leave synth flutter(...) intact)
+      // and emit canonical `flutter_tongue`
+      mods = mods.filter((m) => !['flutter', 'flutter_tongue', 'flz'].includes(m));
+      if (patch.flutterTongue === true) {
+        mods.push('flutter_tongue');
+      }
+    }
+
+    if (patch.harmonics !== undefined) {
+      // Never strip parameterized synth `harmonics(val)`
+      mods = mods.filter((m) => !['harmonics', 'harmonic', 'flageolet'].includes(m));
+      if (patch.harmonics === true) {
+        mods.push('harmonics');
+      }
+    }
+
+    if (patch.portamento !== undefined) {
+      mods = mods.filter(
+        (m) =>
+          m !== 'portamento' &&
+          m !== 'port' &&
+          !m.startsWith('portamento(') &&
+          !m.startsWith('port(')
+      );
+      if (patch.portamento === true) {
+        mods.push('portamento');
+      } else if (typeof patch.portamento === 'number' && patch.portamento > 0) {
+        mods.push(`portamento(${Math.round(patch.portamento)}ms)`);
+      }
+    }
+
+    if (patch.detune !== undefined) {
+      mods = mods.filter((m) => !m.startsWith('detune('));
+      if (typeof patch.detune === 'number' && patch.detune > 0) {
+        const clampedDetune = Math.max(0, Math.min(100, Math.round(patch.detune)));
+        mods.push(`detune(${clampedDetune})`);
+      }
+    }
+
     parts.modifiers = mods;
     return this.recomposeToken(parts);
   }
@@ -502,12 +701,13 @@ export class TopologicalMutator {
       sourceEndOffset?: number;
       line?: number;
       col?: number;
+      fromMacro?: boolean;
     },
     mutatedToken: string
   ): string {
-    if (!event || !event.rawToken) return sourceCode;
+    if (!event || !event.rawToken || event.fromMacro) return sourceCode;
 
-    // 1. Exact character offset replacement
+    // 1. Exact character offset replacement (CRLF-exact)
     if (
       typeof event.sourceStartOffset === 'number' &&
       typeof event.sourceEndOffset === 'number' &&
@@ -524,33 +724,69 @@ export class TopologicalMutator {
       }
     }
 
-    // 2. 1-based Line & Column coordinate replacement
+    // 2. 1-based Line & Column coordinate replacement (CRLF-safe & comment-safe)
     if (typeof event.line === 'number' && event.line >= 1) {
       const lines = sourceCode.split('\n');
       const lineIdx = event.line - 1;
       if (lineIdx < lines.length) {
-        const lineText = lines[lineIdx];
+        const fullLine = lines[lineIdx];
+        const hasCr = fullLine.endsWith('\r');
+        const lineText = hasCr ? fullLine.slice(0, -1) : fullLine;
+        const crSuffix = hasCr ? '\r' : '';
+
+        // Strip unquoted trailing comment for search boundaries
+        let codeLimit = lineText.length;
+        let inQuotes = false;
+        for (let c = 0; c < lineText.length; c++) {
+          if (lineText[c] === '"' && lineText[c - 1] !== '\\') {
+            inQuotes = !inQuotes;
+          } else if (!inQuotes && c + 1 < lineText.length) {
+            if (
+              (lineText[c] === '%' && lineText[c + 1] === '%') ||
+              (lineText[c] === '/' && lineText[c + 1] === '/')
+            ) {
+              codeLimit = c;
+              break;
+            }
+          }
+        }
+        const codePart = lineText.slice(0, codeLimit);
         const colIdx = typeof event.col === 'number' && event.col >= 1 ? event.col - 1 : 0;
-        if (lineText.slice(colIdx, colIdx + event.rawToken.length) === event.rawToken) {
+
+        if (
+          colIdx + event.rawToken.length <= codePart.length &&
+          codePart.slice(colIdx, colIdx + event.rawToken.length) === event.rawToken
+        ) {
           lines[lineIdx] =
             lineText.slice(0, colIdx) +
             mutatedToken +
-            lineText.slice(colIdx + event.rawToken.length);
+            lineText.slice(colIdx + event.rawToken.length) +
+            crSuffix;
           return lines.join('\n');
         }
-        const tokenIdxInLine = lineText.indexOf(event.rawToken);
-        if (tokenIdxInLine !== -1) {
-          lines[lineIdx] =
-            lineText.slice(0, tokenIdxInLine) +
-            mutatedToken +
-            lineText.slice(tokenIdxInLine + event.rawToken.length);
-          return lines.join('\n');
+
+        let probe = 0;
+        while (probe < codePart.length) {
+          const tokenIdxInLine = codePart.indexOf(event.rawToken, probe);
+          if (tokenIdxInLine === -1) break;
+          const before = tokenIdxInLine > 0 ? codePart[tokenIdxInLine - 1] : ' ';
+          const endPos = tokenIdxInLine + event.rawToken.length;
+          const after = endPos < codePart.length ? codePart[endPos] : ' ';
+          if (/[\s:{\[(|<>]/.test(before) && /[\s|}\])>~]/.test(after)) {
+            lines[lineIdx] =
+              lineText.slice(0, tokenIdxInLine) +
+              mutatedToken +
+              lineText.slice(endPos) +
+              crSuffix;
+            return lines.join('\n');
+          }
+          probe = tokenIdxInLine + 1;
         }
       }
     }
 
-    // 3. Fallback first-match replacement
-    return sourceCode.replace(event.rawToken, mutatedToken);
+    // 3. Fallback first-match replacement (function replacer avoids `$` expansion)
+    return sourceCode.replace(event.rawToken, () => mutatedToken);
   }
 
   /**
@@ -698,23 +934,75 @@ export class TopologicalMutator {
       const formattedVal =
         typeof rawVal === 'string' ? `"${rawVal}"` : String(rawVal);
 
-      const metaRegex = /(\bmeta\s*@\{)([^}]*)(\})/i;
-      const match = sourceCode.match(metaRegex);
-      if (match) {
-        const body = match[2];
-        const keyRegex = new RegExp(`(\\b${key}\\s*:\\s*)("[^"]*"|[^,\\s}]+)`, 'i');
+      // Find top-level `meta @{ ... }` outside `measure { ... }` blocks
+      const measureRanges: Array<[number, number]> = [];
+      const mRegex = /\bmeasure\s+\d+(?:\s*-\s*\d+)?\s*\{/gi;
+      let mm: RegExpExecArray | null;
+      while ((mm = mRegex.exec(sourceCode)) !== null) {
+        let depth = 1;
+        let cur = mm.index + mm[0].length;
+        let inQ = false;
+        while (cur < sourceCode.length && depth > 0) {
+          const ch = sourceCode[cur];
+          if (ch === '"' && sourceCode[cur - 1] !== '\\') inQ = !inQ;
+          else if (!inQ) {
+            if (ch === '{') depth++;
+            else if (ch === '}') depth--;
+          }
+          cur++;
+        }
+        measureRanges.push([mm.index, cur]);
+        mRegex.lastIndex = cur;
+      }
+
+      const metaScan = /(\bmeta\s*@\{)([^}]*)(\})/gi;
+      let candidate: RegExpExecArray | null;
+      let chosenMatch: RegExpExecArray | null = null;
+      while ((candidate = metaScan.exec(sourceCode)) !== null) {
+        const insideMeasure = measureRanges.some(
+          ([s, e]) => candidate!.index >= s && candidate!.index < e
+        );
+        if (!insideMeasure) {
+          chosenMatch = candidate;
+          break;
+        }
+      }
+
+      if (chosenMatch) {
+        const prefix = chosenMatch[1];
+        const body = chosenMatch[2];
+        const suffix = chosenMatch[3];
+        const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const keyRegex = new RegExp(`(\\b${escapedKey}\\s*:\\s*)("[^"]*"|[^,\\s}]+)`, 'i');
         let nextBody: string;
         if (keyRegex.test(body)) {
-          nextBody = body.replace(keyRegex, `$1${formattedVal}`);
+          nextBody = body.replace(keyRegex, (_m, p1) => `${p1}${formattedVal}`);
         } else {
           const trimmedBody = body.trim();
           nextBody = trimmedBody
             ? ` ${trimmedBody}, ${key}: ${formattedVal} `
             : ` ${key}: ${formattedVal} `;
         }
-        return sourceCode.replace(metaRegex, `$1${nextBody}$3`);
+        const replacement = `${prefix}${nextBody}${suffix}`;
+        return (
+          sourceCode.slice(0, chosenMatch.index) +
+          replacement +
+          sourceCode.slice(chosenMatch.index + chosenMatch[0].length)
+        );
       }
-      return sourceCode;
+
+      // Insert top-level `meta @{ ... }` immediately after `tenuto "..." {` or at line 0
+      const tenutoHeader = sourceCode.match(/^([^\n]*\btenuto\s+"[^"]*"[^{]*\{\r?\n)/i);
+      const newline = sourceCode.includes('\r\n') ? '\r\n' : '\n';
+      if (tenutoHeader && tenutoHeader.index !== undefined) {
+        const insertAt = tenutoHeader.index + tenutoHeader[0].length;
+        return (
+          sourceCode.slice(0, insertAt) +
+          `  meta @{ ${key}: ${formattedVal} }${newline}` +
+          sourceCode.slice(insertAt)
+        );
+      }
+      return `meta @{ ${key}: ${formattedVal} }${newline}${sourceCode}`;
     }
 
     if (mutation.mutationType === 'ADD_RETURN_TRACK') {
@@ -820,7 +1108,7 @@ export class TopologicalMutator {
       mutation.macroKey &&
       mutation.macroValue !== undefined
     ) {
-      const val = Math.round(Number(mutation.macroValue));
+      const val = Number(Number(mutation.macroValue).toFixed(3));
       const defMacrosRegex = new RegExp(
         `(^\\s*def\\s+${trackId}\\b[^\\n]*?\\bmacros\\s*=\\s*@\\{)([^}]*)(\\})`,
         'm'
@@ -912,6 +1200,38 @@ export class TopologicalMutator {
     return `.automate("${cleanParam}", [${formattedValues}], "${cleanCurve}")`;
   }
 
+  private findMeasureBlockSpan(
+    sourceCode: string,
+    measureNumber: number
+  ): { openBraceIdx: number; closeBraceIdx: number } | null {
+    const headerRegex = /\bmeasure\s+(\d+)(?:\s*-\s*(\d+))?[^{]*\{/gi;
+    let m: RegExpExecArray | null;
+    while ((m = headerRegex.exec(sourceCode)) !== null) {
+      const startNum = parseInt(m[1], 10);
+      const endNum = m[2] ? parseInt(m[2], 10) : startNum;
+      const openBraceIdx = m.index + m[0].length - 1;
+      let depth = 1;
+      let cur = openBraceIdx + 1;
+      let inQuotes = false;
+      while (cur < sourceCode.length && depth > 0) {
+        const ch = sourceCode[cur];
+        if (ch === '"' && sourceCode[cur - 1] !== '\\') {
+          inQuotes = !inQuotes;
+        } else if (!inQuotes) {
+          if (ch === '{') depth++;
+          else if (ch === '}') depth--;
+        }
+        cur++;
+      }
+      const closeBraceIdx = depth === 0 ? cur - 1 : sourceCode.length;
+      if (measureNumber >= startNum && measureNumber <= endNum) {
+        return { openBraceIdx, closeBraceIdx };
+      }
+      headerRegex.lastIndex = cur;
+    }
+    return null;
+  }
+
   /**
    * Surgically updates an existing `.automate("<param>", ...)` modifier on `trackId` in `measureNumber`,
    * or injects a spacer automation token `s:1.automate(...)` into `measureNumber` while preserving
@@ -928,52 +1248,162 @@ export class TopologicalMutator {
     if (!sourceCode.trim() || !trackId || values.length === 0) return sourceCode;
     const modStr = this.serializeAutomationModifier(param, values, curve);
     const escapedParam = param.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-    // 1. If the source already contains `.automate("<param>", [...], "...")` on this track, replace it in-place
+    const escapedTrackId = trackId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const existingAutoRegex = new RegExp(
       `(\\.automate\\(\\s*"?${escapedParam}"?\\s*,\\s*\\[[^\\]]*\\](?:\\s*,\\s*"?[a-zA-Z0-9_-]+"?)?\\s*\\))`,
       'i'
     );
-    if (existingAutoRegex.test(sourceCode)) {
-      return sourceCode.replace(existingAutoRegex, modStr);
-    }
 
-    // 2. If inside a full document with `measure <measureNumber> { ... }`, inject or append to `trackId:`
-    const measureRegex = new RegExp(
-      `(\\bmeasure\\s+${measureNumber}\\b[^{]*\\{)([\\s\\S]*?)(\\})`,
-      'i'
-    );
-    const mMatch = sourceCode.match(measureRegex);
-    if (mMatch) {
-      const mHeader = mMatch[1];
-      const mBody = mMatch[2];
-      const mClose = mMatch[3];
-
-      const trackLineRegex = new RegExp(
-        `(^\\s*${trackId}\\s*:\\s*)(.+?)(\\s*\\|?\\s*)$`,
+    // 1. Scoped balanced-brace lookup inside `measure <measureNumber> { ... }`
+    const span = this.findMeasureBlockSpan(sourceCode, measureNumber);
+    if (span) {
+      const mBody = sourceCode.slice(span.openBraceIdx + 1, span.closeBraceIdx);
+      const trackHeaderRegex = new RegExp(
+        `^([ \\t]*${escapedTrackId}[ \\t]*:(?:[ \\t]+|(?=<\\[|\\{|$)))`,
         'm'
       );
-      const tMatch = mBody.match(trackLineRegex);
-      if (tMatch) {
-        const prefix = tMatch[1];
-        const rhs = tMatch[2].trim();
-        let nextRhs: string;
-        if (rhs.startsWith('<[') && rhs.endsWith(']>')) {
-          const inner = rhs.slice(2, -2).trim();
-          nextRhs = `<[ ${inner} | s:1${modStr} ]>`;
+      const headerMatch = trackHeaderRegex.exec(mBody);
+      if (headerMatch) {
+        const rhsStart = headerMatch.index + headerMatch[0].length;
+        const restAfterHeader = mBody.slice(rhsStart);
+
+        const findUnquotedCommentIdx = (lineText: string): number => {
+          let inQ = false;
+          for (let c = 0; c < lineText.length - 1; c++) {
+            if (lineText[c] === '"' && lineText[c - 1] !== '\\') {
+              inQ = !inQ;
+            } else if (!inQ) {
+              if (
+                (lineText[c] === '%' && lineText[c + 1] === '%') ||
+                (lineText[c] === '/' && lineText[c + 1] === '/')
+              ) {
+                return c;
+              }
+            }
+          }
+          return -1;
+        };
+
+        let nextBody: string;
+        if (restAfterHeader.startsWith('<[')) {
+          // Balanced scan for single-line or multiline `<[ ... ]>` polyphonic container
+          let polyDepth = 0;
+          let inQ = false;
+          let inComment = false;
+          let polyEndIdx = -1;
+          for (let c = rhsStart; c < mBody.length; c++) {
+            const ch = mBody[c];
+            if (inComment) {
+              if (ch === '\n') inComment = false;
+              continue;
+            }
+            if (ch === '"' && mBody[c - 1] !== '\\') {
+              inQ = !inQ;
+              continue;
+            }
+            if (!inQ) {
+              if (
+                (ch === '%' && mBody[c + 1] === '%') ||
+                (ch === '/' && mBody[c + 1] === '/')
+              ) {
+                inComment = true;
+                c++;
+                continue;
+              }
+              if (ch === '<' && mBody[c + 1] === '[') {
+                polyDepth++;
+                c++;
+              } else if (ch === ']' && mBody[c + 1] === '>') {
+                polyDepth--;
+                c++;
+                if (polyDepth === 0) {
+                  polyEndIdx = c + 1;
+                  break;
+                }
+              }
+            }
+          }
+
+          if (polyEndIdx !== -1) {
+            const polyBlock = mBody.slice(rhsStart, polyEndIdx);
+            let nextPoly: string;
+            if (existingAutoRegex.test(polyBlock)) {
+              nextPoly = polyBlock.replace(existingAutoRegex, () => modStr);
+            } else if (polyBlock.includes('\n')) {
+              const inner = polyBlock.slice(2, -2);
+              const trimmedInner = inner.trimEnd();
+              const trailingWsBeforeClose = inner.slice(trimmedInner.length);
+              const newline = polyBlock.includes('\r\n') ? '\r\n' : '\n';
+              const lastLineMatch = trimmedInner.match(/(?:^|\n)([^\n]*)$/);
+              const lastLine = lastLineMatch ? lastLineMatch[1] : '';
+              const indentMatch = lastLine.match(/^([ \t]*)/);
+              const voiceIndent = indentMatch && indentMatch[1] ? indentMatch[1] : '    ';
+              const lastLineCommentIdx = findUnquotedCommentIdx(lastLine);
+              const lastLineCode = (
+                lastLineCommentIdx !== -1 ? lastLine.slice(0, lastLineCommentIdx) : lastLine
+              ).trimEnd();
+              const needsPipe = !lastLineCode.endsWith('|');
+              const pipePrefix = needsPipe ? '| ' : '';
+              nextPoly = `<[${trimmedInner}${newline}${voiceIndent}${pipePrefix}s:1${modStr}${trailingWsBeforeClose || newline}]>`;
+            } else {
+              const inner = polyBlock.slice(2, -2).trim();
+              const sep = inner.endsWith('|') ? '' : ' |';
+              nextPoly = `<[ ${inner}${sep} s:1${modStr} ]>`;
+            }
+            nextBody = mBody.slice(0, rhsStart) + nextPoly + mBody.slice(polyEndIdx);
+          } else {
+            // Malformed unclosed `<[`: leave intact rather than corrupting
+            nextBody = mBody;
+          }
         } else {
-          const cleanRhs = rhs.replace(/\|$/, '').trim();
-          nextRhs = `<[ v1: ${cleanRhs} | v2: s:1${modStr} ]>`;
+          const lineEndIdx = mBody.indexOf('\n', rhsStart);
+          const rawEnd = lineEndIdx === -1 ? mBody.length : lineEndIdx;
+          const contentEndIdx =
+            rawEnd > rhsStart && mBody[rawEnd - 1] === '\r' ? rawEnd - 1 : rawEnd;
+          const lineRest = mBody.slice(rhsStart, contentEndIdx);
+          const commentIdx = findUnquotedCommentIdx(lineRest);
+          let codeTrimmed: string;
+          let commentSuffix = '';
+          if (commentIdx !== -1) {
+            const rawCode = lineRest.slice(0, commentIdx);
+            const leadingWs = rawCode.match(/([ \t]*)$/)?.[1] || ' ';
+            codeTrimmed = rawCode.trim();
+            commentSuffix = leadingWs + lineRest.slice(commentIdx);
+          } else {
+            codeTrimmed = lineRest.trim();
+          }
+
+          let nextRhs: string;
+          if (existingAutoRegex.test(codeTrimmed)) {
+            nextRhs = codeTrimmed.replace(existingAutoRegex, () => modStr);
+          } else {
+            const cleanRhs = codeTrimmed.replace(/\|$/, '').trim();
+            nextRhs = `<[ v1: ${cleanRhs} | v2: s:1${modStr} ]>`;
+          }
+          nextBody =
+            mBody.slice(0, rhsStart) + nextRhs + commentSuffix + mBody.slice(contentEndIdx);
         }
-        const nextBody = mBody.replace(trackLineRegex, `${prefix}${nextRhs}`);
-        return sourceCode.replace(measureRegex, `${mHeader}${nextBody}${mClose}`);
+
+        return (
+          sourceCode.slice(0, span.openBraceIdx + 1) +
+          nextBody +
+          sourceCode.slice(span.closeBraceIdx)
+        );
       } else {
-        const nextBody = `${mBody.trimEnd()}\n    ${trackId}: s:1${modStr} |\n  `;
-        return sourceCode.replace(measureRegex, `${mHeader}${nextBody}${mClose}`);
+        const newline = sourceCode.includes('\r\n') ? '\r\n' : '\n';
+        const nextBody = `${mBody.trimEnd()}${newline}    ${trackId}: s:1${modStr} |${newline}  `;
+        return (
+          sourceCode.slice(0, span.openBraceIdx + 1) +
+          nextBody +
+          sourceCode.slice(span.closeBraceIdx)
+        );
       }
     }
 
-    // 3. Sketch mode fallback: append spacer automation token
+    // 2. Non-measure / sketch mode fallback: replace existing automation if present, else append
+    if (existingAutoRegex.test(sourceCode)) {
+      return sourceCode.replace(existingAutoRegex, () => modStr);
+    }
     return `${sourceCode.trim()} s:1${modStr}`;
   }
 }

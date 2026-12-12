@@ -22,7 +22,7 @@ import { GrooveEngine } from './GrooveEngine';
 import { PhonemeEngine } from './PhonemeEngine';
 import { FollowActionEngine } from './FollowActionEngine';
 import { MetronomeAndCaptureEngine } from './MetronomeAndCaptureEngine';
-import { SpatialAudioMatrix, SendTapMode } from './SpatialAudioMatrix';
+import { SpatialAudioMatrix, SendTapMode, CONCERT_HALL_BUS_URIS } from './SpatialAudioMatrix';
 import { WavetableEngine } from './synths/WavetableEngine';
 import { AbletonSynthSuite } from './synths/AbletonSynthSuite';
 import { SamplerAndDrumRackEngine } from './synths/SamplerAndDrumRackEngine';
@@ -33,6 +33,350 @@ import { VoiceBakePool } from './VoiceBakePool';
 import { VoicePcmRingBuffer } from './AudioRingBuffer';
 import { playbackDiag } from './PlaybackDiagnostics';
 import { estimateRefreshRateFromDeltas } from '../utils/useDisplayRefreshRate';
+import {
+  BOW_CODE,
+  CURVE_CODE,
+  FAMILY_CODE,
+  MUTE_CODE,
+  normalizeBowTechnique,
+  normalizeMuteType,
+  normalizeOrchestralTier,
+  normalizeSeatingPreset,
+  type BowTechnique,
+  type DynamicCurveType,
+  type DynamicsControlState,
+  type MuteType,
+  type OrchestralFamily,
+  type OrchestralTelemetrySnapshot,
+  type OrchestralTier,
+  type PlayheadTickListener,
+  type ResolvedOrchestralTier,
+  type SeatingPreset,
+  type StagePosition3D,
+} from './orchestra/types';
+import {
+  ConcertHallStageProcessor,
+  computeDirectReverbScaling,
+  computeSectionIsmReflections,
+  getSectionStageSpec,
+  resolveSectionFromTrackMeta,
+  type OrchestralSectionId,
+} from './orchestra/ConcertHallStage';
+import {
+  CoreCommandOpcode,
+  detectDefaultMaxVoices,
+  encodeNoteOnToFlatBuffer,
+  ENGINE_QUANTUM_FRAMES,
+  getSectionIndex,
+  ORCHESTRA_CMD_STRIDE,
+  ORCHESTRA_MSG_TYPES,
+  OrchestralEngineCore,
+  packCommandFlags,
+  prepareBuiltinInstrumentZonesForWorklet,
+  resolveVoicePriorityRole,
+  type CoreNoteOnCommand,
+} from './orchestra/OrchestralEngineCore';
+import {
+  DYNAMIC_MARK_TO_D,
+  evaluateDynamicCurve,
+  evaluateDynamicCurveScalar,
+} from './orchestra/OrchestralDynamicsDsp';
+import {
+  findPhaseMatchedStartSample,
+  planArticulationTimeline,
+  type ArticulationEventInput,
+  type ArticulationPlan,
+} from './orchestra/PerformanceArticulationEngine';
+import { OpfsSampleCache } from './orchestra/OpfsSampleCache';
+import {
+  SpessaSynthAdapter,
+  type BuiltinSoundBankId,
+  type LoadedSoundBankInfo,
+  type SpessaMidiEvent,
+} from './orchestra/SpessaSynthAdapter';
+import { SpessaSynthProcessor, type MIDIController } from 'spessasynth_core';
+
+/** Replaced at Vite dev/build time with the IIFE-bundled TenutoProcessor.ts worklet source. */
+const TENUTO_WORKLET_BUNDLE_CODE: string = '__TENUTO_WORKLET_BUNDLE_PLACEHOLDER__';
+
+export interface ChunkedExportOptions {
+  sampleRate?: number;
+  chunkFrames?: number;
+  normalizationMode?: 'auto' | 'two_pass' | 'peak_limited' | 'none';
+  onInt16Chunk?: (chunk: Int16Array, chunkIndex: number, totalChunks: number) => void | Promise<void>;
+  onProgress?: (progress: {
+    percent: number;
+    chunkIndex: number;
+    totalChunks: number;
+    phase: 'pass1' | 'render' | 'done';
+  }) => void;
+  signal?: AbortSignal;
+}
+
+export interface ChunkedWavResult {
+  blob: Blob;
+  sampleRate: number;
+  totalFrames: number;
+  totalSeconds: number;
+  totalQuarterBeats: number;
+  peakLinear: number;
+  normGainApplied: number;
+  peakWorkingRamBytes: number;
+}
+
+/**
+ * Lightweight 30-line internal interval index for O(log E + K) meter scans (zero W4.5 imports).
+ */
+interface InternalEventTimeIndex {
+  events: AtomicEvent[];
+  starts: Float64Array;
+  ends: Float64Array;
+  prefixMaxEnd: Float64Array;
+}
+
+function buildInternalEventTimeIndex(rawEvents: AtomicEvent[]): InternalEventTimeIndex {
+  const playable: AtomicEvent[] = [];
+  for (let i = 0; i < rawEvents.length; i++) {
+    const ev = rawEvents[i];
+    if (!ev || ev.pitch?.isRest || ev.pitch?.isSpacer) continue;
+    playable.push(ev);
+  }
+  playable.sort((a, b) => {
+    const sa = a.startTime ? a.startTime.numerator / a.startTime.denominator : 0;
+    const sb = b.startTime ? b.startTime.numerator / b.startTime.denominator : 0;
+    return sa - sb;
+  });
+  const n = playable.length;
+  const starts = new Float64Array(n);
+  const ends = new Float64Array(n);
+  const prefixMaxEnd = new Float64Array(n);
+  let maxEnd = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const ev = playable[i];
+    const st = ev.startTime ? ev.startTime.numerator / ev.startTime.denominator : 0;
+    const dur = ev.duration ? ev.duration.numerator / ev.duration.denominator : 0.25;
+    const en = st + dur;
+    starts[i] = st;
+    ends[i] = en;
+    if (en > maxEnd) maxEnd = en;
+    prefixMaxEnd[i] = maxEnd;
+  }
+  return { events: playable, starts, ends, prefixMaxEnd };
+}
+
+function queryInternalEventTimeIndex(
+  index: InternalEventTimeIndex,
+  rangeStart: number,
+  rangeEnd: number,
+  visitor: (ev: AtomicEvent, st: number, dur: number) => void
+): void {
+  const n = index.events.length;
+  if (n === 0) return;
+  const { starts, ends, prefixMaxEnd, events } = index;
+  let lo = 0;
+  let hi = n;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (starts[mid] <= rangeEnd) lo = mid + 1;
+    else hi = mid;
+  }
+  for (let i = lo - 1; i >= 0; i--) {
+    if (prefixMaxEnd[i] < rangeStart) break;
+    if (ends[i] >= rangeStart) {
+      visitor(events[i], starts[i], ends[i] - starts[i]);
+    }
+  }
+}
+
+/**
+ * Stateful streaming Concertgebouw diffuser for non-orchestral stems:
+ * replaces the legacy 849 MiB `dryL/dryR` copy with a 16 KiB (2048-frame) stereo circular ER ring.
+ */
+class LegacyHallDiffuserState {
+  private readonly combLensL: number[];
+  private readonly combLensR: number[];
+  private readonly combBufsL: Float32Array[];
+  private readonly combBufsR: Float32Array[];
+  private readonly combIdxL = new Int32Array(6);
+  private readonly combIdxR = new Int32Array(6);
+  private readonly combLpL = new Float32Array(6);
+  private readonly combLpR = new Float32Array(6);
+  private readonly combGains = [0.88, 0.87, 0.86, 0.85, 0.84, 0.83];
+
+  private readonly ap1LenL: number;
+  private readonly ap1LenR: number;
+  private readonly ap2LenL: number;
+  private readonly ap2LenR: number;
+  private readonly ap1BufL: Float32Array;
+  private readonly ap1BufR: Float32Array;
+  private readonly ap2BufL: Float32Array;
+  private readonly ap2BufR: Float32Array;
+  private ap1IdxL = 0;
+  private ap1IdxR = 0;
+  private ap2IdxL = 0;
+  private ap2IdxR = 0;
+
+  private readonly erRingL: Float32Array;
+  private readonly erRingR: Float32Array;
+  private readonly erMask: number;
+  private erWriteIdx = 0;
+  private readonly er1: number;
+  private readonly er2: number;
+
+  constructor(sampleRate: number) {
+    const combTimesSec = [0.0437, 0.0531, 0.0613, 0.0709, 0.0809, 0.0919];
+    this.combLensL = combTimesSec.map((t) => Math.max(8, Math.floor(t * sampleRate)));
+    this.combLensR = combTimesSec.map((t) => Math.max(8, Math.floor((t + 0.0013) * sampleRate)));
+    this.combBufsL = this.combLensL.map((l) => new Float32Array(l));
+    this.combBufsR = this.combLensR.map((l) => new Float32Array(l));
+
+    this.ap1LenL = Math.max(8, Math.floor(0.0113 * sampleRate));
+    this.ap1LenR = Math.max(8, Math.floor(0.0121 * sampleRate));
+    this.ap2LenL = Math.max(8, Math.floor(0.0037 * sampleRate));
+    this.ap2LenR = Math.max(8, Math.floor(0.0043 * sampleRate));
+    this.ap1BufL = new Float32Array(this.ap1LenL);
+    this.ap1BufR = new Float32Array(this.ap1LenR);
+    this.ap2BufL = new Float32Array(this.ap2LenL);
+    this.ap2BufR = new Float32Array(this.ap2LenR);
+
+    this.er1 = Math.max(1, Math.floor(0.019 * sampleRate));
+    this.er2 = Math.max(1, Math.floor(0.034 * sampleRate));
+    let erCap = 2048;
+    while (erCap <= this.er2 + 4) erCap <<= 1;
+    this.erRingL = new Float32Array(erCap);
+    this.erRingR = new Float32Array(erCap);
+    this.erMask = erCap - 1;
+  }
+
+  public processChunk(left: Float32Array, right: Float32Array, len: number): void {
+    const erMask = this.erMask;
+    const er1 = this.er1;
+    const er2 = this.er2;
+    const erRingL = this.erRingL;
+    const erRingR = this.erRingR;
+    let erW = this.erWriteIdx;
+
+    for (let i = 0; i < len; i++) {
+      const inL = left[i];
+      const inR = right[i];
+      erRingL[erW] = inL;
+      erRingR[erW] = inR;
+
+      const hallInL = inL * 0.75 + inR * 0.25;
+      const hallInR = inR * 0.75 + inL * 0.25;
+      let wetL = 0;
+      let wetR = 0;
+
+      for (let c = 0; c < 6; c++) {
+        const bufL = this.combBufsL[c];
+        const idxL = this.combIdxL[c];
+        const delayedL = bufL[idxL];
+        this.combLpL[c] = delayedL * 0.68 + this.combLpL[c] * 0.32;
+        bufL[idxL] = hallInL + this.combLpL[c] * this.combGains[c];
+        this.combIdxL[c] = idxL + 1 >= this.combLensL[c] ? 0 : idxL + 1;
+        wetL += delayedL;
+
+        const bufR = this.combBufsR[c];
+        const idxR = this.combIdxR[c];
+        const delayedR = bufR[idxR];
+        this.combLpR[c] = delayedR * 0.68 + this.combLpR[c] * 0.32;
+        bufR[idxR] = hallInR + this.combLpR[c] * this.combGains[c];
+        this.combIdxR[c] = idxR + 1 >= this.combLensR[c] ? 0 : idxR + 1;
+        wetR += delayedR;
+      }
+
+      wetL *= 0.16;
+      wetR *= 0.16;
+
+      const dAp1L = this.ap1BufL[this.ap1IdxL];
+      const outAp1L = -0.5 * wetL + dAp1L;
+      this.ap1BufL[this.ap1IdxL] = wetL + 0.5 * dAp1L;
+      if (++this.ap1IdxL >= this.ap1LenL) this.ap1IdxL = 0;
+
+      const dAp1R = this.ap1BufR[this.ap1IdxR];
+      const outAp1R = -0.5 * wetR + dAp1R;
+      this.ap1BufR[this.ap1IdxR] = wetR + 0.5 * dAp1R;
+      if (++this.ap1IdxR >= this.ap1LenR) this.ap1IdxR = 0;
+
+      const dAp2L = this.ap2BufL[this.ap2IdxL];
+      const outAp2L = -0.5 * outAp1L + dAp2L;
+      this.ap2BufL[this.ap2IdxL] = outAp1L + 0.5 * dAp2L;
+      if (++this.ap2IdxL >= this.ap2LenL) this.ap2IdxL = 0;
+
+      const dAp2R = this.ap2BufR[this.ap2IdxR];
+      const outAp2R = -0.5 * outAp1R + dAp2R;
+      this.ap2BufR[this.ap2IdxR] = outAp1R + 0.5 * dAp2R;
+      if (++this.ap2IdxR >= this.ap2LenR) this.ap2IdxR = 0;
+
+      const earlyL = erRingR[(erW - er1) & erMask] * 0.09 + erRingL[(erW - er2) & erMask] * 0.07;
+      const earlyR = erRingL[(erW - er1) & erMask] * 0.09 + erRingR[(erW - er2) & erMask] * 0.07;
+
+      left[i] = inL + earlyL + outAp2L * 0.34;
+      right[i] = inR + earlyR + outAp2R * 0.34;
+      erW = (erW + 1) & erMask;
+    }
+
+    this.erWriteIdx = erW;
+  }
+}
+
+function classifyOrchestralFamilyFromName(
+  sfInstrument?: string | null,
+  patch?: string,
+  sectionId?: OrchestralSectionId
+): OrchestralFamily {
+  const s = `${sfInstrument || ''} ${patch || ''} ${sectionId || ''}`.toLowerCase();
+  if (
+    /(violin|viola|cello|contrabass|string|vln|vla|\bvc\b|\bcb\b|pizz)/.test(s)
+  ) {
+    return 'strings';
+  }
+  if (/(trumpet|horn|trombone|tuba|brass|cornet|flugel)/.test(s) && !s.includes('english_horn')) {
+    return 'brass';
+  }
+  if (/(flute|piccolo|oboe|english_horn|clarinet|bassoon|woodwind|sax)/.test(s)) {
+    return 'woodwinds';
+  }
+  if (/(timpani|percussion|mallet|glock|marimba|xylo|vibra|cymbal|taiko|bell)/.test(s)) {
+    return 'percussion';
+  }
+  if (/(choir|chorus|soprano|alto|tenor|vocal|voice|satb)/.test(s)) {
+    return 'choir';
+  }
+  if (s.includes('harp')) return 'harp';
+  return 'keyboard';
+}
+
+function buildWavHeader(totalFrames: number, sampleRate: number, numChannels: number = 2): ArrayBuffer {
+  const bytesPerSample = 2;
+  const blockAlign = numChannels * bytesPerSample;
+  const dataBytes = totalFrames * blockAlign;
+  const header = new ArrayBuffer(44);
+  const view = new DataView(header);
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * blockAlign, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataBytes, true);
+  return header;
+}
+
+function yieldCooperative(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
 
 export interface PlaybackProgress {
   isPlaying: boolean;
@@ -78,6 +422,26 @@ interface ScheduledNoteEvent {
   cacheKey?: string;
   isBaked?: boolean;
   voiceSeed?: number;
+  enginePath?:
+    | 'orchestra'
+    | 'continuous_synth'
+    | 'sampler_granulator'
+    | 'ableton_synth'
+    | 'drum'
+    | 'legacy_fallback';
+  orchestralFamily?: OrchestralFamily;
+  sectionId?: OrchestralSectionId;
+  stagePosition?: StagePosition3D;
+  dynamicsState?: DynamicsControlState;
+  curveType?: DynamicCurveType;
+  startDynD?: number;
+  endDynD?: number;
+  startExprE?: number;
+  endExprE?: number;
+  cc21Curve?: ReadonlyArray<{ timeSec: number; value01: number }>;
+  articulationPlan?: ArticulationPlan;
+  trackSlot?: number;
+  bypassOrchestraCore?: boolean;
 }
 
 interface ActiveVoiceCleanup {
@@ -143,6 +507,44 @@ export class StudioAudioEngine {
   private drumBufferCache: Map<string, AudioBuffer> = new Map();
   public readonly voiceRingBuffer = new VoicePcmRingBuffer(512, 48000 * 600);
   private static readonly MAX_BAKES_IN_FLIGHT = 48;
+  private static readonly EXPLICIT_SYNTH_PATCH_RE =
+    /(supersaw|hyper_saw|reese|sub_bass|808|acid|303|wavetable|serum|vital|fm_bell|dx7|pluck_synth|arp_synth|lead_synth|pad_synth|noise_riser|analog_lead|poly_synth|operator|drift|meld|granulator|simpler)/i;
+
+  // v5.7.2 Three-Tier Orchestral Engine & Performance Subsystems
+  private orchestralTier: OrchestralTier = 'auto';
+  private seatingPreset: SeatingPreset = 'american';
+  private opfsSampleCache: OpfsSampleCache | null = null;
+  private spessaAdapter: SpessaSynthAdapter | null = null;
+  private orchestralCore: OrchestralEngineCore | null = null;
+  private orchestralWorkletNode: AudioWorkletNode | null = null;
+  private orchestralOutputBus: GainNode | null = null;
+  private orchestralWorkletCtx: AudioContext | null = null;
+  private orchestralWorkletReady: boolean = false;
+  private workletHydratedInstruments: Map<string, Set<number>> = new Map();
+  private workletHydratedRegions: Map<string, Set<string>> = new Map();
+  private workletZoneAckResolvers: Map<number, () => void> = new Map();
+  private nextWorkletZoneReqId: number = 1;
+  private workletEpochContextTime: number = 0;
+  private activeScoreSoundfontTier: OrchestralTier | null = null;
+  private spessaOutputBus: GainNode | null = null;
+  private spessaLiveAttachedCtx: BaseAudioContext | null = null;
+  private spessaLiveTrackChannels: Map<string, number> = new Map();
+  private spessaLiveTimers: Set<ReturnType<typeof setTimeout>> = new Set();
+  private static orchestralWorkletContexts = new WeakSet<BaseAudioContext>();
+  private static orchestralWorkletBlobUrl: string | null = null;
+  private readonly workletCmdScratch = new Float64Array(ORCHESTRA_CMD_STRIDE);
+
+  private timelineHasContinuousSynth: boolean = false;
+  private timelineHasOrchestralTracks: boolean = false;
+  private nextBakeScanIndex: number = 0;
+  private cachedAudioBuffersByCtx: WeakMap<
+    BaseAudioContext,
+    { map: Map<string, { buf: AudioBuffer; bytes: number }>; totalBytes: number }
+  > = new WeakMap();
+  private meterIndexCache: WeakMap<AtomicEvent[], InternalEventTimeIndex> = new WeakMap();
+  private playheadListeners: Set<PlayheadTickListener> = new Set();
+  private readonly swellCurveScratch33 = new Float32Array(33);
+  private lastQuantumMs: number = 0;
 
   public routingMatrix = new SpatialAudioMatrix();
   public soundfontLoader = new SoundfontBankLoader();
@@ -158,6 +560,609 @@ export class StudioAudioEngine {
 
   public getMasterVolume(): number {
     return this.masterVolumeScalar;
+  }
+
+  /**
+   * Lightweight high-frequency playhead subscription decoupled from React root state.
+   * Coexists cleanly with legacy `this.onProgress`.
+   */
+  public subscribePlayhead(listener: PlayheadTickListener): () => void {
+    this.playheadListeners.add(listener);
+    return () => {
+      this.playheadListeners.delete(listener);
+    };
+  }
+
+  private emitPlayheadTick(
+    beat: number,
+    seconds: number,
+    measure: number,
+    beatInMeasure: number,
+    isPlaying: boolean,
+    bpm: number
+  ): void {
+    if (this.playheadListeners.size === 0) return;
+    for (const listener of this.playheadListeners) {
+      try {
+        listener(beat, seconds, measure, beatInMeasure, isPlaying, bpm);
+      } catch {
+        // Isolate subscriber errors from audio transport
+      }
+    }
+  }
+
+  public setOrchestralSeating(preset: SeatingPreset | string): void {
+    const norm = normalizeSeatingPreset(preset);
+    this.seatingPreset = norm;
+    this.orchestralCore?.setSeatingPreset(norm);
+    if (this.orchestralWorkletNode && this.orchestralWorkletReady) {
+      try {
+        this.orchestralWorkletNode.port.postMessage({
+          type: ORCHESTRA_MSG_TYPES.CMD,
+          commands: [{ op: 'seating', preset: norm }],
+        });
+      } catch {
+        // Ignore worklet port error
+      }
+    }
+  }
+
+  public getOrchestralSeating(): SeatingPreset {
+    return this.seatingPreset;
+  }
+
+  public setOrchestralTier(tier: OrchestralTier | string): void {
+    this.orchestralTier = normalizeOrchestralTier(tier);
+    this.cachedMasterMixBuffer = null;
+    this.cachedMasterMixSignature = null;
+  }
+
+  public getOrchestralTier(): OrchestralTier {
+    return this.orchestralTier;
+  }
+
+  public getResolvedOrchestralTier(trackDef?: TrackDefinition): ResolvedOrchestralTier {
+    const requested = trackDef?.soundfontTier
+      ? normalizeOrchestralTier(trackDef.soundfontTier)
+      : this.orchestralTier;
+    const hasSpessaBank = Boolean(this.spessaAdapter?.getLoadedBankInfo());
+    if (requested === 'spessasynth') {
+      return hasSpessaBank ? 'spessasynth' : 'sfz';
+    }
+    if (requested === 'procedural') {
+      return 'procedural';
+    }
+    if (requested === 'auto' && hasSpessaBank) {
+      return 'spessasynth';
+    }
+    return 'sfz';
+  }
+
+  public async loadUserSoundFontBuffer(
+    buf: ArrayBuffer,
+    name: string = 'User SoundFont.sf2'
+  ): Promise<LoadedSoundBankInfo> {
+    if (!this.spessaAdapter) {
+      this.spessaAdapter = new SpessaSynthAdapter({
+        sampleRate: this.ctx?.sampleRate || 48000,
+        dryOnly: true,
+      });
+    }
+    const info = await this.spessaAdapter.loadSoundBankFromArrayBuffer(buf, {
+      name,
+      source: 'buffer',
+    });
+    this.cachedMasterMixBuffer = null;
+    this.cachedMasterMixSignature = null;
+    return info;
+  }
+
+  public async uploadSoundfontBank(
+    fileOrBuffer: File | ArrayBuffer,
+    name?: string
+  ): Promise<LoadedSoundBankInfo> {
+    if (fileOrBuffer instanceof ArrayBuffer) {
+      return this.loadUserSoundFontBuffer(fileOrBuffer, name || 'User SoundFont.sf2');
+    }
+    const ab = await fileOrBuffer.arrayBuffer();
+    return this.loadUserSoundFontBuffer(ab, name || fileOrBuffer.name || 'User SoundFont.sf2');
+  }
+
+  public async loadBuiltinSoundfontBank(
+    bankId: BuiltinSoundBankId = 'ms_basic',
+    options?: {
+      onProgress?: (loadedBytes: number, totalBytes: number) => void;
+      signal?: AbortSignal;
+    }
+  ): Promise<LoadedSoundBankInfo> {
+    if (!this.spessaAdapter) {
+      this.spessaAdapter = new SpessaSynthAdapter({
+        sampleRate: this.ctx?.sampleRate || 48000,
+        dryOnly: true,
+      });
+    }
+    const info = await this.spessaAdapter.loadBuiltinSoundBank(bankId, options);
+    this.cachedMasterMixBuffer = null;
+    this.cachedMasterMixSignature = null;
+    return info;
+  }
+
+  private clearSpessaLiveTimers(): void {
+    for (const timerId of this.spessaLiveTimers) {
+      clearTimeout(timerId);
+    }
+    this.spessaLiveTimers.clear();
+  }
+
+  public clearUserSoundFont(): void {
+    this.clearSpessaLiveTimers();
+    if (this.spessaAdapter) {
+      this.spessaAdapter.dispose();
+      this.spessaAdapter = null;
+    }
+    try {
+      this.spessaOutputBus?.disconnect();
+    } catch {
+      // Ignore
+    }
+    this.spessaOutputBus = null;
+    this.spessaLiveAttachedCtx = null;
+    this.spessaLiveTrackChannels.clear();
+    this.cachedMasterMixBuffer = null;
+    this.cachedMasterMixSignature = null;
+  }
+
+  public getOrchestralTelemetry(): OrchestralTelemetrySnapshot {
+    const coreStats = this.orchestralCore?.getStats();
+    const sfStats = this.soundfontLoader.getMemoryStats();
+    const opfsStats = this.opfsSampleCache?.getStats();
+    const bankInfo = this.spessaAdapter?.getLoadedBankInfo();
+    return {
+      activeTier: this.getResolvedOrchestralTier(),
+      requestedTier: this.orchestralTier,
+      activeVoices: (coreStats?.activeLogicalVoices ?? 0) + this.activeVoices.size,
+      maxVoices: coreStats?.maxLogicalVoices ?? detectDefaultMaxVoices(),
+      sfzZonesLoaded: coreStats?.loadedSfzZones ?? 0,
+      sfzCacheRamBytes: (coreStats?.loadedSfzBytes ?? 0) + (opfsStats?.memoryBytes ?? 0),
+      soundfontRamBytes: sfStats.totalRamBytes + (bankInfo?.byteLength ?? 0),
+      loadedBankName: bankInfo?.name ?? 'Tenuto Clean-Room SFZ / Procedural',
+      seating: this.seatingPreset,
+      lastQuantumMs: coreStats?.lastQuantumMs ?? this.lastQuantumMs,
+      workletActive: this.orchestralWorkletReady,
+    };
+  }
+
+  public dispose(): void {
+    this.stop(false);
+    this.clearSpessaLiveTimers();
+    try {
+      this.orchestralWorkletNode?.disconnect();
+      this.orchestralOutputBus?.disconnect();
+      this.spessaOutputBus?.disconnect();
+    } catch {
+      // Ignore disconnect errors
+    }
+    this.orchestralWorkletNode = null;
+    this.orchestralOutputBus = null;
+    this.orchestralWorkletCtx = null;
+    this.orchestralWorkletReady = false;
+    this.workletHydratedInstruments.clear();
+    this.workletHydratedRegions.clear();
+    for (const resolve of this.workletZoneAckResolvers.values()) {
+      resolve();
+    }
+    this.workletZoneAckResolvers.clear();
+    this.activeScoreSoundfontTier = null;
+    this.spessaOutputBus = null;
+    this.spessaLiveAttachedCtx = null;
+    this.spessaLiveTrackChannels.clear();
+    this.orchestralCore?.reset(true);
+    this.orchestralCore = null;
+    this.spessaAdapter?.dispose();
+    this.spessaAdapter = null;
+    this.bakePool?.dispose();
+    this.bakePool = undefined;
+    this.playheadListeners.clear();
+  }
+
+  private async ensureSpessaLiveAttached(ctx: AudioContext): Promise<boolean> {
+    if (!this.spessaAdapter || !this.spessaAdapter.getLoadedBankInfo()) {
+      return false;
+    }
+    if (this.soundfontLoader.isTestEnvironment()) {
+      return false;
+    }
+    try {
+      if (!this.spessaOutputBus || this.spessaLiveAttachedCtx !== ctx) {
+        try {
+          this.spessaOutputBus?.disconnect();
+        } catch {
+          // Ignore
+        }
+        this.spessaOutputBus = ctx.createGain();
+        this.spessaOutputBus.gain.value = 1.0;
+        if (this.masterGain) {
+          this.spessaOutputBus.connect(this.masterGain);
+        }
+        const mode = await this.spessaAdapter.attachAudioContext(ctx, this.spessaOutputBus);
+        this.spessaLiveAttachedCtx = ctx;
+        return mode === 'worklet';
+      }
+      if (this.masterGain) {
+        try {
+          this.spessaOutputBus.disconnect();
+        } catch {
+          // Ignore
+        }
+        try {
+          this.spessaOutputBus.connect(this.masterGain);
+        } catch {
+          // Ignore
+        }
+      }
+      return this.spessaAdapter.getMode() === 'worklet';
+    } catch {
+      return false;
+    }
+  }
+
+  private hydrateWorkletInstrumentNotes(
+    ctx: AudioContext,
+    instrumentId: string,
+    midiNotes: Iterable<number>
+  ): number {
+    const sr = ctx.sampleRate || 48000;
+    if (!this.orchestralCore || this.orchestralCore.sampleRate !== sr) {
+      this.orchestralCore = new OrchestralEngineCore({
+        sampleRate: sr,
+        maxVoices: detectDefaultMaxVoices(),
+        seatingPreset: this.seatingPreset,
+      });
+    }
+    const instIdx = this.orchestralCore.getOrRegisterInstrumentIndex(instrumentId);
+    let sentNotes = this.workletHydratedInstruments.get(instrumentId);
+    const missing: number[] = [];
+    if (!sentNotes) {
+      sentNotes = new Set<number>();
+      this.workletHydratedInstruments.set(instrumentId, sentNotes);
+    }
+    for (const rawMidi of midiNotes) {
+      const m = Math.max(0, Math.min(127, Math.round(rawMidi)));
+      if (!sentNotes.has(m)) {
+        sentNotes.add(m);
+        missing.push(m);
+      }
+    }
+    if (missing.length > 0 && this.orchestralWorkletReady && this.orchestralWorkletNode) {
+      let sentRegions = this.workletHydratedRegions.get(instrumentId);
+      const isFirstForInst = !sentRegions;
+      if (!sentRegions) {
+        sentRegions = new Set<string>();
+        this.workletHydratedRegions.set(instrumentId, sentRegions);
+      }
+      const prepared = prepareBuiltinInstrumentZonesForWorklet(
+        instrumentId,
+        sr,
+        missing,
+        sentRegions
+      );
+      if (isFirstForInst || prepared.zones.length > 0) {
+        try {
+          this.orchestralWorkletNode.port.postMessage(
+            {
+              type: ORCHESTRA_MSG_TYPES.ZONE,
+              instrumentId,
+              manifest: isFirstForInst ? prepared.manifest : undefined,
+              zones: prepared.zones,
+            },
+            prepared.transferables
+          );
+        } catch {
+          // Ignore worklet port error
+        }
+      }
+    }
+    return instIdx;
+  }
+
+  private async hydrateOrchestralWorkletTimeline(
+    ctx: AudioContext,
+    timeline: readonly ScheduledNoteEvent[],
+    sessionId?: number
+  ): Promise<void> {
+    if (!this.orchestralWorkletReady || !this.orchestralWorkletNode) return;
+    const notesByInst = new Map<string, Set<number>>();
+    for (let i = 0; i < timeline.length; i++) {
+      const it = timeline[i];
+      if (it.enginePath !== 'orchestra' || it.bypassOrchestraCore) continue;
+      const instId = it.sfInstrument || it.patch || 'string_ensemble_1';
+      let set = notesByInst.get(instId);
+      if (!set) {
+        set = new Set<number>();
+        notesByInst.set(instId, set);
+      }
+      set.add(Math.max(0, Math.min(127, Math.round(it.midi))));
+      if (it.articulationPlan) {
+        set.add(Math.max(0, Math.min(127, Math.round(it.articulationPlan.borrowedMidi))));
+      }
+    }
+    if (notesByInst.size === 0) return;
+
+    const sr = ctx.sampleRate || 48000;
+    if (!this.orchestralCore || this.orchestralCore.sampleRate !== sr) {
+      this.orchestralCore = new OrchestralEngineCore({
+        sampleRate: sr,
+        maxVoices: detectDefaultMaxVoices(),
+        seatingPreset: this.seatingPreset,
+      });
+    }
+
+    const ackPromises: Promise<void>[] = [];
+    for (const [instId, noteSet] of notesByInst.entries()) {
+      if (sessionId !== undefined && (!this.isPlaying || this.playbackSessionId !== sessionId)) {
+        return;
+      }
+      // Deterministic index alignment between main-thread orchestralCore and AudioWorklet
+      this.orchestralCore.getOrRegisterInstrumentIndex(instId);
+      let sent = this.workletHydratedInstruments.get(instId);
+      const missing: number[] = [];
+      if (!sent) {
+        sent = new Set<number>();
+        this.workletHydratedInstruments.set(instId, sent);
+      }
+      for (const m of noteSet) {
+        if (!sent.has(m)) {
+          sent.add(m);
+          missing.push(m);
+        }
+      }
+      if (missing.length === 0) continue;
+
+      let sentRegions = this.workletHydratedRegions.get(instId);
+      const isFirstForInst = !sentRegions;
+      if (!sentRegions) {
+        sentRegions = new Set<string>();
+        this.workletHydratedRegions.set(instId, sentRegions);
+      }
+
+      // Pre-synthesize Int16 zones on main thread per-instrument & transfer via Transferable [B3]
+      const prepared = prepareBuiltinInstrumentZonesForWorklet(instId, sr, missing, sentRegions);
+      if (isFirstForInst || prepared.zones.length > 0) {
+        const node = this.orchestralWorkletNode;
+        if (!node || !this.orchestralWorkletReady) return;
+        const reqId = this.nextWorkletZoneReqId++;
+        const ackPromise = new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            if (this.workletZoneAckResolvers.delete(reqId)) {
+              resolve();
+            }
+          }, 5000);
+          this.workletZoneAckResolvers.set(reqId, () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+        ackPromises.push(ackPromise);
+        try {
+          node.port.postMessage(
+            {
+              type: ORCHESTRA_MSG_TYPES.ZONE,
+              requestId: reqId,
+              instrumentId: instId,
+              manifest: isFirstForInst ? prepared.manifest : undefined,
+              zones: prepared.zones,
+            },
+            prepared.transferables
+          );
+        } catch {
+          const done = this.workletZoneAckResolvers.get(reqId);
+          this.workletZoneAckResolvers.delete(reqId);
+          done?.();
+        }
+        // Cooperative yield between instruments so main thread stays responsive during cold hydration [B3]
+        await yieldCooperative();
+      }
+    }
+
+    if (ackPromises.length > 0) {
+      await Promise.all(ackPromises);
+    }
+  }
+
+  private async initOrchestralWorklet(ctx: AudioContext): Promise<boolean> {
+    if (
+      this.orchestralWorkletReady &&
+      this.orchestralWorkletNode &&
+      this.orchestralWorkletCtx === ctx
+    ) {
+      // Ensure orchestralOutputBus is connected to the current masterGain on Play #2+ [Repro P0-3]
+      if (this.orchestralOutputBus && this.masterGain) {
+        try {
+          this.orchestralOutputBus.disconnect();
+        } catch {
+          // Ignore
+        }
+        try {
+          this.orchestralOutputBus.connect(this.masterGain);
+        } catch {
+          // Ignore
+        }
+      }
+      return true;
+    }
+    if (this.soundfontLoader.isTestEnvironment()) {
+      return false;
+    }
+    const worklet = (ctx as unknown as { audioWorklet?: AudioWorklet }).audioWorklet;
+    if (!worklet || typeof worklet.addModule !== 'function' || typeof AudioWorkletNode === 'undefined') {
+      return false;
+    }
+    // Safe fallback when placeholder is unreplaced (e.g. Vitest or raw TS import)
+    if (
+      !TENUTO_WORKLET_BUNDLE_CODE ||
+      TENUTO_WORKLET_BUNDLE_CODE.includes('__TENUTO_WORKLET_BUNDLE_PLACEHOLDER__')
+    ) {
+      return false;
+    }
+    try {
+      if (!StudioAudioEngine.orchestralWorkletContexts.has(ctx)) {
+        if (!StudioAudioEngine.orchestralWorkletBlobUrl) {
+          const blob = new Blob([TENUTO_WORKLET_BUNDLE_CODE], { type: 'application/javascript' });
+          StudioAudioEngine.orchestralWorkletBlobUrl = URL.createObjectURL(blob);
+        }
+        await worklet.addModule(StudioAudioEngine.orchestralWorkletBlobUrl);
+        StudioAudioEngine.orchestralWorkletContexts.add(ctx);
+      }
+
+      if (this.orchestralWorkletNode) {
+        try {
+          this.orchestralWorkletNode.disconnect();
+        } catch {
+          // Ignore
+        }
+      }
+      if (this.orchestralOutputBus && this.orchestralWorkletCtx !== ctx) {
+        try {
+          this.orchestralOutputBus.disconnect();
+        } catch {
+          // Ignore
+        }
+        this.orchestralOutputBus = null;
+      }
+      const node = new AudioWorkletNode(ctx, 'TenutoProcessor', {
+        numberOfInputs: 0,
+        numberOfOutputs: 1,
+        outputChannelCount: [2],
+      });
+      if (!this.orchestralOutputBus) {
+        this.orchestralOutputBus = ctx.createGain();
+        this.orchestralOutputBus.gain.value = 1.0;
+      }
+      node.connect(this.orchestralOutputBus);
+      if (this.masterGain) {
+        try {
+          this.orchestralOutputBus.disconnect();
+        } catch {
+          // Ignore
+        }
+        this.orchestralOutputBus.connect(this.masterGain);
+      }
+      node.port.onmessage = (ev: MessageEvent) => {
+        const msg = ev?.data;
+        if (!msg) return;
+        if (msg.type === ORCHESTRA_MSG_TYPES.ZONE_READY && typeof msg.requestId === 'number') {
+          const resolve = this.workletZoneAckResolvers.get(msg.requestId);
+          if (resolve) {
+            this.workletZoneAckResolvers.delete(msg.requestId);
+            resolve();
+          }
+        }
+      };
+      node.port.postMessage({
+        type: ORCHESTRA_MSG_TYPES.INIT,
+        sampleRate: ctx.sampleRate || 48000,
+        maxVoices: detectDefaultMaxVoices(),
+        seatingPreset: this.seatingPreset,
+        enableTrueStereoIr: true,
+        useAbsoluteFrame: true,
+        epochAudioFrame: Math.floor((ctx.currentTime || 0) * (ctx.sampleRate || 48000)),
+      });
+      this.orchestralWorkletNode = node;
+      this.orchestralWorkletCtx = ctx;
+      this.orchestralWorkletReady = true;
+      this.workletHydratedInstruments.clear();
+      this.workletHydratedRegions.clear();
+      for (const resolve of this.workletZoneAckResolvers.values()) {
+        resolve();
+      }
+      this.workletZoneAckResolvers.clear();
+      // Reset main-thread orchestralCore so instrument indices match fresh worklet 1-to-1
+      this.orchestralCore = new OrchestralEngineCore({
+        sampleRate: ctx.sampleRate || 48000,
+        maxVoices: detectDefaultMaxVoices(),
+        seatingPreset: this.seatingPreset,
+      });
+      return true;
+    } catch {
+      this.orchestralWorkletReady = false;
+      return false;
+    }
+  }
+
+  private static isNonHallAbletonFx(fxType: string): boolean {
+    const t = fxType.toLowerCase();
+    return t !== 'concert_hall' && t !== 'signalsmith_reverb';
+  }
+
+  /**
+   * Shared B7 FX/Return parity guard used identically by RT (`triggerRealtimeVoice`)
+   * and Offline (`renderScoreInChunks`): returns true when a `style=standard` track/event
+   * carries ANY non-hall Ableton FX (all 17 effects incl. vocoder/reverb/roar/ott/delay)
+   * or sends to ANY custom `return` bus carrying non-hall FX.
+   */
+  private static shouldBypassOrchestraCoreForTrack(
+    trackDef: TrackDefinition | undefined,
+    ev: AtomicEvent | undefined,
+    returnDefsById: ReadonlyMap<string, TrackDefinition>
+  ): boolean {
+    const activeFx = AbletonAudioFxEngine.resolveActiveFxChain(trackDef, ev);
+    if (activeFx.some((f) => StudioAudioEngine.isNonHallAbletonFx(f.type))) {
+      return true;
+    }
+    if (trackDef?.sends) {
+      for (const [retId, rawLvl] of Object.entries(trackDef.sends)) {
+        const lvl = Number(rawLvl) || 0;
+        if (lvl <= 0.001) continue;
+        const retDef = returnDefsById.get(retId);
+        if (!retDef) continue;
+        const retFx = AbletonAudioFxEngine.resolveActiveFxChain(retDef, undefined);
+        if (retFx.some((f) => StudioAudioEngine.isNonHallAbletonFx(f.type))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private classifyEventEnginePath(
+    style: string,
+    patch: string,
+    gridKey: string | undefined,
+    sfInstrument: string | null,
+    def: TrackDefinition | undefined,
+    physics: AtomicEvent['physics'] | undefined
+  ): NonNullable<ScheduledNoteEvent['enginePath']> {
+    if (style === 'grid' || Boolean(gridKey)) {
+      return 'drum';
+    }
+    if (
+      SamplerAndDrumRackEngine.isGranulatorPatch(patch) ||
+      SamplerAndDrumRackEngine.isSimplerTrack(style, patch, def)
+    ) {
+      return 'sampler_granulator';
+    }
+    // ORCHESTRAL PRECEDENCE — Checked BEFORE ContinuousSynthEngine physics heuristics
+    // so orchestral `.flutter`, `.harmonics`, `.trem`, or `.preSwell` NEVER hijack into supersaw!
+    const isExplicitSynthPatch = StudioAudioEngine.EXPLICIT_SYNTH_PATCH_RE.test(patch || '');
+    const isExplicitOrchestralTier = Boolean(def?.soundfontTier && def.soundfontTier !== 'auto');
+    const isOrchestralTrack =
+      isExplicitOrchestralTier ||
+      (Boolean(sfInstrument) && style !== 'synth' && !isExplicitSynthPatch);
+    if (isOrchestralTrack) {
+      return 'orchestra';
+    }
+    if (ContinuousSynthEngine.isContinuousSynthPatch(patch, style, physics)) {
+      return 'continuous_synth';
+    }
+    if (
+      patch.includes('wavetable') ||
+      patch.includes('supersaw') ||
+      patch.includes('flutter') ||
+      AbletonSynthSuite.isSupportedPatch(patch)
+    ) {
+      return 'ableton_synth';
+    }
+    return 'legacy_fallback';
   }
 
   private ensureContext(): AudioContext {
@@ -231,6 +1236,32 @@ export class StudioAudioEngine {
 
     this.masterGain = ctx.createGain();
     this.masterGain.gain.value = 0.48 * this.masterVolumeScalar;
+
+    // Reconnect persistent orchestral & SpessaSynth worklet output buses on Play #2+ [Repro P0-3]
+    if (this.orchestralOutputBus && this.orchestralWorkletCtx === ctx) {
+      try {
+        this.orchestralOutputBus.disconnect();
+      } catch {
+        // Ignore
+      }
+      try {
+        this.orchestralOutputBus.connect(this.masterGain);
+      } catch {
+        // Ignore if bus belongs to a closed context
+      }
+    }
+    if (this.spessaOutputBus && this.spessaLiveAttachedCtx === ctx) {
+      try {
+        this.spessaOutputBus.disconnect();
+      } catch {
+        // Ignore
+      }
+      try {
+        this.spessaOutputBus.connect(this.masterGain);
+      } catch {
+        // Ignore
+      }
+    }
 
     let masterOutputNode: AudioNode = this.masterGain;
     if (typeof ctx.createBiquadFilter === 'function') {
@@ -639,20 +1670,28 @@ export class StudioAudioEngine {
 
     const currentWhole = Math.max(0, currentQuarterBeat / 4);
 
-    // Single pass over score.events instead of O(defs * events) nested loops
-    const activeEnergyByTrack = new Map<string, number>();
-    for (const ev of score.events) {
-      if (!ev || ev.pitch?.isRest || ev.pitch?.isSpacer) continue;
-      const st = ev.startTime ? ev.startTime.numerator / ev.startTime.denominator : 0;
-      const dur = ev.duration ? ev.duration.numerator / ev.duration.denominator : 0.25;
-      if (currentWhole >= st - 0.02 && currentWhole <= st + dur + 0.08) {
-        const vel = (ev.physics?.velocity ?? 90) / 127;
-        const progress = Math.max(0, Math.min(1, (currentWhole - st) / Math.max(0.05, dur)));
-        const decay = Math.exp(-progress * 1.4);
-        const tId = ev.trackId || 'pno';
-        activeEnergyByTrack.set(tId, (activeEnergyByTrack.get(tId) || 0) + vel * decay);
-      }
+    // O(log E + K) cached interval index query instead of full O(E) scan per frame
+    let timeIndex = this.meterIndexCache.get(score.events);
+    if (!timeIndex) {
+      timeIndex = buildInternalEventTimeIndex(score.events);
+      this.meterIndexCache.set(score.events, timeIndex);
     }
+
+    const activeEnergyByTrack = new Map<string, number>();
+    queryInternalEventTimeIndex(
+      timeIndex,
+      currentWhole - 0.08,
+      currentWhole + 0.02,
+      (ev, st, dur) => {
+        if (currentWhole >= st - 0.02 && currentWhole <= st + dur + 0.08) {
+          const vel = (ev.physics?.velocity ?? 90) / 127;
+          const progress = Math.max(0, Math.min(1, (currentWhole - st) / Math.max(0.05, dur)));
+          const decay = Math.exp(-progress * 1.4);
+          const tId = ev.trackId || 'pno';
+          activeEnergyByTrack.set(tId, (activeEnergyByTrack.get(tId) || 0) + vel * decay);
+        }
+      }
+    );
 
     for (const def of score.defs) {
       const isMuted =
@@ -1092,10 +2131,36 @@ export class StudioAudioEngine {
     });
 
     this.routingMatrix.clear();
+    const activeSeating = normalizeSeatingPreset(score.meta?.seating ?? this.seatingPreset);
+    let hasOrchestralDefs = false;
     for (const d of score.defs) {
       this.routingMatrix.createBus(SpatialAudioMatrix.toBusUri(d.id));
     }
     for (const d of score.defs) {
+      const defSf = resolveSoundfontInstrument(d.id, d.name, d.patch, d.style, false);
+      const isOrchDef =
+        Boolean(d.soundfontTier && d.soundfontTier !== 'auto') ||
+        (Boolean(defSf) && (d.style || 'standard').toLowerCase() !== 'synth' && !StudioAudioEngine.EXPLICIT_SYNTH_PATCH_RE.test(d.patch || ''));
+      if (isOrchDef && (d.style || '').toLowerCase() !== 'grid') {
+        if (!hasOrchestralDefs) {
+          this.routingMatrix.registerConcertHallBuses();
+          hasOrchestralDefs = true;
+        }
+        const secId = resolveSectionFromTrackMeta(d.id, d.name, defSf ?? undefined, d.patch);
+        const spec = getSectionStageSpec(secId, activeSeating);
+        const ism = computeSectionIsmReflections(spec.pos, 48000);
+        const dr = computeDirectReverbScaling(ism.directDistanceM, spec.diffuseSendBias);
+        try {
+          this.routingMatrix.registerOrchestralTrackHallSends(
+            d.id,
+            { x: spec.pos.x, y: spec.pos.y, z: spec.pos.z, section: secId, preset: activeSeating },
+            { erSend: dr.earlyReflectionSend, lateSend: dr.lateReverbSend },
+            'post'
+          );
+        } catch {
+          // Ignore routing error
+        }
+      }
       if (d.sends) {
         for (const [retId, sendLvl] of Object.entries(d.sends)) {
           try {
@@ -1207,7 +2272,19 @@ export class StudioAudioEngine {
       }
     }
 
+    if (sidechainTriggers.length > 1) {
+      sidechainTriggers.sort((a, b) => a.timeSec - b.timeSec);
+    }
+    const triggerWindowScratch: typeof sidechainTriggers = [];
+
+    const returnDefsById = new Map<string, TrackDefinition>();
+    for (const d of score.defs) {
+      if (d.style === 'return') returnDefsById.set(d.id, d);
+    }
+
     const list: ScheduledNoteEvent[] = [];
+    let hasContSynth = false;
+    let hasOrchestra = false;
     const playableEvents = FollowActionEngine.evaluateNoteProbabilities(score.events);
 
     for (const ev of playableEvents) {
@@ -1281,13 +2358,36 @@ export class StudioAudioEngine {
           )
         ) ||
         /lead|chord|color/i.test(trackId);
-      const rawDuckScalar =
-        !isSidechainSource && sidechainTriggers.length > 0
-          ? this.computeSidechainDuckScalar(rawStartSec, sidechainTriggers, activeTapMode, {
+      let rawDuckScalar = 1.0;
+      if (!isSidechainSource && sidechainTriggers.length > 0) {
+        // O(log T) binary search window passed to locked computeSidechainDuckScalar (bit-identical)
+        triggerWindowScratch.length = 0;
+        const minTrigSec = rawStartSec - 0.25;
+        const maxTrigSec = rawStartSec + 0.02;
+        let lo = 0;
+        let hi = sidechainTriggers.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (sidechainTriggers[mid].timeSec < minTrigSec) lo = mid + 1;
+          else hi = mid;
+        }
+        for (let ti = lo; ti < sidechainTriggers.length; ti++) {
+          const trig = sidechainTriggers[ti];
+          if (trig.timeSec > maxTrigSec) break;
+          triggerWindowScratch.push(trig);
+        }
+        if (triggerWindowScratch.length > 0) {
+          rawDuckScalar = this.computeSidechainDuckScalar(
+            rawStartSec,
+            triggerWindowScratch,
+            activeTapMode,
+            {
               mode: activeSidechainMode,
               isFastHighpassedLead: hasHighpassCrossover,
-            })
-          : 1.0;
+            }
+          );
+        }
+      }
       const noteSpanSec = Math.max(0.05, rawEndSec - rawStartSec);
       // Short notes (<= 0.6s) take the full transient duckScalar; long sustained half/whole notes (> 0.6s)
       // amortize static attenuation so a Beat 1 kick never crushes a 2.5-second hold by 50%.
@@ -1306,14 +2406,35 @@ export class StudioAudioEngine {
       if (ev.physics?.pushMs) startSec = Math.max(0, startSec - ev.physics.pushMs / 1000);
 
       let durSec = isGrace ? 0.045 : Math.max(0.05, rawEndSec - rawStartSec);
-      const isContSynthVoice = ContinuousSynthEngine.isContinuousSynthPatch(
-        patch,
+      const sfInstrument = resolveSoundfontInstrument(
+        trackId,
+        def?.name,
+        ev.patch || def?.patch,
         style,
+        ev.physics?.pizz
+      );
+      const enginePath = this.classifyEventEnginePath(
+        style,
+        patch,
+        ev.pitch.gridKey,
+        sfInstrument,
+        def,
         ev.physics
       );
-      if (ev.physics?.pizz) {
+      const bypassOrchestraCore =
+        enginePath === 'orchestra' &&
+        StudioAudioEngine.shouldBypassOrchestraCoreForTrack(def, ev, returnDefsById);
+      if (enginePath === 'continuous_synth') hasContSynth = true;
+      if (enginePath === 'orchestra' && !bypassOrchestraCore) hasOrchestra = true;
+      const isContSynthVoice = enginePath === 'continuous_synth';
+      if (ev.physics?.pizz || ev.physics?.bowTechnique === 'pizz') {
         durSec = Math.min(0.16, Math.max(0.045, durSec * 0.35));
-      } else if (ev.physics?.articulation === 'stacc' || ev.physics?.articulation === 'staccato') {
+      } else if (
+        ev.physics?.articulation === 'stacc' ||
+        ev.physics?.articulation === 'staccato' ||
+        ev.physics?.articulation === 'spicc' ||
+        ev.physics?.bowTechnique === 'spicc'
+      ) {
         durSec = Math.max(0.045, durSec * 0.48);
       } else if (ev.physics?.legato && !isContSynthVoice) {
         durSec = durSec + Math.min(0.035, durSec * 0.06);
@@ -1326,8 +2447,13 @@ export class StudioAudioEngine {
         durSec = durSec * 1.65;
       }
 
-      // Map MIDI velocity (1..127) onto a clean studio dynamic curve (0.18..1.0)
-      const velToAudibleCurve = (v: number) => 0.18 + 0.82 * Math.pow(Math.max(1, Math.min(127, v)) / 127, 1.05);
+      // Map MIDI velocity (0..127) onto studio dynamic curve, preserving exact 0.0 for .niente
+      const isNiente = Boolean(ev.physics?.niente);
+      const minAmp = isNiente ? 0.0 : 0.05;
+      const velToAudibleCurve = (v: number) =>
+        isNiente && v <= 0
+          ? 0.0
+          : 0.18 + 0.82 * Math.pow(Math.max(1, Math.min(127, v)) / 127, 1.05);
 
       let vel = ev.physics?.velocity ?? 90;
       if (def?.groove && groovesById.has(def.groove)) {
@@ -1343,10 +2469,26 @@ export class StudioAudioEngine {
         vel = grooved.velocity;
       }
 
-      const normalizedVelocity = Math.max(0.1, Math.min(1.0, vel / 127));
+      const normalizedVelocity = isNiente && vel <= 0 ? 0.0 : Math.max(0.1, Math.min(1.0, vel / 127));
       let swell = ev.physics?.swell;
-      const startVel = ev.physics?.startVelocity ?? (swell === 'crescendo' ? 40 : swell === 'diminuendo' ? 116 : vel);
-      const endVel = ev.physics?.endVelocity ?? (swell === 'crescendo' ? 120 : swell === 'diminuendo' ? 35 : vel);
+      const startVel =
+        ev.physics?.startVelocity ??
+        (isNiente && swell === 'crescendo'
+          ? 0
+          : swell === 'crescendo'
+            ? 40
+            : swell === 'diminuendo'
+              ? 116
+              : vel);
+      const endVel =
+        ev.physics?.endVelocity ??
+        (isNiente && swell === 'diminuendo'
+          ? 0
+          : swell === 'crescendo'
+            ? 120
+            : swell === 'diminuendo'
+              ? 35
+              : vel);
 
       const endWhole = startWhole + durWhole;
       const midWhole = startWhole + durWhole * 0.5;
@@ -1355,6 +2497,9 @@ export class StudioAudioEngine {
         lanesByTrackAndParam.get(`${trackId}::expression`);
       const panLane = lanesByTrackAndParam.get(`${trackId}::pan`);
       const cutoffLane = lanesByTrackAndParam.get(`${trackId}::cutoff`);
+      const vibLane =
+        lanesByTrackAndParam.get(`${trackId}::vibrato`) ||
+        lanesByTrackAndParam.get(`${trackId}::cc:21`);
 
       let autoStartVolScalar = 1.0;
       let autoEndVolScalar = 1.0;
@@ -1369,10 +2514,90 @@ export class StudioAudioEngine {
         }
       }
 
+      // Decoupled 4-axis orchestral controls: D(t), E(t), V, Vib(t)
+      const curveType: DynamicCurveType =
+        ev.physics?.dynamicCurve ??
+        (ev.physics?.fp
+          ? 'fp'
+          : ev.physics?.sfz
+            ? 'sfz'
+            : ev.physics?.rfz
+              ? 'rfz'
+              : ev.physics?.dynamicAccent === 'subp'
+                ? 'subp'
+                : swell === 'crescendo'
+                  ? isNiente
+                    ? 'niente_in'
+                    : 'exp_cresc'
+                  : swell === 'diminuendo'
+                    ? isNiente
+                      ? 'niente_out'
+                      : 'log_dim'
+                    : 'linear');
+
+      const startDynD = Math.max(0.06, Math.min(1.0, Math.max(startVel, 8) / 127));
+      const endDynD = Math.max(0.06, Math.min(1.0, Math.max(endVel, 8) / 127));
+      const rawExpr = ev.physics?.expression;
+      const normExprVal = (v: number): number =>
+        Math.max(0.0, Math.min(1.0, v > 1.0 ? v / 127 : v));
+      const exprStartPhys =
+        typeof rawExpr === 'number'
+          ? normExprVal(rawExpr)
+          : rawExpr && typeof rawExpr === 'object'
+            ? normExprVal(rawExpr.start)
+            : 1.0;
+      const exprEndPhys =
+        typeof rawExpr === 'number'
+          ? normExprVal(rawExpr)
+          : rawExpr && typeof rawExpr === 'object'
+            ? normExprVal(rawExpr.end)
+            : 1.0;
+      const startExprE =
+        curveType === 'niente_in' || (isNiente && swell === 'crescendo')
+          ? 0.0
+          : Math.max(0.0, Math.min(1.0, exprStartPhys * autoStartVolScalar));
+      const endExprE =
+        curveType === 'niente_out' || (isNiente && swell === 'diminuendo')
+          ? 0.0
+          : Math.max(0.0, Math.min(1.0, exprEndPhys * autoEndVolScalar));
+      const nonVib = ev.physics?.vibratoMode === 'non_vib' || ev.physics?.vibrato === false;
+      let vibCc21 = nonVib ? 0.0 : ev.physics?.vibrato ? 0.8 : 0.45;
+      let cc21Curve: Array<{ timeSec: number; value01: number }> | undefined;
+      if (!nonVib && vibLane) {
+        const rawVib = evaluateAutomationLaneAt(vibLane, midWhole);
+        if (rawVib !== undefined) {
+          vibCc21 = Math.max(0.0, Math.min(1.0, rawVib > 1.0 ? rawVib / 127 : rawVib));
+        }
+        const curveSamples = 9;
+        const pts: Array<{ timeSec: number; value01: number }> = [];
+        let minV = 1.0;
+        let maxV = 0.0;
+        for (let si = 0; si < curveSamples; si++) {
+          const frac = si / (curveSamples - 1);
+          const w = startWhole + durWhole * frac;
+          const vRaw = evaluateAutomationLaneAt(vibLane, w);
+          if (vRaw !== undefined) {
+            const v01 = Math.max(0.0, Math.min(1.0, vRaw > 1.0 ? vRaw / 127 : vRaw));
+            pts.push({ timeSec: startSec + durSec * frac, value01: v01 });
+            if (v01 < minV) minV = v01;
+            if (v01 > maxV) maxV = v01;
+          }
+        }
+        if (pts.length >= 2 && maxV - minV > 1e-4) {
+          cc21Curve = pts;
+        }
+      }
+
       const avgVolScalar = (autoStartVolScalar + autoEndVolScalar) * 0.5;
-      const amp = Math.max(0.05, Math.min(1.4, velToAudibleCurve(vel) * trackGainScalar * avgVolScalar));
-      const startAmp = Math.max(0.05, Math.min(1.4, velToAudibleCurve(startVel) * trackGainScalar * autoStartVolScalar));
-      const endAmp = Math.max(0.05, Math.min(1.4, velToAudibleCurve(endVel) * trackGainScalar * autoEndVolScalar));
+      const amp = Math.max(minAmp, Math.min(1.4, velToAudibleCurve(vel) * trackGainScalar * avgVolScalar));
+      const startAmp = Math.max(
+        minAmp,
+        Math.min(1.4, velToAudibleCurve(startVel) * trackGainScalar * autoStartVolScalar)
+      );
+      const endAmp = Math.max(
+        minAmp,
+        Math.min(1.4, velToAudibleCurve(endVel) * trackGainScalar * autoEndVolScalar)
+      );
 
       let autoPanOverride: number | undefined;
       if (panLane) {
@@ -1406,18 +2631,17 @@ export class StudioAudioEngine {
       const pitchShiftSt = ev.physics?.pitchShiftSt ?? 0;
       const freq = pitchShiftSt !== 0 ? baseFreq * Math.pow(2, pitchShiftSt / 12) : baseFreq;
 
-      const sfInstrument = resolveSoundfontInstrument(
-        trackId,
-        def?.name,
-        ev.patch || def?.patch,
-        style,
-        ev.physics?.pizz
-      );
       const isEnsembleSection = isEnsembleSectionTrack(trackId, def?.name, sfInstrument);
 
       let reverbSendGain = 0;
       const trackSendEntries = this.routingMatrix.getTrackSends(trackId);
       for (const sr of trackSendEntries) {
+        if (
+          sr.targetBusId === CONCERT_HALL_BUS_URIS.STAGE_ER ||
+          sr.targetBusId === CONCERT_HALL_BUS_URIS.HALL_LATE
+        ) {
+          continue;
+        }
         reverbSendGain = Math.max(
           reverbSendGain,
           SpatialAudioMatrix.computeEffectiveSendGain(sr.level, sr.mode, trackVolMidi, false)
@@ -1446,6 +2670,33 @@ export class StudioAudioEngine {
               reverbSendGain,
             };
 
+      const fxGainRatio = amp > 1e-6 ? fxModulated.amp / amp : 1.0;
+      const scaledStartAmp = Math.max(minAmp, Math.min(1.4, startAmp * fxGainRatio));
+      const scaledEndAmp = Math.max(minAmp, Math.min(1.4, endAmp * fxGainRatio));
+
+      const sectionId =
+        enginePath === 'orchestra'
+          ? resolveSectionFromTrackMeta(trackId, def?.name, sfInstrument ?? undefined, patch)
+          : undefined;
+      const stageSpec = sectionId ? getSectionStageSpec(sectionId, activeSeating) : undefined;
+      const orchestralFamily =
+        enginePath === 'orchestra'
+          ? classifyOrchestralFamilyFromName(sfInstrument, patch, sectionId)
+          : undefined;
+      const dynamicsState: DynamicsControlState | undefined =
+        enginePath === 'orchestra'
+          ? {
+              dynamics: startDynD,
+              expression: startExprE,
+              velocity: normalizedVelocity,
+              vibrato: vibCc21,
+              nonVib,
+              curveType,
+              accent: ev.physics?.dynamicAccent ?? (ev.physics?.fp ? 'fp' : ev.physics?.sfz ? 'sfz' : ev.physics?.rfz ? 'rfz' : 'none'),
+              niente: isNiente,
+            }
+          : undefined;
+
       list.push({
         event: ev,
         def,
@@ -1458,16 +2709,32 @@ export class StudioAudioEngine {
         patch,
         sfInstrument,
         amp: fxModulated.amp,
-        startAmp,
-        endAmp,
+        startAmp: scaledStartAmp,
+        endAmp: scaledEndAmp,
         swell,
         pan: fxModulated.pan,
         isEnsembleSection,
         normalizedVelocity,
         cutoffHzOverride: fxModulated.cutoffHz,
         reverbSendGain: fxModulated.reverbSendGain,
+        enginePath,
+        orchestralFamily,
+        sectionId,
+        stagePosition: stageSpec ? { x: stageSpec.pos.x, y: stageSpec.pos.y, z: stageSpec.pos.z } : undefined,
+        dynamicsState,
+        curveType,
+        startDynD,
+        endDynD,
+        startExprE,
+        endExprE,
+        cc21Curve,
+        trackSlot: trackIdx,
+        bypassOrchestraCore,
       });
     }
+
+    this.timelineHasContinuousSynth = hasContSynth;
+    this.timelineHasOrchestralTracks = hasOrchestra;
 
     // 1. Sort by trackId then startSec and coalesce simultaneous ContinuousSynthEngine chord notes FIRST
     // so humanizeTimelinePhrasing never mutates earlier chord members' durations before coalescing.
@@ -1481,11 +2748,7 @@ export class StudioAudioEngine {
     const coalescedList: ScheduledNoteEvent[] = [];
     for (let i = 0; i < list.length; i++) {
       const curr = list[i];
-      const isContSynth = ContinuousSynthEngine.isContinuousSynthPatch(
-        curr.patch,
-        curr.style,
-        curr.event.physics
-      );
+      const isContSynth = curr.enginePath === 'continuous_synth';
       if (!isContSynth) {
         coalescedList.push(curr);
         continue;
@@ -1497,7 +2760,7 @@ export class StudioAudioEngine {
         prev.event.trackId === curr.event.trackId &&
         Math.abs(prev.startSec - curr.startSec) < 0.006 &&
         Math.abs(prev.durSec - curr.durSec) < 0.025 &&
-        ContinuousSynthEngine.isContinuousSynthPatch(prev.patch, prev.style, prev.event.physics)
+        prev.enginePath === 'continuous_synth'
       ) {
         if (!prev.chordVoices) {
           prev.chordVoices = [
@@ -1521,8 +2784,52 @@ export class StudioAudioEngine {
       coalescedList.push(curr);
     }
 
-    // 2. Apply phrase legatos and dynamic arches on the coalesced timeline, then sort chronologically
+    // 2. Apply phrase legatos and dynamic arches, plus 5-pass PerformanceArticulationEngine planning for orchestra
     this.humanizeTimelinePhrasing(coalescedList);
+
+    if (hasOrchestra) {
+      const orchIndices: number[] = [];
+      const artInputs: ArticulationEventInput[] = [];
+      for (let i = 0; i < coalescedList.length; i++) {
+        const it = coalescedList[i];
+        if (it.enginePath !== 'orchestra' || it.bypassOrchestraCore) continue;
+        orchIndices.push(i);
+        artInputs.push({
+          event: it.event,
+          trackId: it.event.trackId,
+          trackName: it.def?.name,
+          def: it.def,
+          patch: it.patch,
+          sfInstrument: it.sfInstrument,
+          style: it.style,
+          startSec: it.startSec,
+          durSec: it.durSec,
+          midi: it.midi,
+          freq: it.freq,
+          amp: it.amp,
+          pan: it.pan,
+          normalizedVelocity: it.normalizedVelocity,
+          isEnsembleSection: it.isEnsembleSection,
+          voiceSeed: i + 1,
+          cc21Curve: it.cc21Curve,
+          hasExternalDynamicCurve:
+            (it.endDynD !== undefined && it.startDynD !== undefined && it.endDynD < it.startDynD - 1e-4) ||
+            (it.endExprE !== undefined && it.startExprE !== undefined && it.endExprE < it.startExprE - 1e-4),
+        });
+      }
+      if (artInputs.length > 0) {
+        const plans = planArticulationTimeline(artInputs);
+        for (let k = 0; k < orchIndices.length; k++) {
+          const item = coalescedList[orchIndices[k]];
+          const plan = plans[k];
+          item.articulationPlan = plan;
+          item.startSec = plan.plannedStartSec;
+          item.durSec = plan.plannedDurSec;
+          item.pan = plan.plannedPan;
+        }
+      }
+    }
+
     coalescedList.sort((a, b) => a.startSec - b.startSec);
 
     SamplerAndDrumRackEngine.applyDrumRackChokeGroups(coalescedList);
@@ -1567,8 +2874,44 @@ export class StudioAudioEngine {
     ctx: BaseAudioContext,
     left: Float32Array,
     right: Float32Array,
-    sampleRate: number
+    sampleRate: number,
+    cacheKey?: string
   ): AudioBuffer {
+    const MAX_CTX_CACHE_BYTES = 32 * 1024 * 1024; // 32 MiB byte cap [MGC-12]
+    const MAX_CTX_CACHE_ENTRIES = 256;
+    if (cacheKey) {
+      let store = this.cachedAudioBuffersByCtx.get(ctx);
+      if (!store) {
+        store = { map: new Map(), totalBytes: 0 };
+        this.cachedAudioBuffersByCtx.set(ctx, store);
+      }
+      const hit = store.map.get(cacheKey);
+      if (hit) {
+        store.map.delete(cacheKey);
+        store.map.set(cacheKey, hit);
+        return hit.buf;
+      }
+      const buf = ctx.createBuffer(2, left.length, sampleRate);
+      buf.getChannelData(0).set(left);
+      buf.getChannelData(1).set(right);
+      const bytes = left.length * 2 * 4;
+      if (bytes <= MAX_CTX_CACHE_BYTES) {
+        while (
+          (store.totalBytes + bytes > MAX_CTX_CACHE_BYTES ||
+            store.map.size >= MAX_CTX_CACHE_ENTRIES) &&
+          store.map.size > 0
+        ) {
+          const oldest = store.map.keys().next().value;
+          if (!oldest) break;
+          const ev = store.map.get(oldest)!;
+          store.map.delete(oldest);
+          store.totalBytes = Math.max(0, store.totalBytes - ev.bytes);
+        }
+        store.map.set(cacheKey, { buf, bytes });
+        store.totalBytes += bytes;
+      }
+      return buf;
+    }
     const buf = ctx.createBuffer(2, left.length, sampleRate);
     buf.getChannelData(0).set(left);
     buf.getChannelData(1).set(right);
@@ -1590,6 +2933,7 @@ export class StudioAudioEngine {
     maxVoicesToBake: number = 24,
     timeBudgetMs: number = Infinity
   ): void {
+    if (!this.timelineHasContinuousSynth) return;
     if (typeof ctx.createBuffer !== 'function') return;
     const sr = ctx.sampleRate || 44100;
     let bakedCount = 0;
@@ -1603,9 +2947,13 @@ export class StudioAudioEngine {
       this.isLooping
     );
 
-    for (let idx = 0; idx < timeline.length; idx++) {
+    const startIdx = Math.max(0, Math.min(this.nextBakeScanIndex, timeline.length));
+    for (let idx = startIdx; idx < timeline.length; idx++) {
       const item = timeline[idx];
-      if (item.startSec + item.durSec < fromSec) continue;
+      if (item.startSec + item.durSec < fromSec) {
+        if (idx === this.nextBakeScanIndex) this.nextBakeScanIndex = idx + 1;
+        continue;
+      }
       if (item.startSec > toSec) break;
       if (item.prebakedBuffer) continue;
       if (!this.isContinuousSynthItem(item)) {
@@ -1615,7 +2963,13 @@ export class StudioAudioEngine {
       const cacheKey = this.getVoiceCacheKey(item, sr, tempoBpm);
       const cachedPcm = this.voiceRingBuffer.get(cacheKey);
       if (cachedPcm) {
-        item.prebakedBuffer = this.createAudioBufferFromPcm(ctx, cachedPcm.left, cachedPcm.right, sr);
+        item.prebakedBuffer = this.createAudioBufferFromPcm(
+          ctx,
+          cachedPcm.left,
+          cachedPcm.right,
+          sr,
+          cacheKey
+        );
         item.pcmStats = {
           peak: cachedPcm.peak,
           rms: cachedPcm.rms,
@@ -1640,7 +2994,7 @@ export class StudioAudioEngine {
         idx + 1
       );
       this.storeVoicePcmInCache(cacheKey, left, right, { peak, rms, nanCount });
-      item.prebakedBuffer = this.createAudioBufferFromPcm(ctx, left, right, sr);
+      item.prebakedBuffer = this.createAudioBufferFromPcm(ctx, left, right, sr, cacheKey);
       item.pcmStats = { peak, rms, nanCount };
       bakedCount++;
       if (bakedCount >= maxVoicesToBake) break;
@@ -1655,6 +3009,7 @@ export class StudioAudioEngine {
   }
 
   private getBakePool(): VoiceBakePool | null {
+    if (!this.timelineHasContinuousSynth) return null;
     if (this.bakePool && this.bakePool.broken) {
       this.bakePool = undefined;
     }
@@ -1665,6 +3020,9 @@ export class StudioAudioEngine {
   }
 
   private isContinuousSynthItem(item: ScheduledNoteEvent): boolean {
+    if (item.enginePath !== undefined) {
+      return item.enginePath === 'continuous_synth';
+    }
     return ContinuousSynthEngine.isContinuousSynthPatch(item.patch, item.style, item.event.physics);
   }
 
@@ -1680,15 +3038,20 @@ export class StudioAudioEngine {
     fromSec: number,
     toSec: number
   ): Promise<void>[] {
+    if (!this.timelineHasContinuousSynth) return [];
     const sr = ctx.sampleRate || 44100;
     const pool = this.getBakePool();
     if (pool) {
       pool.cancelStaleJobs(fromSec);
     }
     const queued: Promise<void>[] = [];
-    for (let idx = 0; idx < timeline.length; idx++) {
+    const startIdx = Math.max(0, Math.min(this.nextBakeScanIndex, timeline.length));
+    for (let idx = startIdx; idx < timeline.length; idx++) {
       const item = timeline[idx];
-      if (item.startSec + item.durSec < fromSec) continue;
+      if (item.startSec + item.durSec < fromSec) {
+        if (idx === this.nextBakeScanIndex) this.nextBakeScanIndex = idx + 1;
+        continue;
+      }
       if (item.startSec > toSec) break;
       if (item.prebakedBuffer || this.pendingBakes.has(item)) continue;
       if (!this.isContinuousSynthItem(item)) continue;
@@ -1696,7 +3059,13 @@ export class StudioAudioEngine {
       const cacheKey = this.getVoiceCacheKey(item, sr, tempoBpm);
       const cachedPcm = this.voiceRingBuffer.get(cacheKey);
       if (cachedPcm) {
-        item.prebakedBuffer = this.createAudioBufferFromPcm(ctx, cachedPcm.left, cachedPcm.right, sr);
+        item.prebakedBuffer = this.createAudioBufferFromPcm(
+          ctx,
+          cachedPcm.left,
+          cachedPcm.right,
+          sr,
+          cacheKey
+        );
         item.pcmStats = {
           peak: cachedPcm.peak,
           rms: cachedPcm.rms,
@@ -1709,13 +3078,21 @@ export class StudioAudioEngine {
       const existingKeyPromise = this.pendingBakeKeys.get(cacheKey);
       if (existingKeyPromise) {
         this.pendingBakes.add(item);
+        const mySession = this.playbackSessionId;
         queued.push(
           existingKeyPromise.then(() => {
             this.pendingBakes.delete(item);
+            if (mySession !== this.playbackSessionId) return;
             if (!item.prebakedBuffer && this.ctx === ctx && (ctx.state as string) !== 'closed') {
               const pcm = this.voiceRingBuffer.get(cacheKey);
               if (pcm) {
-                item.prebakedBuffer = this.createAudioBufferFromPcm(ctx, pcm.left, pcm.right, sr);
+                item.prebakedBuffer = this.createAudioBufferFromPcm(
+                  ctx,
+                  pcm.left,
+                  pcm.right,
+                  sr,
+                  cacheKey
+                );
                 item.pcmStats = {
                   peak: pcm.peak,
                   rms: pcm.rms,
@@ -1751,6 +3128,7 @@ export class StudioAudioEngine {
   ): Promise<void> {
     const sr = ctx.sampleRate || 44100;
     const key = cacheKey ?? this.getVoiceCacheKey(item, sr, tempoBpm);
+    const mySession = this.playbackSessionId;
     this.pendingBakes.add(item);
     const {
       prebakedBuffer: _omit,
@@ -1759,10 +3137,13 @@ export class StudioAudioEngine {
       isBaked: _omitBaked,
       ...payload
     } = item;
+    let promiseRef: Promise<void> | null = null;
     const finish = () => {
       this.pendingBakes.delete(item);
-      this.pendingBakeKeys.delete(key);
-      if (this.voicesAwaitingBake.has(item)) {
+      if (this.pendingBakeKeys.get(key) === promiseRef) {
+        this.pendingBakeKeys.delete(key);
+      }
+      if (mySession === this.playbackSessionId && this.voicesAwaitingBake.has(item)) {
         this.voicesAwaitingBake.delete(item);
         this.triggerDeferredVoice(item);
       }
@@ -1771,14 +3152,20 @@ export class StudioAudioEngine {
       ({ left, right, peak, rms, nanCount }) => {
         this.storeVoicePcmInCache(key, left, right, { peak, rms, nanCount });
         item.pcmStats = { peak, rms, nanCount };
-        if (!item.prebakedBuffer && this.ctx === ctx && (ctx.state as string) !== 'closed') {
-          item.prebakedBuffer = this.createAudioBufferFromPcm(ctx, left, right, sr);
+        if (
+          mySession === this.playbackSessionId &&
+          !item.prebakedBuffer &&
+          this.ctx === ctx &&
+          (ctx.state as string) !== 'closed'
+        ) {
+          item.prebakedBuffer = this.createAudioBufferFromPcm(ctx, left, right, sr, key);
         }
         finish();
       },
       // On worker failure or stale cancellation, clean up pending state cleanly.
       () => finish()
     );
+    promiseRef = promise;
     this.pendingBakeKeys.set(key, promise);
     return promise;
   }
@@ -1852,7 +3239,7 @@ export class StudioAudioEngine {
 
   /** Drops voices whose scheduled end has passed but whose cleanup never removed them. */
   private pruneFinishedVoices(now: number): void {
-    for (const [voice, meta] of Array.from(this.activeVoiceMeta.entries())) {
+    for (const [voice, meta] of this.activeVoiceMeta) {
       if (meta.endTime < now - 0.1) {
         this.activeVoices.delete(voice);
         this.activeVoiceMeta.delete(voice);
@@ -1908,19 +3295,16 @@ export class StudioAudioEngine {
         const prevEnd = prev.startSec + prev.durSec;
         const gap = curr.startSec - prevEnd;
 
-        const prevIsContSynth = ContinuousSynthEngine.isContinuousSynthPatch(
-          prev.patch,
-          prev.style,
-          prev.event.physics
-        );
+        const prevIsContSynth = prev.enginePath === 'continuous_synth';
+        const prevIsOrchestra = prev.enginePath === 'orchestra';
 
         if ((Math.abs(gap) <= 0.08 || (gap >= -0.15 && gap <= 0.08)) && !prevStacc && curr.startSec > prev.startSec + 0.02) {
           curr.isPhraseContinuation = true;
           prev.hasNextConnectedNote = true;
-          if (!prevIsContSynth) {
+          if (!prevIsContSynth && !prevIsOrchestra) {
             prev.durSec = Math.max(prev.durSec, curr.startSec - prev.startSec + 0.085);
           }
-        } else if (gap > 0.08 && gap <= 1.2 && !prevStacc && !prevIsContSynth) {
+        } else if (gap > 0.08 && gap <= 1.2 && !prevStacc && !prevIsContSynth && !prevIsOrchestra) {
           // Bridge up to 50% of short rests/breaths so notes taper smoothly rather than slamming shut
           prev.durSec += Math.min(gap * 0.5, 0.38);
         }
@@ -2117,20 +3501,164 @@ export class StudioAudioEngine {
 
     const safeStart = Math.max(ctx.currentTime + 0.006, absStartSec);
     const durSec = Math.max(0.05, item.durSec - inNoteOffsetSec);
+    const orchDurSec = Math.max(0.015, item.durSec - inNoteOffsetSec);
     const isDrumTrack = item.style === 'grid' || Boolean(item.gridKey);
     const targetBus: AudioNode = isDrumTrack ? this.drumBus : this.dryBus;
 
-    let voiceOut: AudioNode = targetBus;
-    let pannerNode: StereoPannerNode | null = null;
+    // 0. Live Tier 1 SpessaSynth WorkletSynthesizer Dispatch when SoundFont bank is active [Repro P1-3, B7, T7]
+    if (
+      item.enginePath === 'orchestra' &&
+      !item.bypassOrchestraCore &&
+      this.spessaAdapter &&
+      this.spessaAdapter.getLoadedBankInfo() &&
+      this.spessaAdapter.getMode() === 'worklet'
+    ) {
+      const globalTier = this.activeScoreSoundfontTier ?? this.orchestralTier;
+      const effTier =
+        item.def?.soundfontTier && item.def.soundfontTier !== 'auto'
+          ? normalizeOrchestralTier(item.def.soundfontTier)
+          : globalTier;
+      if (effTier === 'spessasynth' || effTier === 'auto') {
+        const tId = item.event.trackId || 'orch';
+        let ch = this.spessaLiveTrackChannels.get(tId);
+        if (ch === undefined) {
+          const chIdx = this.spessaLiveTrackChannels.size;
+          ch = chIdx >= 9 ? chIdx + 1 : chIdx;
+          this.spessaLiveTrackChannels.set(tId, ch);
+          const prog = SpessaSynthAdapter.resolveGmProgramForInstrument(
+            item.sfInstrument || item.patch || 'violin'
+          );
+          this.spessaAdapter.setChannelProgram(ch, prog.program, prog.bank);
+        }
+        const spessa = this.spessaAdapter;
+        const activeSession = this.playbackSessionId;
+        const divGain = item.articulationPlan?.divisiGainScalar ?? 1.0;
+        const vel = Math.max(
+          1,
+          Math.min(127, Math.round((item.normalizedVelocity ?? 0.7) * divGain * 127))
+        );
+        const cc1Val = Math.max(0, Math.min(127, Math.round((item.startDynD ?? 0.6) * 127)));
+        const cc11Val = Math.max(0, Math.min(127, Math.round((item.startExprE ?? 1.0) * 127)));
+        const midi = Math.max(0, Math.min(127, Math.round(item.midi)));
+        const onDelayMs = Math.max(0, Math.round((safeStart - ctx.currentTime) * 1000));
+        const offDelayMs = Math.max(onDelayMs + 20, Math.round((safeStart + orchDurSec - ctx.currentTime) * 1000));
 
-    if (typeof ctx.createStereoPanner === 'function' && item.pan !== 0) {
-      pannerNode = ctx.createStereoPanner();
-      pannerNode.pan.setValueAtTime(item.pan, safeStart);
-      pannerNode.connect(targetBus);
-      voiceOut = pannerNode;
+        const triggerOn = () => {
+          if (!this.isPlaying || this.playbackSessionId !== activeSession) return;
+          spessa.controlChange(ch!, 1, cc1Val);
+          spessa.controlChange(ch!, 11, cc11Val);
+          spessa.noteOn(ch!, midi, vel);
+        };
+        if (onDelayMs <= 4) {
+          triggerOn();
+        } else {
+          const onTimer = setTimeout(() => {
+            this.spessaLiveTimers.delete(onTimer);
+            triggerOn();
+          }, onDelayMs);
+          this.spessaLiveTimers.add(onTimer);
+        }
+
+        const offTimer = setTimeout(() => {
+          this.spessaLiveTimers.delete(offTimer);
+          if (this.playbackSessionId !== activeSession) return;
+          spessa.noteOff(ch!, midi);
+        }, offDelayMs);
+        this.spessaLiveTimers.add(offTimer);
+        return;
+      }
     }
 
+    // 1. Unified Real-Time Orchestral Worklet Dispatch (checked BEFORE ContinuousSynth!) [B4, B7, T5]
+    if (
+      item.enginePath === 'orchestra' &&
+      !item.bypassOrchestraCore &&
+      this.orchestralWorkletReady &&
+      this.orchestralWorkletNode
+    ) {
+      const sr = ctx.sampleRate || 48000;
+      const targetSample = Math.max(0, Math.floor(safeStart * sr));
+      const secId = item.sectionId ?? 'viola';
+      const fam = item.orchestralFamily ?? 'strings';
+      const phys = item.event.physics;
+      const instId = item.sfInstrument || item.patch || 'string_ensemble_1';
+      const artPlan = item.articulationPlan ?? null;
+      const notesToHydrate =
+        artPlan && artPlan.borrowedMidi !== item.midi
+          ? [item.midi, artPlan.borrowedMidi]
+          : [item.midi];
+      const instIdx = this.hydrateWorkletInstrumentNotes(ctx, instId, notesToHydrate);
+      const vibModeCode =
+        phys?.vibratoMode === 'non_vib' || phys?.vibrato === false
+          ? 2
+          : phys?.vibratoMode === 'vib'
+            ? 1
+            : 0;
+      const flags = packCommandFlags(
+        FAMILY_CODE[fam] ?? 0,
+        MUTE_CODE[normalizeMuteType(phys?.mute)] ?? 0,
+        BOW_CODE[normalizeBowTechnique(phys?.bowTechnique)] ?? 0,
+        vibModeCode,
+        Boolean(phys?.flutterTongue),
+        resolveVoicePriorityRole(
+          secId,
+          item.midi,
+          !item.isEnsembleSection,
+          artPlan?.divisiVoiceIndex ?? 0,
+          artPlan?.divisiCount ?? 1
+        ),
+        CURVE_CODE[item.curveType ?? 'linear'] ?? 0,
+        Boolean(phys?.fp || phys?.dynamicAccent === 'subp')
+      );
+      encodeNoteOnToFlatBuffer(
+        this.workletCmdScratch,
+        0,
+        targetSample,
+        item.trackSlot ?? 0,
+        getSectionIndex(secId),
+        instIdx,
+        item.midi,
+        Math.round((item.normalizedVelocity ?? 0.7) * 127),
+        orchDurSec,
+        flags,
+        item.startDynD ?? 0.6,
+        item.endDynD ?? item.startDynD ?? 0.6,
+        item.startExprE ?? 1.0,
+        item.endExprE ?? item.startExprE ?? 1.0,
+        item.dynamicsState?.vibrato ?? 0.45,
+        item.pan,
+        item.amp,
+        artPlan
+      );
+      try {
+        this.orchestralWorkletNode.port.postMessage({
+          type: ORCHESTRA_MSG_TYPES.CMD,
+          flatCommands: this.workletCmdScratch,
+          count: 1,
+          useAbsoluteFrame: true,
+          vibCurve: artPlan?.vibratoCc21Points ?? null,
+        });
+        return;
+      } catch {
+        // Fall through to SoundFont fallback if worklet port throws
+      }
+    }
+
+    // Lazily create transient panner ONLY for branches that own its lifecycle (fixes independentDesk2 orphan leak!)
+    let voiceOut: AudioNode = targetBus;
+    let pannerNode: StereoPannerNode | null = null;
+    const ensurePanner = (): { out: AudioNode; panner: StereoPannerNode | null } => {
+      if (!pannerNode && typeof ctx.createStereoPanner === 'function' && item.pan !== 0) {
+        pannerNode = ctx.createStereoPanner();
+        pannerNode.pan.setValueAtTime(item.pan, safeStart);
+        pannerNode.connect(targetBus);
+        voiceOut = pannerNode;
+      }
+      return { out: voiceOut, panner: pannerNode };
+    };
+
     if (isDrumTrack) {
+      ensurePanner();
       const key = (item.gridKey || '').toLowerCase();
       const isHammerBlow =
         item.sfInstrument === 'taiko_drum' ||
@@ -2240,6 +3768,7 @@ export class StudioAudioEngine {
       SamplerAndDrumRackEngine.isGranulatorPatch(item.patch) ||
       SamplerAndDrumRackEngine.isSimplerTrack(item.style, item.patch, item.def)
     ) {
+      ensurePanner();
       const cleanup = SamplerAndDrumRackEngine.scheduleRealtimeGranulatorOrSimplerVoice(
         ctx,
         voiceOut,
@@ -2278,7 +3807,11 @@ export class StudioAudioEngine {
       return;
     }
 
-    if (ContinuousSynthEngine.isContinuousSynthPatch(item.patch, item.style, item.event.physics)) {
+    if (
+      item.enginePath !== 'orchestra' &&
+      this.isContinuousSynthItem(item)
+    ) {
+      ensurePanner();
       if (typeof ctx.createBuffer === 'function' && typeof ctx.createBufferSource === 'function') {
         let buf = item.prebakedBuffer;
         let triggerPath: 'prebaked' | 'ring_hit' | 'sync_urgent' | 'sync_fallback' | 'deferred_join' =
@@ -2427,28 +3960,47 @@ export class StudioAudioEngine {
         }
 
         src.start(safeStart, safeOffset);
-        let cleaned = false;
+        let stopping = false;
+        let disconnected = false;
+        let disconnectTimer: ReturnType<typeof setTimeout> | null = null;
         const cleanup: ActiveVoiceCleanup = {
           fadeOutAndStop: (now: number) => {
-            if (cleaned) return;
-            cleaned = true;
+            if (stopping || disconnected) return;
+            stopping = true;
             this.activeVoices.delete(cleanup);
             this.activeVoiceMeta.delete(cleanup);
+            if (safeStart > now + 0.002) {
+              cleanup.stopAndDisconnect();
+              return;
+            }
             try {
               envGain.gain.cancelScheduledValues?.(now);
               envGain.gain.setTargetAtTime?.(0.0001, now, 0.008);
               src.stop(now + 0.03);
+              if (typeof setTimeout === 'function') {
+                disconnectTimer = setTimeout(() => cleanup.stopAndDisconnect(), 45);
+              }
             } catch {
               cleanup.stopAndDisconnect();
             }
           },
           stopAndDisconnect: () => {
-            if (cleaned) return;
-            cleaned = true;
+            if (disconnected) return;
+            disconnected = true;
+            stopping = true;
+            if (disconnectTimer !== null) {
+              clearTimeout(disconnectTimer);
+              disconnectTimer = null;
+            }
             this.activeVoices.delete(cleanup);
             this.activeVoiceMeta.delete(cleanup);
+            src.onended = null;
             try {
               src.stop();
+            } catch {
+              // Ignore
+            }
+            try {
               src.disconnect();
               envGain.disconnect();
               sendTapGain?.disconnect();
@@ -2470,10 +4022,12 @@ export class StudioAudioEngine {
     }
 
     if (
-      item.patch.includes('wavetable') ||
-      item.patch.includes('supersaw') ||
-      item.patch.includes('flutter')
+      item.enginePath !== 'orchestra' &&
+      (item.patch.includes('wavetable') ||
+        item.patch.includes('supersaw') ||
+        item.patch.includes('flutter'))
     ) {
+      ensurePanner();
       const wtParams = WavetableEngine.resolveParams(
         item.def,
         item.event.physics,
@@ -2517,7 +4071,8 @@ export class StudioAudioEngine {
       return;
     }
 
-    if (AbletonSynthSuite.isSupportedPatch(item.patch)) {
+    if (item.enginePath !== 'orchestra' && AbletonSynthSuite.isSupportedPatch(item.patch)) {
+      ensurePanner();
       const synthParams = AbletonSynthSuite.resolveParams(
         item.patch,
         item.def,
@@ -2565,8 +4120,13 @@ export class StudioAudioEngine {
     if (item.sfInstrument) {
       const cachedSample = this.soundfontLoader.getCachedSampleForNote(item.sfInstrument, item.midi);
       if (cachedSample) {
+        const divisiCount = item.articulationPlan?.divisiCount ?? 1;
+        const divisiGain = item.articulationPlan?.divisiGainScalar ?? 1.0;
+        const effAmp = item.amp * divisiGain;
+        const effStartAmp = item.startAmp * divisiGain;
+        const effEndAmp = item.endAmp * divisiGain;
         const independentDesk2 =
-          item.isEnsembleSection && this.activeVoices.size < 44
+          item.isEnsembleSection && divisiCount < 2 && this.activeVoices.size < 44
             ? this.soundfontLoader.getIndependentDeskSampleForNote(item.sfInstrument, item.midi)
             : null;
 
@@ -2605,10 +4165,10 @@ export class StudioAudioEngine {
             item.sfInstrument,
             safeStart,
             durSec,
-            item.amp * 0.7,
+            effAmp * 0.7,
             item.swell,
-            item.startAmp * 0.7,
-            item.endAmp * 0.7,
+            effStartAmp * 0.7,
+            effEndAmp * 0.7,
             item.event.physics,
             item.isPhraseContinuation,
             item.noteIndexInTrack,
@@ -2625,10 +4185,10 @@ export class StudioAudioEngine {
             item.sfInstrument,
             safeStart + 0.018,
             durSec,
-            item.amp * 0.48,
+            effAmp * 0.48,
             item.swell,
-            item.startAmp * 0.48,
-            item.endAmp * 0.48,
+            effStartAmp * 0.48,
+            effEndAmp * 0.48,
             item.event.physics,
             true,
             (item.noteIndexInTrack ?? 0) + 1,
@@ -2647,7 +4207,7 @@ export class StudioAudioEngine {
             durSec,
             offsetSec: inNoteOffsetSec,
             freqHz: item.freq,
-            amp: item.amp,
+            amp: effAmp,
             chordVoices: 2,
             path: 'soundfont',
             activeVoices: this.activeVoices.size,
@@ -2655,6 +4215,7 @@ export class StudioAudioEngine {
           return;
         }
 
+        ensurePanner();
         this.scheduleSoundfontBufferVoice(
           ctx,
           voiceOut,
@@ -2663,10 +4224,10 @@ export class StudioAudioEngine {
           item.sfInstrument,
           safeStart,
           durSec,
-          item.amp,
+          effAmp,
           item.swell,
-          item.startAmp,
-          item.endAmp,
+          effStartAmp,
+          effEndAmp,
           item.event.physics,
           item.isPhraseContinuation,
           item.noteIndexInTrack,
@@ -2685,7 +4246,7 @@ export class StudioAudioEngine {
           durSec,
           offsetSec: inNoteOffsetSec,
           freqHz: item.freq,
-          amp: item.amp,
+          amp: effAmp,
           chordVoices: 1,
           path: 'soundfont',
           activeVoices: this.activeVoices.size,
@@ -2694,6 +4255,7 @@ export class StudioAudioEngine {
       }
     }
 
+    ensurePanner();
     if (item.style === 'synth') {
       this.scheduleSynthVoice(
         ctx,
@@ -2776,10 +4338,17 @@ export class StudioAudioEngine {
     src.buffer = sampleData.buffer;
     src.playbackRate.setValueAtTime(sampleData.playbackRate, startSec);
 
-    if (isSustainingOrchestralInstrument(sfInstrument, sfInstrument) && sampleData.buffer.duration >= 2.5) {
-      src.loop = true;
-      src.loopStart = 0.6;
-      src.loopEnd = Math.max(2.0, sampleData.buffer.duration - 0.3);
+    if (
+      isSustainingOrchestralInstrument(sfInstrument, sfInstrument) &&
+      sampleData.buffer.duration >= 0.45
+    ) {
+      const loopInfo = this.soundfontLoader.getSustainedLoopInfo(sampleData.buffer, true);
+      const sr = sampleData.buffer.sampleRate || 44100;
+      if (loopInfo.loopEnd - loopInfo.loopStart >= 512) {
+        src.loop = true;
+        src.loopStart = loopInfo.loopStart / sr;
+        src.loopEnd = loopInfo.loopEnd / sr;
+      }
     }
 
     if (physics?.mordent && durSec >= 0.08) {
@@ -2822,7 +4391,19 @@ export class StudioAudioEngine {
     const attack = Math.min(profile.attackSec, Math.max(0.01, durSec * 0.45));
     const tAttack = t0 + attack;
     const tSustain = Math.max(tAttack + 0.015, t0 + durSec);
-    const release = hasNextConnectedNote ? 0.16 : Math.max(0.65, profile.releaseSec);
+    const isShortArtic =
+      Boolean(physics?.pizz) ||
+      physics?.articulation === 'stacc' ||
+      physics?.articulation === 'staccato' ||
+      physics?.articulation === 'spicc' ||
+      physics?.articulation === 'spiccato' ||
+      physics?.bowTechnique === 'col_legno' ||
+      physics?.bowTechnique === 'spicc';
+    const release = hasNextConnectedNote
+      ? 0.16
+      : isShortArtic
+        ? Math.max(0.11, Math.min(0.28, profile.releaseSec))
+        : Math.max(0.55, profile.releaseSec);
     const tEnd = tSustain + release;
     const sampleScale = 0.85;
 
@@ -2833,11 +4414,36 @@ export class StudioAudioEngine {
       env.gain.linearRampToValueAtTime(fpPeak, t0 + Math.min(0.02, attack));
       env.gain.exponentialRampToValueAtTime(fpDrop, Math.min(tSustain, t0 + 0.09));
       env.gain.exponentialRampToValueAtTime(0.0001, tEnd);
-    } else if (swell === 'crescendo' || swell === 'diminuendo') {
-      const sPeak = Math.max(0.002, (startAmp ?? amp) * sampleScale);
-      const ePeak = Math.max(0.002, (endAmp ?? amp) * sampleScale);
+    } else if (swell === 'crescendo' || swell === 'diminuendo' || physics?.niente) {
+      const minFloor = physics?.niente ? 0.0001 : 0.002;
+      const sPeak = Math.max(minFloor, (startAmp ?? amp) * sampleScale);
+      const ePeak = Math.max(minFloor, (endAmp ?? amp) * sampleScale);
+      const curve: DynamicCurveType =
+        physics?.dynamicCurve ??
+        (swell === 'crescendo'
+          ? physics?.niente
+            ? 'niente_in'
+            : 'exp_cresc'
+          : physics?.niente
+            ? 'niente_out'
+            : 'log_dim');
       env.gain.linearRampToValueAtTime(sPeak, tAttack);
-      env.gain.linearRampToValueAtTime(ePeak, tSustain);
+      const curveDur = Math.max(0.015, tSustain - tAttack);
+      if (typeof env.gain.setValueCurveAtTime === 'function') {
+        for (let ci = 0; ci < 33; ci++) {
+          this.swellCurveScratch33[ci] = Math.max(
+            0.0001,
+            evaluateDynamicCurveScalar(ci / 32, sPeak, ePeak, curve)
+          );
+        }
+        try {
+          env.gain.setValueCurveAtTime(this.swellCurveScratch33, tAttack, curveDur);
+        } catch {
+          env.gain.linearRampToValueAtTime(ePeak, tSustain);
+        }
+      } else {
+        env.gain.linearRampToValueAtTime(ePeak, tSustain);
+      }
       env.gain.exponentialRampToValueAtTime(0.0001, tEnd);
     } else {
       const peak = Math.max(0.002, amp * sampleScale);
@@ -2847,31 +4453,67 @@ export class StudioAudioEngine {
     }
 
     const stopAt = tEnd + 0.025;
-    const safeOffset =
+    let safeOffset =
       sampleData.buffer.duration > 0.25 ? Math.min(profile.sampleOffsetSec, sampleData.buffer.duration * 0.35) : 0;
+    if (
+      safeOffset > 0 &&
+      sampleData.buffer.numberOfChannels > 0 &&
+      typeof sampleData.buffer.getChannelData === 'function'
+    ) {
+      try {
+        const ch0 = sampleData.buffer.getChannelData(0);
+        if (ch0 && ch0.length >= 4) {
+          const bSr = sampleData.buffer.sampleRate || ctx.sampleRate || 48000;
+          const matchedIdx = findPhaseMatchedStartSample(
+            ch0,
+            Math.round(safeOffset * bSr),
+            Math.max(40, 261.63 * sampleData.playbackRate),
+            bSr
+          );
+          safeOffset = Math.min(matchedIdx / bSr, sampleData.buffer.duration * 0.45);
+        }
+      } catch {
+        // Keep nominal safeOffset if buffer channel data is unavailable
+      }
+    }
     src.start(t0, safeOffset);
     src.stop(stopAt);
 
-    let cleaned = false;
+    let stopping = false;
+    let disconnected = false;
+    let disconnectTimer: ReturnType<typeof setTimeout> | null = null;
     const cleanup: ActiveVoiceCleanup = {
       fadeOutAndStop: (now: number) => {
-        if (cleaned) return;
-        cleaned = true;
+        if (stopping || disconnected) return;
+        stopping = true;
         this.activeVoices.delete(cleanup);
         this.activeVoiceMeta.delete(cleanup);
+        if (t0 > now + 0.002) {
+          cleanup.stopAndDisconnect();
+          return;
+        }
         try {
           env.gain.cancelScheduledValues?.(now);
           env.gain.setTargetAtTime?.(0.0001, now, 0.006);
           src.stop(now + 0.025);
+          if (typeof setTimeout === 'function') {
+            disconnectTimer = setTimeout(() => cleanup.stopAndDisconnect(), 45);
+          }
         } catch {
           cleanup.stopAndDisconnect();
         }
       },
       stopAndDisconnect: () => {
-        if (cleaned) return;
-        cleaned = true;
+        if (disconnected) return;
+        disconnected = true;
+        stopping = true;
+        if (disconnectTimer !== null) {
+          clearTimeout(disconnectTimer);
+          disconnectTimer = null;
+        }
         this.activeVoices.delete(cleanup);
         this.activeVoiceMeta.delete(cleanup);
+        src.onended = null;
         try {
           src.stop();
         } catch {
@@ -3821,27 +5463,53 @@ export class StudioAudioEngine {
   private playbackSessionId = 0;
 
   private computeScoreSignature(score: CompiledScore): string {
-    let hash = 2166136261;
+    let hash = 2166136261 >>> 0;
+    const mixInt = (n: number) => {
+      hash ^= n & 0xff;
+      hash = Math.imul(hash, 16777619) >>> 0;
+      hash ^= (n >>> 8) & 0xff;
+      hash = Math.imul(hash, 16777619) >>> 0;
+      hash ^= (n >>> 16) & 0xff;
+      hash = Math.imul(hash, 16777619) >>> 0;
+      hash ^= (n >>> 24) & 0xff;
+      hash = Math.imul(hash, 16777619) >>> 0;
+    };
     const mixHash = (str: string) => {
       for (let i = 0; i < str.length; i++) {
         hash ^= str.charCodeAt(i);
-        hash = Math.imul(hash, 16777619);
+        hash = Math.imul(hash, 16777619) >>> 0;
       }
     };
     for (const d of score.defs) {
-      mixHash(
-        `${d.id}:${d.patch}:${d.style}:${d.volume ?? ''}:${d.pan ?? ''}:${d.groupId ?? (d as any).group ?? ''}:${JSON.stringify(d.fxChain ?? d.fx ?? '')}:${JSON.stringify(d.sends ?? '')}|`
-      );
+      mixHash(d.id || '');
+      mixHash(d.patch || '');
+      mixHash(d.style || '');
+      mixInt(Math.round((d.volume ?? 100) * 10));
+      mixInt(Math.round((d.pan ?? 0) * 100));
+      if (d.groupId) mixHash(d.groupId);
+      if (d.fxChain) mixHash(JSON.stringify(d.fxChain));
+      if (d.sends) mixHash(JSON.stringify(d.sends));
     }
-    for (const ev of score.events) {
-      const st = ev.startTime ? `${ev.startTime.numerator}/${ev.startTime.denominator}` : '0';
-      const dur = ev.duration ? `${ev.duration.numerator}/${ev.duration.denominator}` : '0';
-      mixHash(`${ev.trackId}:${ev.voiceId}:${st}:${dur}:${ev.pitch?.midi ?? -1}:${ev.rawToken ?? ''}|`);
+    for (let i = 0; i < score.events.length; i++) {
+      const ev = score.events[i];
+      if (ev.trackId) mixHash(ev.trackId);
+      if (ev.startTime) {
+        mixInt(ev.startTime.numerator);
+        mixInt(ev.startTime.denominator);
+      }
+      if (ev.duration) {
+        mixInt(ev.duration.numerator);
+        mixInt(ev.duration.denominator);
+      }
+      mixInt(ev.pitch?.midi ?? -1);
+      if (ev.rawToken) mixHash(ev.rawToken);
     }
     return JSON.stringify({
       title: score.meta?.title || '',
       tempo: score.meta?.tempo || 120,
       time: score.meta?.time || '4/4',
+      seating: score.meta?.seating || this.seatingPreset,
+      tier: score.meta?.soundfontTier || this.orchestralTier,
       defsLen: score.defs.length,
       eventsLen: score.events.length,
       contentHash: hash >>> 0,
@@ -3891,24 +5559,21 @@ export class StudioAudioEngine {
     const tempoBpm = Number(score.meta?.tempo) || 120;
     let synthVoicesBaked = 0;
 
-    if (ctx && typeof ctx.createBuffer === 'function') {
+    if (this.timelineHasContinuousSynth && ctx && typeof ctx.createBuffer === 'function') {
       const synthIndices: number[] = [];
       for (let i = 0; i < timeline.length; i++) {
         const it = timeline[i];
-        if (
-          ContinuousSynthEngine.isContinuousSynthPatch(
-            it.patch,
-            it.style,
-            it.event.physics
-          )
-        ) {
+        if (this.isContinuousSynthItem(it)) {
           synthIndices.push(i);
         }
       }
 
       const totalSynth = synthIndices.length;
       const BATCH_SIZE = 10;
-      for (let b = 0; b < totalSynth; b += BATCH_SIZE) {
+      const MAX_PREBAKE_SYNTH_BYTES = 32 * 1024 * 1024; // 32 MiB ceiling [T2]
+      let prebakedSynthBytes = 0;
+      let hitSynthRamCap = false;
+      for (let b = 0; b < totalSynth && !hitSynthRamCap; b += BATCH_SIZE) {
         const slice = synthIndices.slice(b, b + BATCH_SIZE);
         for (const idx of slice) {
           const item = timeline[idx];
@@ -3920,6 +5585,11 @@ export class StudioAudioEngine {
             const relSec = isStacc ? 0.14 : 0.28;
             const totalSec = Math.max(0.06, item.durSec + relSec);
             const frames = Math.max(128, Math.floor(totalSec * sr));
+            const bufBytes = frames * 2 * 4;
+            if (prebakedSynthBytes + bufBytes > MAX_PREBAKE_SYNTH_BYTES) {
+              hitSynthRamCap = true;
+              break;
+            }
             const buf = ctx.createBuffer(2, frames, sr);
             const left = buf.getChannelData(0);
             const right = buf.getChannelData(1);
@@ -3953,6 +5623,7 @@ export class StudioAudioEngine {
               );
             }
             item.prebakedBuffer = buf;
+            prebakedSynthBytes += bufBytes;
           }
           synthVoicesBaked++;
         }
@@ -3975,9 +5646,12 @@ export class StudioAudioEngine {
     const scoreSig = this.computeScoreSignature(score);
     this.prebakedScoreSignature = scoreSig;
 
-    // In browser / Electron runtime, pre-render the unified stereo master mix buffer
-    // so subsequent Play clicks stream a single AudioBufferSourceNode with zero runtime CPU!
+    // Gate monolithic master mix buffer caching to <= 180s and <= 5000 events so 42-minute symphonies
+    // never allocate an 849 MiB monolithic AudioBuffer!
+    const { totalSeconds: preDownloadSec } = this.calculateScoreDuration(score);
+    const canCacheMonolithicMaster = preDownloadSec <= 180 && timeline.length <= 5000;
     if (
+      canCacheMonolithicMaster &&
       ctx &&
       typeof ctx.createBuffer === 'function' &&
       !this.soundfontLoader.isTestEnvironment()
@@ -4055,9 +5729,65 @@ export class StudioAudioEngine {
         : [];
     let nextMetronomeIdx = 0;
     this.nextScheduleIndex = 0;
+    this.nextBakeScanIndex = 0;
     this.isPlaying = true;
 
-    await this.soundfontLoader.prewarmScoreSamples(ctx, score);
+    if (score.meta?.seating) {
+      this.setOrchestralSeating(score.meta.seating);
+    }
+    this.activeScoreSoundfontTier = score.meta?.soundfontTier
+      ? normalizeOrchestralTier(score.meta.soundfontTier)
+      : null;
+    this.spessaLiveTrackChannels.clear();
+    if (this.timelineHasOrchestralTracks) {
+      await this.initOrchestralWorklet(ctx);
+      if (!this.isPlaying || this.playbackSessionId !== sessionId) return;
+      if (this.orchestralWorkletReady && this.orchestralWorkletNode) {
+        // Pre-synthesize & transfer compact Int16 zones per-instrument, awaiting ZONE_READY BEFORE epoch [B3]
+        await this.hydrateOrchestralWorkletTimeline(ctx, this.scheduledTimeline, sessionId);
+        if (!this.isPlaying || this.playbackSessionId !== sessionId) return;
+      }
+      if (this.spessaAdapter?.getLoadedBankInfo()) {
+        const scoreTier = this.activeScoreSoundfontTier ?? this.orchestralTier;
+        const wantsSpessa =
+          scoreTier === 'spessasynth' ||
+          scoreTier === 'auto' ||
+          score.defs.some((d) => d.soundfontTier === 'spessasynth');
+        if (wantsSpessa) {
+          const spessaLiveOk = await this.ensureSpessaLiveAttached(ctx);
+          if (spessaLiveOk) {
+            for (let i = 0; i < this.scheduledTimeline.length; i++) {
+              const it = this.scheduledTimeline[i];
+              if (it.enginePath !== 'orchestra' || it.bypassOrchestraCore) continue;
+              const tId = it.event.trackId || 'orch';
+              if (this.spessaLiveTrackChannels.has(tId)) continue;
+              const chIdx = this.spessaLiveTrackChannels.size;
+              const ch = chIdx >= 9 ? chIdx + 1 : chIdx;
+              this.spessaLiveTrackChannels.set(tId, ch);
+              const prog = SpessaSynthAdapter.resolveGmProgramForInstrument(
+                it.sfInstrument || it.patch || 'violin'
+              );
+              this.spessaAdapter.setChannelProgram(ch, prog.program, prog.bank);
+            }
+          }
+        }
+      }
+    }
+
+    // Skip legacy MP3 prewarmScoreSamples when ALL tracks route to orchestral AudioWorklet [Audio-Dropouts P1]
+    let hasLegacySoundfontTrack = !this.orchestralWorkletReady || !this.timelineHasOrchestralTracks;
+    if (!hasLegacySoundfontTrack) {
+      for (let i = 0; i < this.scheduledTimeline.length; i++) {
+        const it = this.scheduledTimeline[i];
+        if (it.sfInstrument && (it.enginePath !== 'orchestra' || it.bypassOrchestraCore)) {
+          hasLegacySoundfontTrack = true;
+          break;
+        }
+      }
+    }
+    if (hasLegacySoundfontTrack) {
+      await this.soundfontLoader.prewarmScoreSamples(ctx, score);
+    }
     if (!this.isPlaying || this.playbackSessionId !== sessionId) return;
 
     const baseTempo = this.tempoBpm;
@@ -4067,7 +5797,10 @@ export class StudioAudioEngine {
     let lastMonotonicElapsedSec = 0;
     let lastObservedCtxTime = -1;
     let lastAudioClockAdvanceWallMs = 0;
-    const rafDeltaWindowMs: number[] = [];
+    const rafDeltaRing = new Float32Array(30);
+    let rafDeltaCount = 0;
+    let rafDeltaCursor = 0;
+    const rafDeltaTmp: number[] = [];
     let detectedRefreshRateHz = 60;
     // Capture a clamped baseline hardware latency once per session so mid-stream Bluetooth A2DP
     // outputLatency renegotiations never cause the visual playhead to snap backward and flicker.
@@ -4093,12 +5826,13 @@ export class StudioAudioEngine {
           return;
         }
         if (elapsedRafMs >= 1.8 && elapsedRafMs <= 50) {
-          rafDeltaWindowMs.push(elapsedRafMs);
-          if (rafDeltaWindowMs.length > 30) {
-            rafDeltaWindowMs.shift();
-          }
-          if (rafDeltaWindowMs.length >= 6 && rafDeltaWindowMs.length % 6 === 0) {
-            detectedRefreshRateHz = estimateRefreshRateFromDeltas(rafDeltaWindowMs).snappedHz;
+          rafDeltaRing[rafDeltaCursor] = elapsedRafMs;
+          rafDeltaCursor = (rafDeltaCursor + 1) % 30;
+          if (rafDeltaCount < 30) rafDeltaCount++;
+          if (rafDeltaCount >= 6 && rafDeltaCursor % 6 === 0) {
+            rafDeltaTmp.length = rafDeltaCount;
+            for (let ri = 0; ri < rafDeltaCount; ri++) rafDeltaTmp[ri] = rafDeltaRing[ri];
+            detectedRefreshRateHz = estimateRefreshRateFromDeltas(rafDeltaTmp).snappedHz;
           }
         }
       }
@@ -4114,11 +5848,6 @@ export class StudioAudioEngine {
       }
 
       const now = this.ctx.currentTime;
-      // Phase-locked sub-quantum clock interpolation:
-      // Web Audio's `ctx.currentTime` advances in 128-sample render quanta (~2.9ms at 44.1kHz).
-      // On 120Hz/144Hz/240Hz monitors (4.16ms–8.33ms per frame), interpolating with high-res
-      // `frameTimeMs` between audio quantum ticks eliminates quantum aliasing and delivers
-      // silky sub-pixel motion on every VSync frame while remaining strictly locked to `ctx.currentTime`.
       if (now !== lastObservedCtxTime) {
         lastObservedCtxTime = now;
         lastAudioClockAdvanceWallMs = frameTimeMs;
@@ -4144,6 +5873,10 @@ export class StudioAudioEngine {
       );
       const currentBeat = Math.min(this.totalQuarterBeats, currentWhole * 4);
       const activeTempo = this.getTempoAtWholeNote(currentWhole, baseTempo, tempoMap);
+      const currentMeasure = Math.floor(currentWhole) + 1;
+      const beatInMeasure = (currentWhole - Math.floor(currentWhole)) * beatsPerBar + 1;
+
+      this.emitPlayheadTick(currentBeat, rawElapsed, currentMeasure, beatInMeasure, true, activeTempo);
 
       this.onProgress?.({
         isPlaying: true,
@@ -4156,7 +5889,7 @@ export class StudioAudioEngine {
       });
     };
 
-    // Recompute signature after prewarmScoreSamples in case new SoundFont banks were decoded
+    // Reuse signature unless new SoundFont banks were decoded during prewarm
     const postWarmSig = this.computeScoreSignature(score);
 
     // If the user explicitly pre-mastered this exact score via `predownloadAndCacheScore`,
@@ -4237,15 +5970,19 @@ export class StudioAudioEngine {
       return;
     }
 
-    const pool = this.getBakePool();
+    // Guard VoiceBakePool worker creation behind timelineHasContinuousSynth [MGC-12]
+    const pool = this.timelineHasContinuousSynth ? this.getBakePool() : null;
     playbackDiag.startSession(
       this.scheduledTimeline.length,
       this.tempoBpm,
       score.meta?.title || 'Untitled',
       ctx.currentTime + 0.05
     );
-    playbackDiag.recordTimelineCompilation(
-      this.scheduledTimeline.map((it) => ({
+    const diagCap = Math.min(2000, this.scheduledTimeline.length);
+    const diagEvents = new Array(diagCap);
+    for (let di = 0; di < diagCap; di++) {
+      const it = this.scheduledTimeline[di];
+      diagEvents[di] = {
         startSec: it.startSec,
         durSec: it.durSec,
         track: {
@@ -4262,37 +5999,82 @@ export class StudioAudioEngine {
               : 1),
           type: (it.event as any).type || 'note',
         },
-      })),
-      this.tempoBpm,
-      beatsPerBar
-    );
+      };
+    }
+    playbackDiag.recordTimelineCompilation(diagEvents, this.tempoBpm, beatsPerBar);
 
-    // Dispatch opening notes to workers and await up to 350ms so the first several measures
-    // are 100% prebaked in the ring buffer before the audio clock starts ticking!
-    if (pool) {
-      const startupBakes = this.requestWorkerBakes(
-        ctx,
-        this.scheduledTimeline,
-        this.tempoBpm,
-        0,
-        8.0
-      );
-      if (startupBakes.length > 0) {
-        await Promise.race([
-          Promise.all(startupBakes),
-          new Promise((resolve) => setTimeout(resolve, 350)),
-        ]);
+    if (this.timelineHasContinuousSynth) {
+      if (pool) {
+        const startupBakes = this.requestWorkerBakes(
+          ctx,
+          this.scheduledTimeline,
+          this.tempoBpm,
+          0,
+          8.0
+        );
+        if (startupBakes.length > 0) {
+          await Promise.race([
+            Promise.all(startupBakes),
+            new Promise((resolve) => setTimeout(resolve, 350)),
+          ]);
+        }
+      } else {
+        this.prebakeContinuousSynthTimeline(
+          ctx,
+          this.scheduledTimeline,
+          this.tempoBpm,
+          0,
+          2.5,
+          12,
+          55
+        );
       }
-    } else {
-      this.prebakeContinuousSynthTimeline(ctx, this.scheduledTimeline, this.tempoBpm, 0, 2.5, 12, 55);
     }
 
-    const baseStart = ctx.currentTime + 0.05;
+    if (!this.isPlaying || this.playbackSessionId !== sessionId) return;
+
+    // Anchor AudioWorklet sample epoch AFTER zone hydration, prewarmScoreSamples & startupBakes [B4]
+    const epochNow = ctx.currentTime;
+    const baseStart = epochNow + 0.05;
     this.startContextTime = baseStart;
+    this.workletEpochContextTime = epochNow;
+    if (this.timelineHasOrchestralTracks && this.orchestralWorkletReady && this.orchestralWorkletNode) {
+      try {
+        this.orchestralWorkletNode.port.postMessage({
+          type: ORCHESTRA_MSG_TYPES.RESET,
+          clearZones: false,
+          useAbsoluteFrame: true,
+          epochAudioFrame: Math.floor(epochNow * (ctx.sampleRate || 48000)),
+        });
+      } catch {
+        // Ignore
+      }
+    }
 
     // 0.35s schedule lookahead provides ample buffer against minor frame drops or GC pauses
     const DEFAULT_LOOKAHEAD_SEC = 0.35;
     let schedulerSubTick = 0;
+    let nextWrapIndex = 0;
+
+    const dispatchTimelineItem = (
+      audioCtx: AudioContext,
+      item: ScheduledNoteEvent,
+      absStartSec: number,
+      latenessSec: number,
+      now: number
+    ) => {
+      if (latenessSec <= 0.04) {
+        this.triggerRealtimeVoice(audioCtx, item, absStartSec, 0);
+      } else {
+        // If a main-thread GC or UI frame spike delayed the timer past item.startSec,
+        // recover both short drum/ratchet hits and sustained notes immediately instead of dropping them!
+        const recoverOffset =
+          item.style === 'grid' || item.gridKey || item.durSec <= 0.35 ? 0 : latenessSec;
+        if (item.durSec - recoverOffset >= 0.02) {
+          this.triggerRealtimeVoice(audioCtx, item, now + 0.006, recoverOffset);
+        }
+      }
+    };
 
     const scheduleLookaheadSlice = () => {
       if (!this.isPlaying || this.playbackSessionId !== sessionId || !this.ctx) return;
@@ -4303,45 +6085,46 @@ export class StudioAudioEngine {
       const lookaheadSec =
         typeof document !== 'undefined' && document.hidden ? 1.5 : DEFAULT_LOOKAHEAD_SEC;
 
-      const activePool = this.getBakePool();
-      if (activePool) {
-        activePool.cancelStaleJobs(elapsed);
-      }
-
-      const shouldRefillRing =
-        schedulerSubTick % 2 === 0 ||
-        (activePool !== null && activePool.queuedCount < 8);
       schedulerSubTick++;
-
-      if (shouldRefillRing) {
-        // Evict finished AudioBuffers strictly behind the playhead (retainBehindSec = 1.5s)
-        this.voiceRingBuffer.evictTimelineWindow(
-          this.scheduledTimeline,
-          elapsed,
-          1.5,
-          60.0,
-          this.isLooping
-        );
-
+      // Skip 40 Hz O(N) bake scans & worker pool entirely on 0-synth orchestral scores [MGC-12]
+      if (this.timelineHasContinuousSynth) {
+        const activePool = this.getBakePool();
         if (activePool) {
-          this.requestWorkerBakes(
-            this.ctx,
+          activePool.cancelStaleJobs(elapsed);
+        }
+
+        const shouldRefillRing =
+          schedulerSubTick % 2 === 1 ||
+          (activePool !== null && activePool.queuedCount < 8);
+
+        if (shouldRefillRing) {
+          this.voiceRingBuffer.evictTimelineWindow(
             this.scheduledTimeline,
-            this.tempoBpm,
             elapsed,
-            elapsed + 8.0
+            1.5,
+            60.0,
+            this.isLooping
           );
-        } else {
-          // Fallback when Web Workers are unavailable (e.g. unit test environments)
-          this.prebakeContinuousSynthTimeline(
-            this.ctx,
-            this.scheduledTimeline,
-            this.tempoBpm,
-            elapsed,
-            elapsed + 2.5,
-            2,
-            6
-          );
+
+          if (activePool) {
+            this.requestWorkerBakes(
+              this.ctx,
+              this.scheduledTimeline,
+              this.tempoBpm,
+              elapsed,
+              elapsed + 8.0
+            );
+          } else {
+            this.prebakeContinuousSynthTimeline(
+              this.ctx,
+              this.scheduledTimeline,
+              this.tempoBpm,
+              elapsed,
+              elapsed + 2.5,
+              2,
+              6
+            );
+          }
         }
       }
       if (this.activeVoices.size > 32 && schedulerSubTick % 2 === 0) {
@@ -4373,18 +6156,29 @@ export class StudioAudioEngine {
       ) {
         const item = this.scheduledTimeline[this.nextScheduleIndex];
         const latenessSec = elapsed - item.startSec;
-        if (latenessSec <= 0.04) {
-          this.triggerRealtimeVoice(this.ctx, item, this.startContextTime + item.startSec, 0);
-        } else {
-          // If a main-thread GC or UI frame spike delayed the timer past item.startSec,
-          // recover both short drum/ratchet hits and sustained notes immediately instead of dropping them!
-          const recoverOffset =
-            item.style === 'grid' || item.gridKey || item.durSec <= 0.35 ? 0 : latenessSec;
-          if (item.durSec - recoverOffset >= 0.02) {
-            this.triggerRealtimeVoice(this.ctx, item, now + 0.006, recoverOffset);
-          }
-        }
+        dispatchTimelineItem(this.ctx, item, this.startContextTime + item.startSec, latenessSec, now);
         this.nextScheduleIndex++;
+      }
+
+      // Sample-accurate loop-wrap lookahead: pre-schedule Loop 2+ downbeat events inside the SAME tick [B9]
+      const musicalLoopSec = Math.max(0.1, this.scoreDurationSec - countInSec);
+      if (this.isLooping && elapsed + lookaheadSec >= this.scoreDurationSec) {
+        const nextLoopStartCtx = this.startContextTime + musicalLoopSec;
+        while (
+          nextWrapIndex < this.scheduledTimeline.length &&
+          musicalLoopSec + this.scheduledTimeline[nextWrapIndex].startSec <= elapsed + lookaheadSec
+        ) {
+          const wrapItem = this.scheduledTimeline[nextWrapIndex];
+          const wrapLatenessSec = elapsed - (musicalLoopSec + wrapItem.startSec);
+          dispatchTimelineItem(
+            this.ctx,
+            wrapItem,
+            nextLoopStartCtx + wrapItem.startSec,
+            wrapLatenessSec,
+            now
+          );
+          nextWrapIndex++;
+        }
       }
 
       const tickDurationMs =
@@ -4418,16 +6212,35 @@ export class StudioAudioEngine {
       if (elapsed >= this.scoreDurationSec) {
         if (this.isLooping) {
           // Seamless gapless loop restart: preserve active reverb tails and shift startContextTime
-          // forward by the musical loop length without stopping the AudioContext or re-awaiting prewarm!
-          const musicalLoopSec = Math.max(0.1, this.scoreDurationSec - countInSec);
+          // forward by the musical loop length, carrying forward nextWrapIndex without returning empty [B9]
           this.startContextTime += musicalLoopSec;
-          this.nextScheduleIndex = 0;
+          this.nextScheduleIndex = nextWrapIndex;
+          nextWrapIndex = 0;
+          this.nextBakeScanIndex = 0;
           this.voicesAwaitingBake.clear();
           nextMetronomeIdx = metronomeTicks.findIndex((t) => !t.isCountIn);
           if (nextMetronomeIdx < 0) nextMetronomeIdx = metronomeTicks.length;
-          return;
+
+          // Immediately schedule any Loop 2+ events now inside the post-wrap lookahead window
+          const postWrapElapsed = Math.max(0, now - this.startContextTime);
+          while (
+            this.nextScheduleIndex < this.scheduledTimeline.length &&
+            this.scheduledTimeline[this.nextScheduleIndex].startSec <= postWrapElapsed + lookaheadSec
+          ) {
+            const postItem = this.scheduledTimeline[this.nextScheduleIndex];
+            const postLateness = postWrapElapsed - postItem.startSec;
+            dispatchTimelineItem(
+              this.ctx,
+              postItem,
+              this.startContextTime + postItem.startSec,
+              postLateness,
+              now
+            );
+            this.nextScheduleIndex++;
+          }
+        } else {
+          this.stop(true);
         }
-        this.stop(true);
       }
     };
 
@@ -4465,7 +6278,22 @@ export class StudioAudioEngine {
     this.activeVoiceMeta.clear();
     this.activeChokeGroups.clear();
 
+    this.clearSpessaLiveTimers();
+    this.spessaAdapter?.stopAll(true);
+
+    if (this.orchestralWorkletReady && this.orchestralWorkletNode) {
+      try {
+        this.orchestralWorkletNode.port.postMessage({
+          type: ORCHESTRA_MSG_TYPES.RESET,
+          clearZones: false,
+        });
+      } catch {
+        // Ignore
+      }
+    }
+
     if (notify) {
+      this.emitPlayheadTick(0, 0, 1, 1, false, this.tempoBpm);
       this.onProgress?.({
         isPlaying: false,
         currentQuarterBeat: 0,
@@ -4478,1046 +6306,1373 @@ export class StudioAudioEngine {
   }
 
   /**
-   * Synthesizes the entire multi-track score directly into stereo Float32 PCM buffers
-   * with zero WebAudio node limits and strict feed-forward reflections so 60+ measure scores
-   * render completely from measure 1 to the final reverb tail.
+   * Renders a single non-orchestral note into isolated note-sized stereo buffers so
+   * `renderScoreInChunks` can splice it seamlessly across quantum-aligned chunk boundaries
+   * without ever allocating full-song track stems.
    */
-  public async renderScoreToStereoPcm(score: CompiledScore): Promise<{
-    left: Float32Array;
-    right: Float32Array;
-    sampleRate: number;
-    totalSeconds: number;
-    totalQuarterBeats: number;
-  }> {
-    try {
-      if (!this.soundfontLoader.isTestEnvironment()) {
-        const requiredAssets = this.soundfontLoader.extractRequiredScoreAssets(score);
-        if (requiredAssets.size > 0) {
-          const OfflineCtx =
-            typeof OfflineAudioContext !== 'undefined'
-              ? OfflineAudioContext
-              : (window as unknown as { webkitOfflineAudioContext?: typeof OfflineAudioContext })
-                  ?.webkitOfflineAudioContext;
-          const decodeCtx: BaseAudioContext =
-            this.ctx && (this.ctx.state as string) !== 'closed'
-              ? this.ctx
-              : OfflineCtx
-                ? new OfflineCtx(2, 1, 44100)
-                : this.ensureContext();
-          await this.soundfontLoader.prewarmScoreSamples(decodeCtx, score);
+  private renderNonOrchestralNoteBuffer(
+    item: ScheduledNoteEvent,
+    noteFrames: number,
+    sampleRate: number,
+    tempoBpm: number,
+    continuousVoiceSeed: number,
+    hasTrackFxOrRouting: boolean,
+    fxStateStore: Map<string, unknown>
+  ): { bufL: Float32Array; bufR: Float32Array; vocodedPerNote: boolean } {
+    const bufL = new Float32Array(noteFrames);
+    const bufR = new Float32Array(noteFrames);
+    const isDrum = item.style === 'grid' || Boolean(item.gridKey);
+    let vocodedPerNote = false;
+
+    if (!isDrum && this.isContinuousSynthItem(item)) {
+      const activeFxChain = AbletonAudioFxEngine.resolveActiveFxChain(item.def, item.event);
+      const vocoderFx = activeFxChain.find((f) => f.type.toLowerCase() === 'vocoder');
+      ContinuousSynthEngine.renderVoiceIntoTrackStem(
+        bufL,
+        bufR,
+        0,
+        noteFrames,
+        sampleRate,
+        tempoBpm,
+        continuousVoiceSeed,
+        item
+      );
+      if (vocoderFx && item.event.physics?.lyric) {
+        AbletonAudioFxEngine.applyTalkingVocoderToSlice(
+          bufL,
+          bufR,
+          0,
+          noteFrames,
+          sampleRate,
+          item.event.physics.lyric,
+          vocoderFx.params,
+          { lyric: item.event.physics.lyric, carrierFreqHz: item.freq }
+        );
+        vocodedPerNote = true;
+      }
+      return { bufL, bufR, vocodedPerNote };
+    }
+
+    const panAngle = (item.pan + 1) * 0.5 * (Math.PI * 0.5);
+    const gainL = Math.cos(panAngle);
+    const gainR = Math.sin(panAngle);
+    const profile = this.getInstrumentArticulationProfile(
+      item.sfInstrument,
+      item.patch,
+      item.event.physics,
+      item.isPhraseContinuation,
+      item.noteIndexInTrack,
+      item.normalizedVelocity,
+      item.cutoffHzOverride
+    );
+    const isStacc =
+      item.event.physics?.articulation === 'stacc' ||
+      item.event.physics?.articulation === 'staccato' ||
+      Boolean(item.event.physics?.pizz);
+    const releaseSec = isDrum
+      ? item.sfInstrument === 'timpani'
+        ? 1.15
+        : 0.18
+      : isStacc
+        ? 0.32
+        : Math.max(0.85, profile.releaseSec);
+
+    // Deterministic per-note LCG so consecutive exportWavBlob() calls are bit-identical
+    let rng = ((item.voiceSeed ?? 1) * 2654435761) | 1;
+    const nextNoise = (): number => {
+      rng = (Math.imul(rng, 1664525) + 1013904223) | 0;
+      return (rng >>> 0) / 2147483648 - 1.0;
+    };
+
+    const noteOnlyFxChain = hasTrackFxOrRouting
+      ? item.event.physics?.fx && item.event.physics.fx.length > 0
+        ? item.event.physics.fx
+        : []
+      : AbletonAudioFxEngine.resolveActiveFxChain(item.def, item.event);
+
+    const applyNoteFx = (framesRendered: number) => {
+      if (noteOnlyFxChain.length === 0 || framesRendered <= 0) return;
+      AbletonAudioFxEngine.applyFxChainToSlice(
+        bufL,
+        bufR,
+        0,
+        Math.min(noteFrames, framesRendered),
+        sampleRate,
+        noteOnlyFxChain,
+        {
+          lyric: item.event.physics?.lyric,
+          carrierFreqHz: item.freq,
+          tempoBpm,
+        }
+      );
+    };
+
+    if (isDrum) {
+      const key = (item.gridKey || 'k').toLowerCase();
+      const isHammerBlow =
+        item.sfInstrument === 'taiko_drum' ||
+        item.event.trackId === 'ham' ||
+        Boolean(item.def?.name?.toLowerCase().includes('hammer'));
+
+      if (isHammerBlow) {
+        const hammerFrames = Math.min(noteFrames, Math.floor(0.72 * sampleRate));
+        let phSub = 0;
+        let phBox1 = 0;
+        let phBox2 = 0;
+        let lpWood = 0;
+        for (let i = 0; i < hammerFrames; i++) {
+          const t = i / sampleRate;
+          phSub += (2 * Math.PI * (31 + 27 * Math.exp(-t * 9.5))) / sampleRate;
+          phBox1 += (2 * Math.PI * (86 + 34 * Math.exp(-t * 18))) / sampleRate;
+          phBox2 += (2 * Math.PI * (132 + 48 * Math.exp(-t * 22))) / sampleRate;
+          const sub = Math.sin(phSub) * Math.exp(-t * 5.2);
+          const box =
+            (Math.sin(phBox1) * 0.65 + Math.sin(phBox2) * 0.35) * Math.exp(-t * 14.5) * 0.65;
+          const rawNoise = nextNoise() * Math.exp(-t * 65);
+          lpWood += 0.095 * (rawNoise - lpWood);
+          const sample = Math.tanh((sub + box + lpWood * 0.75) * 1.55) * item.amp * 1.15;
+          bufL[i] += sample * gainL;
+          bufR[i] += sample * gainR;
+        }
+        applyNoteFx(hammerFrames);
+        return { bufL, bufR, vocodedPerNote };
+      }
+
+      if (
+        item.sfInstrument === 'timpani' &&
+        (key === 'k' || key === 'bd' || key === 'kick' || key === 'lt' || key === 'mt' || key === 'ht')
+      ) {
+        const timpMidi = key === 'ht' ? 52 : key === 'mt' ? 48 : 45;
+        const timpSample = this.soundfontLoader.getCachedSampleForNote('timpani', timpMidi);
+        if (timpSample) {
+          const buf = timpSample.buffer;
+          const ch0 = buf.getChannelData(0);
+          const ch1 = buf.numberOfChannels > 1 ? buf.getChannelData(1) : ch0;
+          const rateRatio = (buf.sampleRate / sampleRate) * timpSample.playbackRate;
+          const maxFrames = Math.min(noteFrames, Math.floor(0.85 * sampleRate));
+          let rPos = 0;
+          for (let i = 0; i < maxFrames; i++) {
+            const idx0 = Math.floor(rPos);
+            if (idx0 >= ch0.length - 1) break;
+            const frac = rPos - idx0;
+            const s0 = ch0[idx0] + (ch0[idx0 + 1] - ch0[idx0]) * frac;
+            const s1 = ch1[idx0] + (ch1[idx0 + 1] - ch1[idx0]) * frac;
+            const env = Math.exp(-(i / sampleRate) * 3.5);
+            bufL[i] += s0 * env * item.amp * 2.2 * gainL;
+            bufR[i] += s1 * env * item.amp * 2.2 * gainR;
+            rPos += rateRatio;
+          }
+          applyNoteFx(maxFrames);
+          return { bufL, bufR, vocodedPerNote };
         }
       }
-    } catch {
-      // Fallback to synthesis if AudioContext / network is unavailable
+
+      const isKick = key === 'k' || key === 'bd' || key === 'kick' || item.midi === 36;
+      const isClap = key === 'cp' || key === 'clap' || item.midi === 39;
+      const isSnare = key === 's' || key === 'sd' || key === 'snare' || key === 'rim' || item.midi === 38;
+      const isTom =
+        key === 'lt' || key === 'mt' || key === 'ht' || item.midi === 45 || item.midi === 47 || item.midi === 50;
+      const isOpenHat = key === 'oh' || key === 'cr' || key === 'rd' || item.midi === 46 || item.midi === 49;
+      const durSec = isKick
+        ? 0.32
+        : isClap
+          ? 0.24
+          : isSnare
+            ? 0.21
+            : isTom
+              ? 0.28
+              : isOpenHat
+                ? Math.min(0.28, item.durSec)
+                : 0.058;
+      const drumFrames = Math.min(noteFrames, Math.floor(durSec * sampleRate));
+
+      let phase1 = 0;
+      let phase2 = 0;
+      let lpState = 0;
+      let prevIn = 0;
+      let hpState = 0;
+      const w1 = (2 * Math.PI * 3171) / sampleRate;
+      const w2 = (2 * Math.PI * 4483) / sampleRate;
+      const w3 = (2 * Math.PI * 5869) / sampleRate;
+      const w4 = (2 * Math.PI * 7331) / sampleRate;
+      const w5 = (2 * Math.PI * 8923) / sampleRate;
+      const w6 = (2 * Math.PI * 10459) / sampleRate;
+
+      for (let i = 0; i < drumFrames; i++) {
+        const t = i / sampleRate;
+        let sample = 0;
+        if (isKick) {
+          phase1 += (2 * Math.PI * (34 + 120 * Math.exp(-t * 42))) / sampleRate;
+          phase2 += (2 * Math.PI * (60 + 160 * Math.exp(-t * 55))) / sampleRate;
+          const sub = Math.sin(phase1) * Math.exp(-t * 9.5);
+          const body = Math.sin(phase2) * Math.exp(-t * 32) * 0.45;
+          const click = nextNoise() * Math.exp(-t * 240) * 0.25;
+          sample = Math.tanh((sub + body + click) * 1.4) * item.amp * 0.95;
+        } else if (isClap) {
+          let env = 0;
+          if (t < 0.011) env = Math.exp(-(t / 0.0035));
+          else if (t < 0.021) env = Math.exp(-((t - 0.011) / 0.0035));
+          else if (t < 0.032) env = Math.exp(-((t - 0.021) / 0.004));
+          else env = Math.exp(-((t - 0.032) / 0.055)) * 0.75;
+          const rawNoise = nextNoise();
+          lpState += 0.18 * (rawNoise - lpState);
+          hpState = 0.92 * (hpState + lpState - prevIn);
+          prevIn = lpState;
+          sample = hpState * env * item.amp * 0.85;
+        } else if (isSnare) {
+          phase1 += (2 * Math.PI * (118 + 92 * Math.exp(-t * 38))) / sampleRate;
+          phase2 += (2 * Math.PI * (185 + 160 * Math.exp(-t * 45))) / sampleRate;
+          const shell = (Math.sin(phase1) * 0.65 + Math.sin(phase2) * 0.35) * Math.exp(-t * 24);
+          const rawNoise = nextNoise();
+          lpState += 0.32 * (rawNoise - lpState);
+          hpState = 0.88 * (hpState + lpState - prevIn);
+          prevIn = lpState;
+          const wires = hpState * Math.exp(-t * 15) * 0.75;
+          sample = (shell * 0.65 + wires) * item.amp * 0.85;
+        } else if (isTom) {
+          const baseTom = key === 'ht' ? 165 : key === 'mt' ? 125 : 92;
+          phase1 += (2 * Math.PI * (baseTom + baseTom * 0.45 * Math.exp(-t * 28))) / sampleRate;
+          sample = Math.sin(phase1) * Math.exp(-t * 11) * item.amp * 0.85;
+        } else {
+          const env = Math.exp(-t / (isOpenHat ? 0.095 : 0.015));
+          const metallic =
+            (Math.sin(i * w1) +
+              Math.sin(i * w2) +
+              Math.sin(i * w3) +
+              Math.sin(i * w4) +
+              Math.sin(i * w5) +
+              Math.sin(i * w6)) *
+            0.11;
+          const raw = metallic + nextNoise() * 0.32;
+          hpState = 0.72 * (hpState + raw - prevIn);
+          prevIn = raw;
+          sample = hpState * env * item.amp * (isOpenHat ? 0.48 : 0.38);
+        }
+        bufL[i] += sample * gainL;
+        bufR[i] += sample * gainR;
+      }
+      applyNoteFx(drumFrames);
+      return { bufL, bufR, vocodedPerNote };
     }
+
+    if (
+      item.patch.includes('wavetable') ||
+      item.patch.includes('supersaw') ||
+      item.patch.includes('flutter')
+    ) {
+      const wtParams = WavetableEngine.resolveParams(item.def, item.event.physics, item.cutoffHzOverride);
+      WavetableEngine.renderNoteToStereoBuffer(
+        bufL,
+        bufR,
+        0,
+        noteFrames,
+        sampleRate,
+        item.freq,
+        item.durSec,
+        item.amp,
+        item.pan,
+        wtParams,
+        item.swell,
+        item.startAmp,
+        item.endAmp,
+        item.event.physics
+      );
+      applyNoteFx(noteFrames);
+      return { bufL, bufR, vocodedPerNote };
+    }
+
+    if (AbletonSynthSuite.isSupportedPatch(item.patch)) {
+      const synthParams = AbletonSynthSuite.resolveParams(
+        item.patch,
+        item.def,
+        item.event.physics,
+        item.cutoffHzOverride
+      );
+      AbletonSynthSuite.renderNoteToStereoBuffer(
+        bufL,
+        bufR,
+        0,
+        noteFrames,
+        sampleRate,
+        item.freq,
+        item.durSec,
+        item.amp,
+        item.pan,
+        synthParams,
+        item.swell,
+        item.startAmp,
+        item.endAmp,
+        item.event.physics
+      );
+      applyNoteFx(noteFrames);
+      return { bufL, bufR, vocodedPerNote };
+    }
+
+    if (
+      SamplerAndDrumRackEngine.isGranulatorPatch(item.patch) ||
+      SamplerAndDrumRackEngine.isSimplerTrack(item.style, item.patch, item.def)
+    ) {
+      SamplerAndDrumRackEngine.renderGranularOrSimplerNoteToStereo(
+        bufL,
+        bufR,
+        0,
+        noteFrames,
+        sampleRate,
+        item.freq,
+        item.durSec,
+        item.amp,
+        item.pan,
+        item.def,
+        item.event,
+        item.swell,
+        item.startAmp,
+        item.endAmp
+      );
+      applyNoteFx(noteFrames);
+      return { bufL, bufR, vocodedPerNote };
+    }
+
+    // Legacy acoustic/synth harmonic fallback (e.g. non-orchestral tracks or vocoded choir)
+    const isSub = item.patch.includes('sub') || item.patch.includes('808') || item.freq < 110;
+    const isSustaining = isSustainingOrchestralInstrument(item.sfInstrument, item.patch);
+    const attackSec = Math.min(profile.attackSec, Math.max(0.01, item.durSec * 0.45));
+    const twoPiOverSr = (2 * Math.PI) / sampleRate;
+    const hasSwell = item.swell === 'crescendo' || item.swell === 'diminuendo';
+    const baseAmpScalar = hasSwell ? 1.0 : item.amp;
+    const phys = item.event.physics;
+    const curveType = item.curveType ?? 'linear';
+    let ph1 = 0;
+    let ph2 = 0;
+    let lpState = 0;
+
+    for (let i = 0; i < noteFrames; i++) {
+      const t = i / sampleRate;
+      let env = 1.0;
+      let swellBrightness = 1.0;
+      if (phys?.fp) {
+        if (t < attackSec) env = t / attackSec;
+        else if (t > 0.055) {
+          const relP = Math.min(1, Math.max(0, t - item.durSec) / Math.max(0.001, releaseSec));
+          env = 0.32 * Math.pow(1 - relP, 1.75);
+        }
+      } else if (hasSwell) {
+        if (t < attackSec) {
+          env = (t / attackSec) * item.startAmp;
+          swellBrightness = item.startAmp;
+        } else if (t <= item.durSec) {
+          const u = (t - attackSec) / Math.max(0.001, item.durSec - attackSec);
+          env = evaluateDynamicCurveScalar(u, item.startAmp, item.endAmp, curveType);
+          swellBrightness = env;
+        } else {
+          const relP = Math.min(1, (t - item.durSec) / Math.max(0.001, releaseSec));
+          env = item.endAmp * Math.pow(1 - relP, 1.75);
+          swellBrightness = item.endAmp;
+        }
+      } else {
+        if (t < attackSec) env = t / attackSec;
+        else if (t <= item.durSec) {
+          const decP = (t - attackSec) / Math.max(0.001, item.durSec - attackSec);
+          env = isSustaining ? 1.0 : 0.55 + 0.45 * Math.exp(-decP * 1.8);
+        } else {
+          const relP = Math.min(1, (t - item.durSec) / Math.max(0.001, releaseSec));
+          env = (isSustaining ? 1.0 : 0.55) * Math.pow(1 - relP, 1.75);
+        }
+      }
+
+      let instFreq = item.freq;
+      if (phys?.mpe) {
+        const mpeEval = StudioAudioEngine.evaluateMpeAtNormalizedTime(
+          phys.mpe,
+          Math.min(1, t / Math.max(0.01, item.durSec))
+        );
+        if (mpeEval.bendSemitones !== 0) {
+          instFreq *= Math.pow(2, mpeEval.bendSemitones / 12);
+        }
+        env *= mpeEval.pressureScalar;
+        swellBrightness *= 0.6 + 0.8 * mpeEval.slideNorm;
+      }
+
+      ph1 += instFreq * twoPiOverSr;
+      ph2 += instFreq * 1.0018 * twoPiOverSr;
+      const wave = isSub
+        ? Math.sin(ph1) * 0.8 + Math.sin(ph1 * 2) * 0.2
+        : 0.58 * Math.sin(ph1) +
+          0.24 * Math.sin(ph2 * 2) * Math.exp(-t * 2.2) +
+          0.12 * Math.sin(ph1 * 3) * Math.exp(-t * 3.8) +
+          0.06 * Math.sin(ph2 * 4) * Math.exp(-t * 5.5);
+
+      const minCut = item.cutoffHzOverride !== undefined ? 80 : 950;
+      const maxCut = item.cutoffHzOverride !== undefined ? 14000 : 6800;
+      const dynCut = Math.max(minCut, Math.min(maxCut, profile.filterCutoffHz * Math.max(0.2, swellBrightness)));
+      const lpAlpha = Math.min(0.85, (2 * Math.PI * dynCut) / sampleRate);
+      lpState += lpAlpha * (wave - lpState);
+
+      const sample = lpState * env * baseAmpScalar * 0.88;
+      bufL[i] += sample * gainL;
+      bufR[i] += sample * gainR;
+    }
+
+    applyNoteFx(noteFrames);
+    return { bufL, bufR, vocodedPerNote };
+  }
+
+  /**
+   * Unified quantum-aligned chunked streaming offline renderer shared by `exportWavBlob`,
+   * `renderScoreToChunkedWav`, and `renderScoreToStereoPcm`.
+   *
+   * - Chunk size is strictly aligned to 128-frame AudioWorklet quanta (~4s: 176,384 @ 44.1k / 192,000 @ 48k).
+   * - Orchestral tracks render through isolated `OrchestralEngineCore` (Tier 2 SFZ / Tier 3 procedural)
+   *   or chunked `SpessaSynthAdapter` + `ConcertHallStageProcessor` (Tier 1) -> **0 MiB track stems**
+   *   and **> 0.99 RT-vs-offline parity**.
+   * - Non-orchestral stems reuse chunk-sized buffers + persistent `fxStateStore` + 16 KiB circular ER ring.
+   */
+  public async renderScoreInChunks(
+    score: CompiledScore,
+    options: ChunkedExportOptions,
+    onChunk: (
+      left: Float32Array,
+      right: Float32Array,
+      chunkLen: number,
+      chunkStart: number,
+      chunkIndex: number,
+      totalChunks: number
+    ) => void | Promise<void>
+  ): Promise<{
+    sampleRate: number;
+    totalFrames: number;
+    totalSeconds: number;
+    totalQuarterBeats: number;
+    peakWorkingRamBytes: number;
+  }> {
+    const sampleRate =
+      options.sampleRate && options.sampleRate > 0 ? Math.floor(options.sampleRate) : 44100;
+    const defaultChunkFrames = Math.max(
+      ENGINE_QUANTUM_FRAMES,
+      Math.floor((sampleRate * 4) / ENGINE_QUANTUM_FRAMES) * ENGINE_QUANTUM_FRAMES
+    );
+    const chunkFrames = Math.max(
+      ENGINE_QUANTUM_FRAMES,
+      Math.floor((options.chunkFrames ?? defaultChunkFrames) / ENGINE_QUANTUM_FRAMES) *
+        ENGINE_QUANTUM_FRAMES
+    );
 
     const { totalSeconds, totalQuarterBeats } = this.calculateScoreDuration(score);
     const renderDuration = Math.max(2, totalSeconds + 3.4);
-    const sampleRate = 44100;
     const totalFrames = Math.ceil(renderDuration * sampleRate);
+    const totalChunks = Math.ceil(totalFrames / chunkFrames);
 
-    const left = new Float32Array(totalFrames);
-    const right = new Float32Array(totalFrames);
     const timeline = this.buildScheduledTimeline(score);
     const tempoBpm = Number(score.meta?.tempo) || 120;
+    const seating = normalizeSeatingPreset(score.meta?.seating ?? this.seatingPreset);
+
+    // Partition timeline into orchestral core events vs non-orchestral stem events
+    interface IndexedOrchEvent {
+      startFrame: number;
+      cmd: CoreNoteOnCommand;
+    }
+    const orchEvents: IndexedOrchEvent[] = [];
+    const nonOrchEvents: Array<{ startFrame: number; item: ScheduledNoteEvent }> = [];
+    const spessaEvents: SpessaMidiEvent[] = [];
+    const spessaTrackChannel = new Map<string, number>();
+
+    const activeSpessaBank = this.spessaAdapter?.getActiveSoundBank() ?? null;
+    const globalTier = score.meta?.soundfontTier
+      ? normalizeOrchestralTier(score.meta.soundfontTier)
+      : this.orchestralTier;
+
+    for (let i = 0; i < timeline.length; i++) {
+      const item = timeline[i];
+      const startFrame = Math.max(0, Math.floor(item.startSec * sampleRate));
+      if (startFrame >= totalFrames) continue;
+
+      // Route style=standard tracks carrying non-hall Ableton FX or custom non-hall return sends
+      // through the Step 3B FX/Return stem pipeline (100% parity with RT & v5.7.0 [B7])
+      if (item.enginePath === 'orchestra' && !item.bypassOrchestraCore) {
+        const effTier =
+          item.def?.soundfontTier && item.def.soundfontTier !== 'auto'
+            ? normalizeOrchestralTier(item.def.soundfontTier)
+            : globalTier;
+        const useSpessa =
+          Boolean(activeSpessaBank) && (effTier === 'spessasynth' || effTier === 'auto');
+
+        if (useSpessa) {
+          const tId = item.event.trackId || 'orch';
+          let ch = spessaTrackChannel.get(tId);
+          if (ch === undefined) {
+            const chIdx = spessaTrackChannel.size;
+            ch = chIdx >= 9 ? chIdx + 1 : chIdx; // skip GM drum channel 9 without colliding on ch 10 [Symphony P1-2]
+            spessaTrackChannel.set(tId, ch);
+            const prog = SpessaSynthAdapter.resolveGmProgramForInstrument(
+              item.sfInstrument || item.patch || 'violin'
+            );
+            spessaEvents.push({
+              timeSec: 0,
+              channel: ch,
+              type: 'programChange',
+              program: prog.program,
+              bank: prog.bank,
+            });
+          }
+          const divGain = item.articulationPlan?.divisiGainScalar ?? 1.0;
+          const vel = Math.max(
+            1,
+            Math.min(127, Math.round((item.normalizedVelocity ?? 0.7) * divGain * 127))
+          );
+          spessaEvents.push({
+            timeSec: item.startSec,
+            channel: ch,
+            type: 'controller',
+            controller: 1,
+            value: Math.round((item.startDynD ?? 0.6) * 127),
+          });
+          spessaEvents.push({
+            timeSec: item.startSec,
+            channel: ch,
+            type: 'controller',
+            controller: 11,
+            value: Math.round((item.startExprE ?? 1.0) * 127),
+          });
+          spessaEvents.push({
+            timeSec: item.startSec,
+            channel: ch,
+            type: 'noteOn',
+            midi: item.midi,
+            velocity: vel,
+          });
+          spessaEvents.push({
+            timeSec: item.startSec + item.durSec,
+            channel: ch,
+            type: 'noteOff',
+            midi: item.midi,
+          });
+          continue;
+        }
+
+        const phys = item.event.physics;
+        const secId = item.sectionId ?? 'viola';
+        const fam = item.orchestralFamily ?? 'strings';
+        const instId = item.sfInstrument || item.patch || 'string_ensemble_1';
+        orchEvents.push({
+          startFrame,
+          cmd: {
+            targetSample: startFrame,
+            instrumentId: instId,
+            trackSlot: item.trackSlot ?? 0,
+            sectionId: secId,
+            midiNote: item.midi,
+            velocity: Math.round((item.normalizedVelocity ?? 0.7) * 127),
+            durationSec: item.durSec,
+            family: fam,
+            mute: normalizeMuteType(phys?.mute),
+            bowTechnique: normalizeBowTechnique(phys?.bowTechnique),
+            vibratoMode: phys?.vibratoMode ?? (phys?.vibrato === false ? 'non_vib' : 'auto'),
+            flutterTongue: Boolean(phys?.flutterTongue),
+            dynamicsD: item.startDynD ?? 0.6,
+            endDynamicsD: item.endDynD ?? item.startDynD ?? 0.6,
+            expressionE: item.startExprE ?? 1.0,
+            endExpressionE: item.endExprE ?? item.startExprE ?? 1.0,
+            vibratoCc21: item.dynamicsState?.vibrato ?? 0.45,
+            curveType: item.curveType ?? 'linear',
+            isSolo: !item.isEnsembleSection,
+            articulationPlan: item.articulationPlan,
+            pan: item.pan,
+            gainScale: item.amp,
+            exprFastDrop: Boolean(phys?.fp || phys?.dynamicAccent === 'subp'),
+            seed: item.voiceSeed ?? i + 1,
+          },
+        });
+      } else {
+        nonOrchEvents.push({ startFrame, item });
+      }
+    }
+
+    // Isolated offline OrchestralEngineCore (Tier 2 SFZ / Tier 3 procedural) — identical DSP to RT Worklet!
+    let offlineOrchCore: OrchestralEngineCore | null = null;
+    if (orchEvents.length > 0) {
+      offlineOrchCore = new OrchestralEngineCore({
+        sampleRate,
+        maxVoices: detectDefaultMaxVoices(),
+        seatingPreset: seating,
+        enableTrueStereoIr: true,
+        sampleCache: this.opfsSampleCache ?? undefined,
+      });
+      // Pre-register ONLY the MIDI notes actually used in this score
+      const notesByInst = new Map<string, Set<number>>();
+      for (let i = 0; i < orchEvents.length; i++) {
+        const c = orchEvents[i].cmd;
+        let set = notesByInst.get(c.instrumentId);
+        if (!set) {
+          set = new Set();
+          notesByInst.set(c.instrumentId, set);
+        }
+        set.add(c.midiNote);
+        if (c.articulationPlan) set.add(c.articulationPlan.borrowedMidi);
+      }
+      for (const [instId, notes] of notesByInst.entries()) {
+        offlineOrchCore.ensureBuiltinInstrument(instId, notes);
+      }
+    }
+
+    // Lockstep 1-chunk-at-a-time Tier 1 SpessaSynth streaming processor (zero full-score buffering [Symphony P1-1])
+    let spessaProcessor: SpessaSynthProcessor | null = null;
+    let spessaHall: ConcertHallStageProcessor | null = null;
+    let spessaL: Float32Array | null = null;
+    let spessaR: Float32Array | null = null;
+    interface SortedSpessaEvent {
+      frame: number;
+      order: number;
+      event: SpessaMidiEvent;
+    }
+    let sortedSpessaEvents: SortedSpessaEvent[] = [];
+    let spessaEvCursor = 0;
+
+    if (spessaEvents.length > 0 && activeSpessaBank) {
+      spessaProcessor = new SpessaSynthProcessor(sampleRate, {
+        eventsEnabled: false,
+        effectsEnabled: false,
+        maxBufferSize: ENGINE_QUANTUM_FRAMES,
+        decodedSampleBudget: 48 * 1024 * 1024,
+      });
+      spessaProcessor.setSystemParameter('voiceCap', 256);
+      spessaProcessor.soundBankManager.addSoundBank(activeSpessaBank, 'offline_render', 0, false);
+      await spessaProcessor.ready;
+
+      let maxSpessaCh = 15;
+      const priorityOf = (ev: SpessaMidiEvent): number => {
+        if (ev.type === 'programChange') return 0;
+        if (ev.type === 'controller') return 1;
+        if (ev.type === 'pitchBend') return 2;
+        if (ev.type === 'noteOff') return 3;
+        return 4;
+      };
+      sortedSpessaEvents = spessaEvents.map((event, idx) => {
+        const ch = Math.max(0, Math.floor(event.channel));
+        if (ch > maxSpessaCh) maxSpessaCh = ch;
+        return {
+          frame: Math.max(0, Math.round(event.timeSec * sampleRate)),
+          order: priorityOf(event) * 1_000_000 + idx,
+          event,
+        };
+      });
+      sortedSpessaEvents.sort((a, b) => a.frame - b.frame || a.order - b.order);
+
+      while (spessaProcessor.midiChannels.length <= maxSpessaCh) {
+        spessaProcessor.createMIDIChannel();
+      }
+      for (let ch = 0; ch <= maxSpessaCh; ch++) {
+        spessaProcessor.controllerChange(ch, 91 as MIDIController, 0);
+        spessaProcessor.controllerChange(ch, 93 as MIDIController, 0);
+      }
+
+      spessaL = new Float32Array(chunkFrames);
+      spessaR = new Float32Array(chunkFrames);
+      spessaHall = new ConcertHallStageProcessor({
+        sampleRate,
+        partitionSize: ENGINE_QUANTUM_FRAMES,
+        irDurationSec: 0.085,
+        normalize: false,
+      });
+    }
+
+    // Reusable working chunk buffers (bounded O(chunkFrames))
+    const masterL = new Float32Array(chunkFrames);
+    const masterR = new Float32Array(chunkFrames);
+    const hasNonOrch = nonOrchEvents.length > 0;
+    const nonOrchL = hasNonOrch ? new Float32Array(chunkFrames) : null;
+    const nonOrchR = hasNonOrch ? new Float32Array(chunkFrames) : null;
+    const qScratchL = new Float32Array(ENGINE_QUANTUM_FRAMES);
+    const qScratchR = new Float32Array(ENGINE_QUANTUM_FRAMES);
+
+    let workingBytes =
+      masterL.byteLength +
+      masterR.byteLength +
+      (spessaL && spessaR ? spessaL.byteLength + spessaR.byteLength : 0) +
+      (nonOrchL ? nonOrchL.byteLength + nonOrchR!.byteLength : 0) +
+      qScratchL.byteLength +
+      qScratchR.byteLength;
+
+    const returnDefsById = new Map<string, TrackDefinition>();
+    for (const d of score.defs) {
+      if (d.style === 'return') returnDefsById.set(d.id, d);
+    }
+
     const trackStems = new Map<
       string,
       {
         left: Float32Array;
         right: Float32Array;
         def?: TrackDefinition;
-        vocodedPerNote?: boolean;
+        vocodedPerNote: boolean;
       }
     >();
+    const returnStems = new Map<
+      string,
+      { left: Float32Array; right: Float32Array; def: TrackDefinition }
+    >();
+    const fxStateStore = new Map<string, unknown>();
+    const legacyDiffuser = hasNonOrch ? new LegacyHallDiffuserState(sampleRate) : null;
+
+    interface OverflowNote {
+      trackId: string | null;
+      bufL: Float32Array;
+      bufR: Float32Array;
+      startFrame: number;
+      endFrame: number;
+    }
+    const activeOverflowNotes: OverflowNote[] = [];
+
+    // Stateful 1st-order DC blocker (applied ONLY to nonOrchL/R — never double-blocking OrchestralEngineCore [Convolver #10])
+    const R_DC = 0.998;
+    let prevDcXL = 0;
+    let prevDcYL = 0;
+    let prevDcXR = 0;
+    let prevDcYR = 0;
+
+    let orchCursor = 0;
+    let nonOrchCursor = 0;
     let continuousVoiceSeed = 0;
+    let peakWorkingRamBytes = workingBytes;
 
-    for (const item of timeline) {
-      const startFrame = Math.max(0, Math.floor(item.startSec * sampleRate));
-      if (startFrame >= totalFrames) continue;
-
-      const isDrum = item.style === 'grid' || Boolean(item.gridKey);
-      const profile = this.getInstrumentArticulationProfile(
-        item.sfInstrument,
-        item.patch,
-        item.event.physics,
-        item.isPhraseContinuation,
-        item.noteIndexInTrack,
-        item.normalizedVelocity,
-        item.cutoffHzOverride
-      );
-      const isSustainer = isSustainingOrchestralInstrument(item.sfInstrument, item.patch);
-      const isStacc =
-        item.event.physics?.articulation === 'stacc' ||
-        item.event.physics?.articulation === 'staccato' ||
-        Boolean(item.event.physics?.pizz);
-      const releaseSec = isDrum
-        ? item.sfInstrument === 'timpani'
-          ? 1.15
-          : 0.18
-        : isStacc
-        ? 0.32
-        : Math.max(0.85, profile.releaseSec);
-      const totalNoteSec = item.durSec + releaseSec;
-      const noteFrames = Math.min(totalFrames - startFrame, Math.floor(totalNoteSec * sampleRate));
-
-      if (
-        !isDrum &&
-        ContinuousSynthEngine.isContinuousSynthPatch(item.patch, item.style, item.event.physics)
-      ) {
-        const trackId = item.event.trackId || 'pno';
-        let stem = trackStems.get(trackId);
-        if (!stem) {
-          stem = {
-            left: new Float32Array(totalFrames),
-            right: new Float32Array(totalFrames),
-            def: item.def,
-            vocodedPerNote: false,
-          };
-          trackStems.set(trackId, stem);
-        }
-
-        const activeFxChain = AbletonAudioFxEngine.resolveActiveFxChain(
-          item.def,
-          item.event
-        );
-        const vocoderFx = activeFxChain.find(
-          (f) => f.type.toLowerCase() === 'vocoder'
-        );
-        if (vocoderFx && item.event.physics?.lyric) {
-          const tempL = new Float32Array(noteFrames);
-          const tempR = new Float32Array(noteFrames);
-          ContinuousSynthEngine.renderVoiceIntoTrackStem(
-            tempL,
-            tempR,
-            0,
-            noteFrames,
-            sampleRate,
-            tempoBpm,
-            continuousVoiceSeed++,
-            item
-          );
-          AbletonAudioFxEngine.applyTalkingVocoderToSlice(
-            tempL,
-            tempR,
-            0,
-            noteFrames,
-            sampleRate,
-            item.event.physics.lyric,
-            vocoderFx.params
-          );
-          for (let k = 0; k < noteFrames; k++) {
-            stem.left[startFrame + k] += tempL[k];
-            stem.right[startFrame + k] += tempR[k];
-          }
-          stem.vocodedPerNote = true;
-        } else {
-          ContinuousSynthEngine.renderVoiceIntoTrackStem(
-            stem.left,
-            stem.right,
-            startFrame,
-            noteFrames,
-            sampleRate,
-            tempoBpm,
-            continuousVoiceSeed++,
-            item
-          );
-        }
-        continue;
+    try {
+    for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+      if (options.signal?.aborted) {
+        throw new Error('Offline export aborted.');
       }
 
-      const panAngle = ((item.pan + 1) * 0.5) * (Math.PI * 0.5);
-      const gainL = Math.cos(panAngle);
-      const gainR = Math.sin(panAngle);
+      const chunkStart = chunkIndex * chunkFrames;
+      const chunkLen = Math.min(chunkFrames, totalFrames - chunkStart);
+      const chunkEnd = chunkStart + chunkLen;
 
-      const trackId = item.event.trackId || 'pno';
-      const hasTrackFxOrRouting =
-        Boolean(item.def?.fxChain && item.def.fxChain.length > 0) ||
-        Boolean(item.def?.fx && Object.keys(item.def.fx).length > 0) ||
-        Boolean(item.def?.sends && Object.keys(item.def.sends).length > 0) ||
-        Boolean(item.def?.groupId || (item.def as any)?.group);
+      masterL.fill(0, 0, chunkLen);
+      masterR.fill(0, 0, chunkLen);
 
-      let targetL = left;
-      let targetR = right;
-      if (hasTrackFxOrRouting) {
-        let stem = trackStems.get(trackId);
-        if (!stem) {
-          stem = {
-            left: new Float32Array(totalFrames),
-            right: new Float32Array(totalFrames),
-            def: item.def,
-            vocodedPerNote: false,
-          };
-          trackStems.set(trackId, stem);
+      // Step 3A: Orchestral 128-frame quantum inner loop (bit-identical to RT Worklet!)
+      if (offlineOrchCore) {
+        let qOffset = 0;
+        while (qOffset < chunkLen) {
+          const qFrames = Math.min(ENGINE_QUANTUM_FRAMES, chunkLen - qOffset);
+          const qAbsStart = chunkStart + qOffset;
+          const qAbsEnd = qAbsStart + qFrames;
+
+          while (orchCursor < orchEvents.length && orchEvents[orchCursor].startFrame < qAbsEnd) {
+            offlineOrchCore.enqueueNoteOn(orchEvents[orchCursor].cmd);
+            orchCursor++;
+          }
+
+          offlineOrchCore.renderBlock(qScratchL, qScratchR, qFrames, 0);
+          for (let i = 0; i < qFrames; i++) {
+            masterL[qOffset + i] += qScratchL[i];
+            masterR[qOffset + i] += qScratchR[i];
+          }
+          qOffset += qFrames;
         }
-        targetL = stem.left;
-        targetR = stem.right;
       }
 
-      // Only run per-note FX if the note itself carries note-level `.fx(...)` modifiers;
-      // track-level `def.fxChain` is applied once to the unified track stem!
-      const noteOnlyFxChain = hasTrackFxOrRouting
-        ? item.event.physics?.fx && item.event.physics.fx.length > 0
-          ? item.event.physics.fx
-          : []
-        : AbletonAudioFxEngine.resolveActiveFxChain(item.def, item.event);
-
-      const fxSliceFrames =
-        noteOnlyFxChain.length > 0
-          ? Math.min(totalFrames - startFrame, Math.max(noteFrames, Math.floor(0.85 * sampleRate)))
-          : 0;
-      const preFxL =
-        noteOnlyFxChain.length > 0 ? targetL.slice(startFrame, startFrame + fxSliceFrames) : null;
-      const preFxR =
-        noteOnlyFxChain.length > 0 ? targetR.slice(startFrame, startFrame + fxSliceFrames) : null;
-
-      const applyItemFx = (framesToProcess: number) => {
-        if (!preFxL || !preFxR || noteOnlyFxChain.length === 0) return;
-        const count = Math.min(framesToProcess, preFxL.length);
-        if (count <= 0) return;
-        const deltaL = new Float32Array(count);
-        const deltaR = new Float32Array(count);
-        for (let k = 0; k < count; k++) {
-          deltaL[k] = targetL[startFrame + k] - preFxL[k];
-          deltaR[k] = targetR[startFrame + k] - preFxR[k];
-        }
-        AbletonAudioFxEngine.applyFxChainToSlice(
-          deltaL,
-          deltaR,
-          0,
-          count,
-          sampleRate,
-          noteOnlyFxChain,
-          {
-            lyric: item.event.physics?.lyric,
-            carrierFreqHz: item.freq,
+      // Step 3A-Tier1: Lockstep single-chunk SpessaSynth rendering (strict O(chunkFrames) RAM)
+      if (spessaProcessor && spessaL && spessaR && spessaHall) {
+        spessaL.fill(0, 0, chunkLen);
+        spessaR.fill(0, 0, chunkLen);
+        let localCursor = 0;
+        let absCursor = chunkStart;
+        while (localCursor < chunkLen) {
+          while (
+            spessaEvCursor < sortedSpessaEvents.length &&
+            sortedSpessaEvents[spessaEvCursor].frame <= absCursor
+          ) {
+            const ev = sortedSpessaEvents[spessaEvCursor].event;
+            const ch = Math.max(0, Math.floor(ev.channel));
+            if (ev.type === 'programChange') {
+              const bnk = Math.max(0, Math.min(127, Math.round(ev.bank ?? 0)));
+              const prg = Math.max(0, Math.min(127, Math.round(ev.program ?? 0)));
+              spessaProcessor.controllerChange(ch, 0 as MIDIController, bnk);
+              spessaProcessor.programChange(ch, prg);
+              spessaProcessor.controllerChange(ch, 91 as MIDIController, 0);
+              spessaProcessor.controllerChange(ch, 93 as MIDIController, 0);
+            } else if (ev.type === 'controller') {
+              const cc = Math.max(0, Math.min(127, Math.round(ev.controller ?? 0)));
+              const val = cc === 91 || cc === 93 ? 0 : Math.max(0, Math.min(127, Math.round(ev.value ?? 0)));
+              spessaProcessor.controllerChange(ch, cc as MIDIController, val);
+            } else if (ev.type === 'pitchBend') {
+              const val = ((ev.msb & 0x7f) << 7) | (ev.lsb & 0x7f);
+              spessaProcessor.pitchWheel(ch, val);
+            } else if (ev.type === 'noteOn') {
+              const midi = Math.max(0, Math.min(127, Math.round(ev.midi ?? 60)));
+              const vel = Math.max(1, Math.min(127, Math.round(ev.velocity ?? 90)));
+              spessaProcessor.noteOn(ch, midi, vel);
+            } else if (ev.type === 'noteOff') {
+              const midi = Math.max(0, Math.min(127, Math.round(ev.midi ?? 60)));
+              spessaProcessor.noteOff(ch, midi);
+            }
+            spessaEvCursor++;
           }
-        );
-        for (let k = 0; k < count; k++) {
-          targetL[startFrame + k] = preFxL[k] + deltaL[k];
-          targetR[startFrame + k] = preFxR[k] + deltaR[k];
+          const nextEvFrame =
+            spessaEvCursor < sortedSpessaEvents.length
+              ? sortedSpessaEvents[spessaEvCursor].frame
+              : chunkEnd;
+          const step = Math.min(
+            ENGINE_QUANTUM_FRAMES,
+            chunkLen - localCursor,
+            Math.max(1, nextEvFrame - absCursor)
+          );
+          spessaProcessor.process(spessaL, spessaR, localCursor, step);
+          localCursor += step;
+          absCursor += step;
         }
-      };
+        for (let i = 0; i < chunkLen; i++) {
+          if (!Number.isFinite(spessaL[i])) spessaL[i] = 0;
+          if (!Number.isFinite(spessaR[i])) spessaR[i] = 0;
+        }
+        spessaHall.processChunk(spessaL, spessaR, 0, chunkLen);
+        for (let i = 0; i < chunkLen; i++) {
+          masterL[i] += spessaL[i];
+          masterR[i] += spessaR[i];
+        }
+      }
 
-      if (isDrum) {
-        const key = (item.gridKey || 'k').toLowerCase();
-        const isHammerBlow =
-          item.sfInstrument === 'taiko_drum' ||
-          item.event.trackId === 'ham' ||
-          Boolean(item.def?.name?.toLowerCase().includes('hammer'));
+      // Step 3B: Non-Orchestral Stems, Track FX (stateful fxStateStore), Returns, Legacy Diffuser & DC Blocker
+      if (hasNonOrch && nonOrchL && nonOrchR) {
+        nonOrchL.fill(0, 0, chunkLen);
+        nonOrchR.fill(0, 0, chunkLen);
+        for (const stem of trackStems.values()) {
+          stem.left.fill(0, 0, chunkLen);
+          stem.right.fill(0, 0, chunkLen);
+        }
+        for (const retStem of returnStems.values()) {
+          retStem.left.fill(0, 0, chunkLen);
+          retStem.right.fill(0, 0, chunkLen);
+        }
 
-        if (isHammerBlow) {
-          const hammerFrames = Math.min(totalFrames - startFrame, Math.floor(0.72 * sampleRate));
-          let phSub = 0;
-          let phBox1 = 0;
-          let phBox2 = 0;
-          let lpWood = 0;
-          for (let i = 0; i < hammerFrames; i++) {
-            const t = i / sampleRate;
-            const subFreq = 31 + 27 * Math.exp(-t * 9.5);
-            const box1Freq = 86 + 34 * Math.exp(-t * 18);
-            const box2Freq = 132 + 48 * Math.exp(-t * 22);
-            phSub += (2 * Math.PI * subFreq) / sampleRate;
-            phBox1 += (2 * Math.PI * box1Freq) / sampleRate;
-            phBox2 += (2 * Math.PI * box2Freq) / sampleRate;
-
-            const sub = Math.sin(phSub) * Math.exp(-t * 5.2);
-            const box = (Math.sin(phBox1) * 0.65 + Math.sin(phBox2) * 0.35) * Math.exp(-t * 14.5) * 0.65;
-            const rawNoise = (Math.random() * 2 - 1) * Math.exp(-t * 65);
-            lpWood += 0.095 * (rawNoise - lpWood);
-            const sample = Math.tanh((sub + box + lpWood * 0.75) * 1.55) * item.amp * 1.15;
-            targetL[startFrame + i] += sample * gainL;
-            targetR[startFrame + i] += sample * gainR;
+        // Drain spillover notes from previous chunks
+        let writeOv = 0;
+        for (let oi = 0; oi < activeOverflowNotes.length; oi++) {
+          const ov = activeOverflowNotes[oi];
+          const copyStart = Math.max(chunkStart, ov.startFrame);
+          const copyEnd = Math.min(chunkEnd, ov.endFrame);
+          if (copyEnd > copyStart) {
+            const dstBase = copyStart - chunkStart;
+            const srcBase = copyStart - ov.startFrame;
+            const n = copyEnd - copyStart;
+            const dstStem = ov.trackId ? trackStems.get(ov.trackId) : null;
+            const dstL = dstStem ? dstStem.left : nonOrchL;
+            const dstR = dstStem ? dstStem.right : nonOrchR;
+            for (let k = 0; k < n; k++) {
+              dstL[dstBase + k] += ov.bufL[srcBase + k];
+              dstR[dstBase + k] += ov.bufR[srcBase + k];
+            }
           }
-          applyItemFx(hammerFrames);
-          continue;
+          if (ov.endFrame > chunkEnd) {
+            activeOverflowNotes[writeOv++] = ov;
+          }
         }
+        activeOverflowNotes.length = writeOv;
 
-        // If this is an orchestral Timpani track with a cached timpani SoundFont sample, render the real sample!
-        if (
-          item.sfInstrument === 'timpani' &&
-          (key === 'k' || key === 'bd' || key === 'kick' || key === 'lt' || key === 'mt' || key === 'ht')
+        // Render new non-orchestral events starting inside [chunkStart, chunkEnd)
+        while (
+          nonOrchCursor < nonOrchEvents.length &&
+          nonOrchEvents[nonOrchCursor].startFrame < chunkEnd
         ) {
-          const timpMidi = key === 'ht' ? 52 : key === 'mt' ? 48 : 45;
-          const timpSample = this.soundfontLoader.getCachedSampleForNote('timpani', timpMidi);
-          if (timpSample) {
-            const buf = timpSample.buffer;
-            const ch0 = buf.getChannelData(0);
-            const ch1 = buf.numberOfChannels > 1 ? buf.getChannelData(1) : ch0;
-            const rateRatio = (buf.sampleRate / sampleRate) * timpSample.playbackRate;
-            const maxFrames = Math.min(totalFrames - startFrame, Math.floor(0.85 * sampleRate));
-            let rPos = 0;
-            for (let i = 0; i < maxFrames; i++) {
-              const idx0 = Math.floor(rPos);
-              if (idx0 >= ch0.length - 1) break;
-              const frac = rPos - idx0;
-              const s0 = ch0[idx0] + (ch0[idx0 + 1] - ch0[idx0]) * frac;
-              const s1 = ch1[idx0] + (ch1[idx0 + 1] - ch1[idx0]) * frac;
-              const env = Math.exp(-(i / sampleRate) * 3.5);
-              targetL[startFrame + i] += s0 * env * item.amp * 2.2 * gainL;
-              targetR[startFrame + i] += s1 * env * item.amp * 2.2 * gainR;
-              rPos += rateRatio;
-            }
-            applyItemFx(maxFrames);
-            continue;
-          }
-        }
-
-        const isKick = key === 'k' || key === 'bd' || key === 'kick' || item.midi === 36;
-        const isClap = key === 'cp' || key === 'clap' || item.midi === 39;
-        const isSnare = key === 's' || key === 'sd' || key === 'snare' || key === 'rim' || item.midi === 38;
-        const isTom = key === 'lt' || key === 'mt' || key === 'ht' || item.midi === 45 || item.midi === 47 || item.midi === 50;
-        const isOpenHat = key === 'oh' || key === 'cr' || key === 'rd' || item.midi === 46 || item.midi === 49;
-
-        const durSec = isKick ? 0.32 : isClap ? 0.24 : isSnare ? 0.21 : isTom ? 0.28 : isOpenHat ? Math.min(0.28, item.durSec) : 0.058;
-        const drumFrames = Math.min(totalFrames - startFrame, Math.floor(durSec * sampleRate));
-
-        let phase1 = 0;
-        let phase2 = 0;
-        let lpState = 0;
-        let prevIn = 0;
-        let hpState = 0;
-
-        const w1 = (2 * Math.PI * 3171) / sampleRate;
-        const w2 = (2 * Math.PI * 4483) / sampleRate;
-        const w3 = (2 * Math.PI * 5869) / sampleRate;
-        const w4 = (2 * Math.PI * 7331) / sampleRate;
-        const w5 = (2 * Math.PI * 8923) / sampleRate;
-        const w6 = (2 * Math.PI * 10459) / sampleRate;
-
-        for (let i = 0; i < drumFrames; i++) {
-          const t = i / sampleRate;
-          let sample = 0;
-
-          if (isKick) {
-            const subFreq = 34 + 120 * Math.exp(-t * 42);
-            const bodyFreq = 60 + 160 * Math.exp(-t * 55);
-            phase1 += (2 * Math.PI * subFreq) / sampleRate;
-            phase2 += (2 * Math.PI * bodyFreq) / sampleRate;
-            const sub = Math.sin(phase1) * Math.exp(-t * 9.5);
-            const body = Math.sin(phase2) * Math.exp(-t * 32) * 0.45;
-            const click = (Math.random() * 2 - 1) * Math.exp(-t * 240) * 0.25;
-            sample = Math.tanh((sub + body + click) * 1.4) * item.amp * 0.95;
-          } else if (isClap) {
-            let env = 0;
-            if (t < 0.011) env = Math.exp(-(t / 0.0035));
-            else if (t < 0.021) env = Math.exp(-((t - 0.011) / 0.0035));
-            else if (t < 0.032) env = Math.exp(-((t - 0.021) / 0.004));
-            else env = Math.exp(-((t - 0.032) / 0.055)) * 0.75;
-            const rawNoise = Math.random() * 2 - 1;
-            // Bandpass filter around 1.35kHz
-            lpState += 0.18 * (rawNoise - lpState);
-            hpState = 0.92 * (hpState + lpState - prevIn);
-            prevIn = lpState;
-            sample = hpState * env * item.amp * 0.85;
-          } else if (isSnare) {
-            const f1 = 118 + 92 * Math.exp(-t * 38);
-            const f2 = 185 + 160 * Math.exp(-t * 45);
-            phase1 += (2 * Math.PI * f1) / sampleRate;
-            phase2 += (2 * Math.PI * f2) / sampleRate;
-            const shell = (Math.sin(phase1) * 0.65 + Math.sin(phase2) * 0.35) * Math.exp(-t * 24);
-
-            const rawNoise = Math.random() * 2 - 1;
-            lpState += 0.32 * (rawNoise - lpState);
-            hpState = 0.88 * (hpState + lpState - prevIn);
-            prevIn = lpState;
-            const wires = hpState * Math.exp(-t * 15) * 0.75;
-            sample = (shell * 0.65 + wires) * item.amp * 0.85;
-          } else if (isTom) {
-            const baseTom = key === 'ht' ? 165 : key === 'mt' ? 125 : 92;
-            const instFreq = baseTom + baseTom * 0.45 * Math.exp(-t * 28);
-            phase1 += (2 * Math.PI * instFreq) / sampleRate;
-            sample = Math.sin(phase1) * Math.exp(-t * 11) * item.amp * 0.85;
-          } else {
-            // Metallic Bronze Hi-Hat / Cymbal with steep highpass filter
-            const env = Math.exp(-t / (isOpenHat ? 0.095 : 0.015));
-            const metallic =
-              (Math.sin(i * w1) +
-                Math.sin(i * w2) +
-                Math.sin(i * w3) +
-                Math.sin(i * w4) +
-                Math.sin(i * w5) +
-                Math.sin(i * w6)) *
-              0.11;
-            const raw = metallic + (Math.random() * 2 - 1) * 0.32;
-            hpState = 0.72 * (hpState + raw - prevIn);
-            prevIn = raw;
-            sample = hpState * env * item.amp * (isOpenHat ? 0.48 : 0.38);
-          }
-
-          targetL[startFrame + i] += sample * gainL;
-          targetR[startFrame + i] += sample * gainR;
-        }
-        applyItemFx(drumFrames);
-        continue;
-      }
-
-      const isSynthItem =
-        ContinuousSynthEngine.isContinuousSynthPatch(item.patch, item.style, item.event.physics) ||
-        item.patch.includes('wavetable') ||
-        item.patch.includes('supersaw') ||
-        item.patch.includes('flutter') ||
-        AbletonSynthSuite.isSupportedPatch(item.patch) ||
-        (item.style === 'synth' && !item.sfInstrument);
-
-      const cachedSample =
-        !isSynthItem && item.sfInstrument
-          ? this.soundfontLoader.getCachedSampleForNote(item.sfInstrument, item.midi)
-          : null;
-
-      if (cachedSample) {
-        const buf = cachedSample.buffer;
-        const ch0 = buf.getChannelData(0);
-        const ch1 = buf.numberOfChannels > 1 ? buf.getChannelData(1) : ch0;
-        const bufLen = ch0.length;
-        const rateRatio = (buf.sampleRate / sampleRate) * cachedSample.playbackRate;
-
-        // Fetch an independent neighbor-key recording for Desk 2 so Desk 1 + Desk 2 never comb-filter
-        const desk2Sample =
-          item.isEnsembleSection && item.sfInstrument
-            ? this.soundfontLoader.getIndependentDeskSampleForNote(item.sfInstrument, item.midi)
-            : null;
-        const desk2Buf = desk2Sample ? desk2Sample.buffer : null;
-        const desk2Ch0 = desk2Buf ? desk2Buf.getChannelData(0) : null;
-        const desk2Ch1 = desk2Buf ? (desk2Buf.numberOfChannels > 1 ? desk2Buf.getChannelData(1) : desk2Ch0) : null;
-        const desk2Len = desk2Ch0 ? desk2Ch0.length : 0;
-        const rateRatio2 =
-          desk2Buf && desk2Sample
-            ? (desk2Buf.sampleRate / sampleRate) * desk2Sample.playbackRate * Math.pow(2, 3.0 / 1200)
-            : 0;
-
-        const hasSwell = item.swell === 'crescendo' || item.swell === 'diminuendo';
-        const baseAmpScalar = hasSwell ? 1.0 : item.amp;
-        const attackSec = Math.min(profile.attackSec, Math.max(0.01, item.durSec * 0.45));
-        const phys = item.event.physics;
-        const isSustainingSample = isSustainingOrchestralInstrument(item.sfInstrument, item.patch);
-
-        // Energy-gated loop bounds prevent reading into trailing MP3 silence
-        const loopInfo1 = this.soundfontLoader.getSustainedLoopInfo(buf, isSustainingSample);
-        const loopStart1 = loopInfo1.loopStart;
-        const loopEnd1 = loopInfo1.loopEnd;
-        const loopSpan1 = Math.max(256, loopEnd1 - loopStart1);
-        const halfSpan1 = Math.floor(loopSpan1 * 0.5);
-
-        const loopInfo2 = desk2Buf
-          ? this.soundfontLoader.getSustainedLoopInfo(desk2Buf, isSustainingSample)
-          : null;
-        const loopStart2 = loopInfo2 ? loopInfo2.loopStart : 0;
-        const loopEnd2 = loopInfo2 ? loopInfo2.loopEnd : 1;
-        const loopSpan2 = Math.max(256, loopEnd2 - loopStart2);
-        const halfSpan2 = Math.floor(loopSpan2 * 0.5);
-
-        const offsetSamples = Math.min(
-          Math.max(0, loopEnd1 - 2),
-          Math.floor(profile.sampleOffsetSec * (buf.sampleRate || sampleRate))
-        );
-        let readPos1 = offsetSamples;
-        let readPos2 = desk2Buf
-          ? Math.min(
-              Math.max(0, loopEnd2 - 2),
-              Math.floor(Math.max(0.09, profile.sampleOffsetSec) * (desk2Buf.sampleRate || sampleRate))
-            )
-          : 0;
-        let lpState0 = 0;
-        let lpState1 = 0;
-
-        const readCrossfadeSample = (
-          channel: Float32Array,
-          pos: number,
-          lStart: number,
-          lEnd: number,
-          lSpan: number,
-          hSpan: number
-        ): number => {
-          const maxIdx = channel.length - 2;
-          if (pos < lEnd || !isSustainingSample) {
-            const idx = Math.min(maxIdx, Math.max(0, Math.floor(pos)));
-            const frac = pos - Math.floor(pos);
-            return channel[idx] + (channel[idx + 1] - channel[idx]) * frac;
-          }
-          const rel = pos - lStart;
-          const posA = lStart + (((rel % lSpan) + lSpan) % lSpan);
-          const posB = lStart + ((((rel + hSpan) % lSpan) + lSpan) % lSpan);
-          const phaseA = (Math.PI * (posA - lStart)) / lSpan;
-          const wA = Math.sin(phaseA) * Math.sin(phaseA);
-          const wB = 1.0 - wA;
-
-          const idxA = Math.min(maxIdx, Math.max(0, Math.floor(posA)));
-          const fracA = posA - Math.floor(posA);
-          const valA = channel[idxA] + (channel[idxA + 1] - channel[idxA]) * fracA;
-
-          const idxB = Math.min(maxIdx, Math.max(0, Math.floor(posB)));
-          const fracB = posB - Math.floor(posB);
-          const valB = channel[idxB] + (channel[idxB + 1] - channel[idxB]) * fracB;
-
-          return valA * wA + valB * wB;
-        };
-
-        for (let i = 0; i < noteFrames; i++) {
-          const t = i / sampleRate;
-          let s0 = 0;
-          let s1 = 0;
-
-          if (!isSustainingSample && readPos1 >= loopInfo1.activeEnd) {
-            // Warm acoustic soundboard resonance tail when a percussive/plucked sample reaches its end before noteFrames
-            const tailSec = Math.max(0, (readPos1 - loopInfo1.activeEnd) / (buf.sampleRate || sampleRate));
-            const resDecay = Math.exp(-tailSec * 2.5) * 0.14;
-            const resWave =
-              0.7 * Math.sin(2 * Math.PI * item.freq * t) +
-              0.3 * Math.sin(4 * Math.PI * item.freq * t);
-            s0 = resWave * resDecay;
-            s1 = resWave * resDecay;
-          } else {
-            s0 =
-              readCrossfadeSample(ch0, readPos1, loopStart1, loopEnd1, loopSpan1, halfSpan1) *
-              loopInfo1.normGain;
-            s1 =
-              readCrossfadeSample(ch1, readPos1, loopStart1, loopEnd1, loopSpan1, halfSpan1) *
-              loopInfo1.normGain;
-          }
-
-          if (desk2Ch0 && desk2Ch1 && loopInfo2 && t >= 0.018 && (isSustainingSample || readPos2 < loopInfo2.activeEnd)) {
-            const d0 =
-              readCrossfadeSample(desk2Ch0, readPos2, loopStart2, loopEnd2, loopSpan2, halfSpan2) *
-              loopInfo2.normGain;
-            const d1 =
-              readCrossfadeSample(desk2Ch1, readPos2, loopStart2, loopEnd2, loopSpan2, halfSpan2) *
-              loopInfo2.normGain;
-            const desk2Fade = Math.min(1, (t - 0.018) / 0.045);
-            s0 = s0 * 0.72 + d0 * 0.45 * desk2Fade;
-            s1 = s1 * 0.68 + d1 * 0.48 * desk2Fade;
-          }
-
-          let env = 1.0;
-          let swellFactor = 1.0;
-          if (phys?.fp) {
-            env = t < 0.015 ? t / 0.015 : t < 0.075 ? 1.0 - ((t - 0.015) / 0.06) * 0.7 : 0.35;
-            if (t > item.durSec) {
-              const relProgress = Math.min(1, (t - item.durSec) / Math.max(0.001, releaseSec));
-              env *= Math.pow(1 - relProgress, 1.75);
-            }
-          } else if (hasSwell) {
-            if (t < attackSec) {
-              env = (t / attackSec) * item.startAmp;
-              swellFactor = item.startAmp;
-            } else if (t <= item.durSec) {
-              const swellProgress = (t - attackSec) / Math.max(0.001, item.durSec - attackSec);
-              env = item.startAmp + (item.endAmp - item.startAmp) * swellProgress;
-              swellFactor = env;
-            } else {
-              const relProgress = Math.min(1, (t - item.durSec) / Math.max(0.001, releaseSec));
-              env = item.endAmp * Math.pow(1 - relProgress, 1.75);
-              swellFactor = item.endAmp;
-            }
-          } else {
-            if (t < attackSec) {
-              env = t / attackSec;
-            } else if (t <= item.durSec) {
-              env = 1.0;
-            } else {
-              const relProgress = Math.min(1, (t - item.durSec) / Math.max(0.001, releaseSec));
-              env = Math.pow(1 - relProgress, 1.75);
-            }
-          }
-
-          const dynamicCutoffHz = Math.max(
-            900,
-            Math.min(7500, profile.filterCutoffHz * (hasSwell ? 0.65 + 0.55 * swellFactor : 1.0))
+          const entry = nonOrchEvents[nonOrchCursor++];
+          const item = entry.item;
+          const startFrame = entry.startFrame;
+          const isDrum = item.style === 'grid' || Boolean(item.gridKey);
+          const profile = this.getInstrumentArticulationProfile(
+            item.sfInstrument,
+            item.patch,
+            item.event.physics,
+            item.isPhraseContinuation,
+            item.noteIndexInTrack,
+            item.normalizedVelocity,
+            item.cutoffHzOverride
           );
-          const alpha = Math.min(0.85, (2 * Math.PI * dynamicCutoffHz) / sampleRate);
-          lpState0 += alpha * (s0 - lpState0);
-          lpState1 += alpha * (s1 - lpState1);
-
-          let modScalar = 1.0;
-          if (phys?.mordent && t >= 0.025 && t < 0.065) {
-            modScalar = Math.pow(2, 2 / 12);
-          } else if (phys?.trill && Math.floor(t / 0.065) % 2 === 1) {
-            modScalar = Math.pow(2, 2 / 12);
-          } else if ((phys?.vibrato || (isSustainingSample && item.durSec >= 0.45)) && t > 0.18) {
-            const vibRamp = Math.min(1.0, (t - 0.18) / 0.22);
-            const vibDepth = phys?.vibrato ? 0.0032 : 0.0016;
-            modScalar = 1.0 + Math.sin(2 * Math.PI * 5.4 * (t - 0.18)) * vibDepth * vibRamp;
-          }
-
-          readPos1 += rateRatio * modScalar;
-          if (desk2Buf && t >= 0.018) {
-            readPos2 += rateRatio2 * modScalar;
-          }
-
-          const gain = env * baseAmpScalar * 0.85;
-          targetL[startFrame + i] += lpState0 * gain * gainL;
-          targetR[startFrame + i] += lpState1 * gain * gainR;
-        }
-        applyItemFx(noteFrames);
-        continue;
-      }
-
-      if (
-        item.patch.includes('wavetable') ||
-        item.patch.includes('supersaw') ||
-        item.patch.includes('flutter')
-      ) {
-        const wtParams = WavetableEngine.resolveParams(
-          item.def,
-          item.event.physics,
-          item.cutoffHzOverride
-        );
-        WavetableEngine.renderNoteToStereoBuffer(
-          targetL,
-          targetR,
-          startFrame,
-          noteFrames,
-          sampleRate,
-          item.freq,
-          item.durSec,
-          item.amp,
-          item.pan,
-          wtParams,
-          item.swell,
-          item.startAmp,
-          item.endAmp,
-          item.event.physics
-        );
-        applyItemFx(noteFrames);
-        continue;
-      }
-
-      if (AbletonSynthSuite.isSupportedPatch(item.patch)) {
-        const synthParams = AbletonSynthSuite.resolveParams(
-          item.patch,
-          item.def,
-          item.event.physics,
-          item.cutoffHzOverride
-        );
-        AbletonSynthSuite.renderNoteToStereoBuffer(
-          targetL,
-          targetR,
-          startFrame,
-          noteFrames,
-          sampleRate,
-          item.freq,
-          item.durSec,
-          item.amp,
-          item.pan,
-          synthParams,
-          item.swell,
-          item.startAmp,
-          item.endAmp,
-          item.event.physics
-        );
-        applyItemFx(noteFrames);
-        continue;
-      }
-
-      if (
-        SamplerAndDrumRackEngine.isGranulatorPatch(item.patch) ||
-        SamplerAndDrumRackEngine.isSimplerTrack(item.style, item.patch, item.def)
-      ) {
-        SamplerAndDrumRackEngine.renderGranularOrSimplerNoteToStereo(
-          targetL,
-          targetR,
-          startFrame,
-          noteFrames,
-          sampleRate,
-          item.freq,
-          item.durSec,
-          item.amp,
-          item.pan,
-          item.def,
-          item.event,
-          item.swell,
-          item.startAmp,
-          item.endAmp
-        );
-        applyItemFx(noteFrames);
-        continue;
-      }
-
-      const instName = (item.sfInstrument || item.patch || '').toLowerCase();
-      const isSub = item.patch.includes('sub') || item.patch.includes('808') || item.freq < 110;
-      const isSustaining = isSustainingOrchestralInstrument(item.sfInstrument, item.patch);
-      const isStringFamily =
-        instName.includes('violin') ||
-        instName.includes('viola') ||
-        instName.includes('cello') ||
-        instName.includes('contrabass') ||
-        instName.includes('string');
-      const isBrassFamily =
-        instName.includes('horn') ||
-        instName.includes('trumpet') ||
-        instName.includes('trombone') ||
-        instName.includes('tuba') ||
-        instName.includes('brass');
-      const isWindFamily =
-        instName.includes('flute') ||
-        instName.includes('piccolo') ||
-        instName.includes('oboe') ||
-        instName.includes('clarinet') ||
-        instName.includes('bassoon');
-
-      const attackSec = Math.min(profile.attackSec, Math.max(0.01, item.durSec * 0.45));
-      const twoPiOverSr = (2 * Math.PI) / sampleRate;
-
-      const hasSwell = item.swell === 'crescendo' || item.swell === 'diminuendo';
-      const baseAmpScalar = hasSwell ? 1.0 : item.amp;
-      const phys = item.event.physics;
-      let ph1 = 0;
-      let ph2 = 0;
-      let ph3 = 0;
-      let lpState = 0;
-      const detuneRatio2 = item.isEnsembleSection ? 0.9979 : 1.0018;
-      const detuneRatio3 = item.isEnsembleSection ? 1.0023 : 0.9985;
-
-      // Acoustic body formant center frequency for realistic harmonic shaping
-      const formantCenterHz = isStringFamily
-        ? 950
-        : isBrassFamily
-        ? 1150
-        : isWindFamily
-        ? 1450
-        : 1800;
-
-      const hAmps = new Float32Array(9);
-      let maxHarmonic = 0;
-      const harmTable = !isSub && isSustaining ? new Float32Array(2048) : null;
-      if (!isSub && isSustaining && harmTable) {
-        for (let h = 1; h <= 8; h++) {
-          const hFreq = item.freq * h;
-          if (hFreq > 12000) break;
-          const formantDist = (hFreq - formantCenterHz) / formantCenterHz;
-          const formantGain = 1.0 + 0.65 * Math.exp(-formantDist * formantDist * 1.4);
-          const oddBoost = isWindFamily && h % 2 === 1 ? 1.2 : 1.0;
-          hAmps[h] = (1 / Math.pow(h, 1.15)) * formantGain * oddBoost;
-          maxHarmonic = h;
-        }
-        const twoPiOver2048 = (2 * Math.PI) / 2048;
-        for (let ti = 0; ti < 2048; ti++) {
-          const theta = ti * twoPiOver2048;
-          let sumH = 0;
-          for (let h = 1; h <= maxHarmonic; h++) {
-            sumH += hAmps[h] * Math.sin(theta * h);
-          }
-          harmTable[ti] = sumH * 0.48;
-        }
-      }
-      const radToTableIdx = 2048 / (2 * Math.PI);
-
-      for (let i = 0; i < noteFrames; i++) {
-        const t = i / sampleRate;
-        let env = 1.0;
-        let swellBrightness = 1.0;
-        if (phys?.fp) {
-          if (t < attackSec) {
-            env = t / attackSec;
-          } else if (t > 0.055) {
-            const relProgress = Math.min(1, Math.max(0, t - item.durSec) / Math.max(0.001, releaseSec));
-            env = 0.32 * Math.pow(1 - relProgress, 1.75);
-          }
-        } else if (hasSwell) {
-          if (t < attackSec) {
-            env = (t / attackSec) * item.startAmp;
-            swellBrightness = item.startAmp;
-          } else if (t <= item.durSec) {
-            const swellProgress = (t - attackSec) / Math.max(0.001, item.durSec - attackSec);
-            env = item.startAmp + (item.endAmp - item.startAmp) * swellProgress;
-            swellBrightness = env;
-          } else {
-            const relProgress = Math.min(1, (t - item.durSec) / Math.max(0.001, releaseSec));
-            env = item.endAmp * Math.pow(1 - relProgress, 1.75);
-            swellBrightness = item.endAmp;
-          }
-        } else {
-          if (t < attackSec) {
-            env = t / attackSec;
-          } else if (t <= item.durSec) {
-            const decayProgress = (t - attackSec) / Math.max(0.001, item.durSec - attackSec);
-            env = isSustaining
-              ? 1.0
-              : 0.55 + 0.45 * Math.exp(-decayProgress * 1.8);
-          } else {
-            const relProgress = Math.min(1, (t - item.durSec) / Math.max(0.001, releaseSec));
-            const sustainEnd = isSustaining ? 1.0 : 0.55;
-            env = sustainEnd * Math.pow(1 - relProgress, 1.75);
-          }
-        }
-
-        let instFreq = item.freq;
-        if (phys?.mordent && t >= 0.025 && t < 0.065) {
-          instFreq = item.freq * Math.pow(2, 2 / 12);
-        } else if (phys?.trill) {
-          const stepIndex = Math.floor(t / 0.065);
-          if (stepIndex % 2 === 1) {
-            instFreq = item.freq * Math.pow(2, 2 / 12);
-          }
-        }
-        if ((phys?.vibrato || isStringFamily || isWindFamily) && t > 0.12) {
-          const vibDepth = phys?.vibrato ? 0.0065 : 0.0028;
-          instFreq *= 1 + Math.sin(2 * Math.PI * 5.4 * t) * vibDepth;
-        }
-        if (phys?.mpe) {
-          const mpeEval = StudioAudioEngine.evaluateMpeAtNormalizedTime(
-            phys.mpe,
-            Math.min(1, t / Math.max(0.01, item.durSec))
+          const isStacc =
+            item.event.physics?.articulation === 'stacc' ||
+            item.event.physics?.articulation === 'staccato' ||
+            Boolean(item.event.physics?.pizz);
+          const releaseSec = isDrum
+            ? item.sfInstrument === 'timpani'
+              ? 1.15
+              : 0.18
+            : isStacc
+              ? 0.32
+              : Math.max(0.85, profile.releaseSec);
+          const noteFrames = Math.min(
+            totalFrames - startFrame,
+            Math.max(1, Math.floor((item.durSec + releaseSec) * sampleRate))
           );
-          if (mpeEval.bendSemitones !== 0) {
-            instFreq *= Math.pow(2, mpeEval.bendSemitones / 12);
+
+          const trackId = item.event.trackId || 'pno';
+          const isCont = !isDrum && this.isContinuousSynthItem(item);
+          const hasTrackFxOrRouting =
+            isCont ||
+            Boolean(item.def?.fxChain && item.def.fxChain.length > 0) ||
+            Boolean(item.def?.fx && Object.keys(item.def.fx).length > 0) ||
+            Boolean(item.def?.sends && Object.keys(item.def.sends).length > 0) ||
+            Boolean(item.def?.groupId || (item.def as any)?.group);
+
+          let dstStem = hasTrackFxOrRouting ? trackStems.get(trackId) : undefined;
+          if (hasTrackFxOrRouting && !dstStem) {
+            dstStem = {
+              left: new Float32Array(chunkFrames),
+              right: new Float32Array(chunkFrames),
+              def: item.def,
+              vocodedPerNote: false,
+            };
+            trackStems.set(trackId, dstStem);
+            workingBytes += dstStem.left.byteLength + dstStem.right.byteLength;
+            if (workingBytes > peakWorkingRamBytes) peakWorkingRamBytes = workingBytes;
           }
-          env *= mpeEval.pressureScalar;
-          swellBrightness *= 0.6 + 0.8 * mpeEval.slideNorm;
+
+          const { bufL, bufR, vocodedPerNote } = this.renderNonOrchestralNoteBuffer(
+            item,
+            noteFrames,
+            sampleRate,
+            tempoBpm,
+            isCont ? continuousVoiceSeed++ : 0,
+            hasTrackFxOrRouting,
+            fxStateStore
+          );
+          if (dstStem && vocodedPerNote) {
+            dstStem.vocodedPerNote = true;
+          }
+
+          const dstL = dstStem ? dstStem.left : nonOrchL;
+          const dstR = dstStem ? dstStem.right : nonOrchR;
+          const endFrame = startFrame + noteFrames;
+          const copyEnd = Math.min(chunkEnd, endFrame);
+          const dstBase = startFrame - chunkStart;
+          const n = Math.max(0, copyEnd - startFrame);
+          for (let k = 0; k < n; k++) {
+            dstL[dstBase + k] += bufL[k];
+            dstR[dstBase + k] += bufR[k];
+          }
+          if (endFrame > chunkEnd) {
+            activeOverflowNotes.push({
+              trackId: hasTrackFxOrRouting ? trackId : null,
+              bufL,
+              bufR,
+              startFrame,
+              endFrame,
+            });
+          }
         }
 
-        ph1 += instFreq * twoPiOverSr;
-        ph2 += instFreq * detuneRatio2 * twoPiOverSr;
-        ph3 += instFreq * detuneRatio3 * twoPiOverSr;
-
-        let wave = 0;
-        if (isSub) {
-          wave = Math.sin(ph1) * 0.8 + Math.sin(ph1 * 2) * 0.2;
-        } else if (isSustaining && harmTable) {
-          const idx1 = ((ph1 * radToTableIdx) | 0) & 2047;
-          const idx2 = ((ph2 * radToTableIdx) | 0) & 2047;
-          if (item.isEnsembleSection) {
-            const idx3 = ((ph3 * radToTableIdx) | 0) & 2047;
-            wave = 0.45 * harmTable[idx1] + 0.3 * harmTable[idx2] + 0.25 * harmTable[idx3];
-          } else {
-            wave = 0.65 * harmTable[idx1] + 0.35 * harmTable[idx2];
+        // Track-level FX (with stateful fxStateStore) + Return Sends
+        for (const [trackId, stem] of trackStems.entries()) {
+          ContinuousSynthEngine.applyTrackBassMonoCrossover(stem.left, stem.right, sampleRate, 120);
+          const rawTrackFx = AbletonAudioFxEngine.resolveActiveFxChain(stem.def, undefined);
+          const trackFxChain = stem.vocodedPerNote
+            ? rawTrackFx.filter((f) => f.type.toLowerCase() !== 'vocoder')
+            : rawTrackFx;
+          if (trackFxChain.length > 0) {
+            AbletonAudioFxEngine.applyFxChainToSlice(
+              stem.left,
+              stem.right,
+              0,
+              chunkLen,
+              sampleRate,
+              trackFxChain,
+              {
+                tempoBpm,
+                fxStateStore,
+                stateKeyPrefix: `track:${trackId}`,
+              }
+            );
           }
-        } else {
-          wave =
-            0.58 * Math.sin(ph1) +
-            0.24 * Math.sin(ph2 * 2) * Math.exp(-t * 2.2) +
-            0.12 * Math.sin(ph1 * 3) * Math.exp(-t * 3.8) +
-            0.06 * Math.sin(ph2 * 4) * Math.exp(-t * 5.5);
+
+          if (stem.def?.sends) {
+            for (const [retId, sendLvl] of Object.entries(stem.def.sends)) {
+              const retDef = returnDefsById.get(retId);
+              const lvl = Math.max(0, Math.min(1.5, Number(sendLvl) || 0));
+              if (retDef && lvl > 0.001 && !this.mutedTracks.has(retId)) {
+                let retStem = returnStems.get(retId);
+                if (!retStem) {
+                  retStem = {
+                    left: new Float32Array(chunkFrames),
+                    right: new Float32Array(chunkFrames),
+                    def: retDef,
+                  };
+                  returnStems.set(retId, retStem);
+                  workingBytes += retStem.left.byteLength + retStem.right.byteLength;
+                  if (workingBytes > peakWorkingRamBytes) peakWorkingRamBytes = workingBytes;
+                }
+                for (let i = 0; i < chunkLen; i++) {
+                  retStem.left[i] += stem.left[i] * lvl;
+                  retStem.right[i] += stem.right[i] * lvl;
+                }
+              }
+            }
+          }
+
+          for (let i = 0; i < chunkLen; i++) {
+            nonOrchL[i] += stem.left[i];
+            nonOrchR[i] += stem.right[i];
+          }
         }
 
-        const minCut = item.cutoffHzOverride !== undefined ? 80 : 950;
-        const maxCut = item.cutoffHzOverride !== undefined ? 14000 : 6800;
-        const dynCutoff = Math.max(minCut, Math.min(maxCut, profile.filterCutoffHz * swellBrightness));
-        const lpAlpha = Math.min(0.85, (2 * Math.PI * dynCutoff) / sampleRate);
-        lpState += lpAlpha * (wave - lpState);
+        for (const [retId, retStem] of returnStems.entries()) {
+          const retFxChain = AbletonAudioFxEngine.resolveActiveFxChain(retStem.def, undefined);
+          if (retFxChain.length > 0) {
+            AbletonAudioFxEngine.applyFxChainToSlice(
+              retStem.left,
+              retStem.right,
+              0,
+              chunkLen,
+              sampleRate,
+              retFxChain,
+              {
+                tempoBpm,
+                fxStateStore,
+                stateKeyPrefix: `return:${retId}`,
+              }
+            );
+          }
+          const retVol = this.trackVolumes.get(retStem.def.id) ?? retStem.def.volume ?? 0.85;
+          for (let i = 0; i < chunkLen; i++) {
+            nonOrchL[i] += retStem.left[i] * retVol;
+            nonOrchR[i] += retStem.right[i] * retVol;
+          }
+        }
 
-        const sample = lpState * env * baseAmpScalar * 0.88;
-        targetL[startFrame + i] += sample * gainL;
-        targetR[startFrame + i] += sample * gainR;
+        // Stateful 16 KiB circular ER Concertgebouw diffuser + DC blocker on non-orchestral stems ONLY
+        legacyDiffuser!.processChunk(nonOrchL, nonOrchR, chunkLen);
+        for (let i = 0; i < chunkLen; i++) {
+          const l = Number.isFinite(nonOrchL[i]) ? nonOrchL[i] : 0;
+          const yL = l - prevDcXL + R_DC * prevDcYL;
+          prevDcXL = l;
+          prevDcYL = yL;
+
+          const r = Number.isFinite(nonOrchR[i]) ? nonOrchR[i] : 0;
+          const yR = r - prevDcXR + R_DC * prevDcYR;
+          prevDcXR = r;
+          prevDcYR = yR;
+
+          masterL[i] += yL;
+          masterR[i] += yR;
+        }
       }
-      applyItemFx(noteFrames);
-    }
 
-    const returnDefsById = new Map<string, TrackDefinition>();
-    for (const d of score.defs) {
-      if (d.style === 'return') {
-        returnDefsById.set(d.id, d);
+      // Scrub any non-finite samples inline
+      for (let i = 0; i < chunkLen; i++) {
+        if (!Number.isFinite(masterL[i])) masterL[i] = 0;
+        if (!Number.isFinite(masterR[i])) masterR[i] = 0;
+      }
+
+      await onChunk(masterL, masterR, chunkLen, chunkStart, chunkIndex, totalChunks);
+      if (totalChunks > 4) {
+        await yieldCooperative();
       }
     }
-    const returnStems = new Map<string, { left: Float32Array; right: Float32Array; def: TrackDefinition }>();
-
-    for (const [, stem] of trackStems.entries()) {
-      ContinuousSynthEngine.applyTrackBassMonoCrossover(stem.left, stem.right, sampleRate, 120);
-      const rawTrackFx = AbletonAudioFxEngine.resolveActiveFxChain(stem.def, undefined);
-      const trackFxChain = stem.vocodedPerNote
-        ? rawTrackFx.filter((f) => f.type.toLowerCase() !== 'vocoder')
-        : rawTrackFx;
-      if (trackFxChain.length > 0) {
-        AbletonAudioFxEngine.applyFxChainToSlice(
-          stem.left,
-          stem.right,
-          0,
-          totalFrames,
-          sampleRate,
-          trackFxChain
-        );
+    } finally {
+      if (spessaProcessor) {
+        // Detach shared activeSpessaBank BEFORE destroy() so destroySoundBank() never wipes presets/samples [B6]
+        try {
+          spessaProcessor.soundBankManager.deleteSoundBank('offline_render', false);
+        } catch {
+          // Ignore if sound bank was not added
+        }
+        spessaProcessor.destroy();
       }
+    }
 
-      if (stem.def?.sends) {
-        for (const [retId, sendLvl] of Object.entries(stem.def.sends)) {
-          const retDef = returnDefsById.get(retId);
-          const lvl = Math.max(0, Math.min(1.5, Number(sendLvl) || 0));
-          if (retDef && lvl > 0.001 && !this.mutedTracks.has(retId)) {
-            let retStem = returnStems.get(retId);
-            if (!retStem) {
-              retStem = {
-                left: new Float32Array(totalFrames),
-                right: new Float32Array(totalFrames),
-                def: retDef,
-              };
-              returnStems.set(retId, retStem);
+    return {
+      sampleRate,
+      totalFrames,
+      totalSeconds,
+      totalQuarterBeats,
+      peakWorkingRamBytes,
+    };
+  }
+
+  /**
+   * Streaming Int16 WAV exporter with `< 150 MiB` peak RAM ceiling even on 42-minute symphonies.
+   * Uses `two_pass` p98 normalization for scores <= 180s (preserving legacy determinism) and
+   * single-pass soft-knee `peak_limited` streaming for long symphonies > 180s.
+   */
+  public async renderScoreToChunkedWav(
+    score: CompiledScore,
+    options: ChunkedExportOptions = {}
+  ): Promise<ChunkedWavResult> {
+    const sampleRate =
+      options.sampleRate && options.sampleRate > 0 ? Math.floor(options.sampleRate) : 44100;
+    const { totalSeconds, totalQuarterBeats } = this.calculateScoreDuration(score);
+    const reqMode = options.normalizationMode ?? 'auto';
+    const effectiveMode: 'two_pass' | 'peak_limited' | 'none' =
+      reqMode === 'auto' ? (totalSeconds <= 180 ? 'two_pass' : 'peak_limited') : reqMode;
+
+    let normGain = 1.0;
+    let peakLinear = 0.0;
+    let peakWorkingRamBytes = 0;
+
+    // For bounded short/medium scores (<= 24 MiB stereo Float32, ~68s @ 44.1kHz),
+    // retain chunk-sized Float32 slices (each <= 0.7 MiB, strictly << 4 MiB ceiling)
+    // during Pass 1 so Pass 2 normalizes directly into Int16 without re-rendering DSP twice.
+    const estimatedTotalFrames = Math.ceil(Math.max(2, totalSeconds + 3.4) * sampleRate);
+    const MAX_TWO_PASS_BUFFER_BYTES = 24 * 1024 * 1024;
+    const shouldBufferTwoPass =
+      effectiveMode === 'two_pass' && estimatedTotalFrames * 8 <= MAX_TWO_PASS_BUFFER_BYTES;
+    const bufferedChunks: Array<{ left: Float32Array; right: Float32Array; chunkLen: number } | null> =
+      [];
+    let bufferedBytes = 0;
+    let pass1MetaSummary: {
+      sampleRate: number;
+      totalFrames: number;
+      totalSeconds: number;
+      totalQuarterBeats: number;
+      peakWorkingRamBytes: number;
+    } | null = null;
+
+    if (effectiveMode === 'two_pass') {
+      const winStep = Math.max(1024, Math.floor(0.05 * sampleRate));
+      const winPeaks: number[] = [];
+      let maxPeak = 0;
+      const pass1Meta = await this.renderScoreInChunks(
+        score,
+        options,
+        (chunkL, chunkR, chunkLen, _chunkStart, chunkIdx, totalChunks) => {
+          for (let i = 0; i < chunkLen; i += winStep) {
+            const end = Math.min(chunkLen, i + winStep);
+            let wPeak = 0;
+            for (let j = i; j < end; j++) {
+              const m = Math.max(Math.abs(chunkL[j]), Math.abs(chunkR[j]));
+              if (m > wPeak) wPeak = m;
+              if (m > maxPeak) maxPeak = m;
             }
-            for (let i = 0; i < totalFrames; i++) {
-              retStem.left[i] += stem.left[i] * lvl;
-              retStem.right[i] += stem.right[i] * lvl;
-            }
+            if (wPeak > 0.001) winPeaks.push(wPeak);
           }
+          if (shouldBufferTwoPass) {
+            const copyL = new Float32Array(chunkLen);
+            const copyR = new Float32Array(chunkLen);
+            copyL.set(chunkL.subarray(0, chunkLen));
+            copyR.set(chunkR.subarray(0, chunkLen));
+            bufferedChunks.push({ left: copyL, right: copyR, chunkLen });
+            bufferedBytes += copyL.byteLength + copyR.byteLength;
+          }
+          options.onProgress?.({
+            percent: Math.round(((chunkIdx + 1) / Math.max(1, totalChunks)) * 45),
+            chunkIndex: chunkIdx,
+            totalChunks,
+            phase: 'pass1',
+          });
+        }
+      );
+      pass1MetaSummary = pass1Meta;
+      peakWorkingRamBytes = Math.max(
+        peakWorkingRamBytes,
+        pass1Meta.peakWorkingRamBytes + bufferedBytes
+      );
+      peakLinear = maxPeak;
+      let refPeak = maxPeak;
+      if (winPeaks.length >= 8) {
+        winPeaks.sort((a, b) => a - b);
+        const p98 = winPeaks[Math.min(winPeaks.length - 1, Math.floor(winPeaks.length * 0.98))];
+        if (p98 > 0.001 && maxPeak > p98 * 2.5) {
+          refPeak = p98 * 1.35;
         }
       }
+      normGain =
+        refPeak > 0.0001
+          ? (0.9 / refPeak) * Math.min(1.5, Math.max(0.5, this.masterVolumeScalar))
+          : 1.0;
+    } else if (effectiveMode === 'peak_limited') {
+      normGain = 0.85 * Math.min(1.5, Math.max(0.5, this.masterVolumeScalar));
+    }
+
+    const wavParts: BlobPart[] = [];
+    let reusedInt16: Int16Array | null = null;
+    let limEnv = 0.0;
+    const limAtkAlpha = 1.0 - Math.exp(-1.0 / Math.max(1, 0.001 * sampleRate));
+    const limRelAlpha = 1.0 - Math.exp(-1.0 / Math.max(1, 0.08 * sampleRate));
+
+    const encodeChunkToInt16 = async (
+      chunkL: Float32Array,
+      chunkR: Float32Array,
+      chunkLen: number,
+      chunkIdx: number,
+      totalChunks: number
+    ): Promise<void> => {
+      const neededSamples = chunkLen * 2;
+      let outI16: Int16Array;
+      if (options.onInt16Chunk) {
+        if (!reusedInt16 || reusedInt16.length < neededSamples) {
+          reusedInt16 = new Int16Array(neededSamples);
+        }
+        outI16 =
+          reusedInt16.length === neededSamples ? reusedInt16 : reusedInt16.subarray(0, neededSamples);
+      } else {
+        outI16 = new Int16Array(neededSamples);
+      }
+
+      for (let i = 0; i < chunkLen; i++) {
+        let sL = chunkL[i];
+        let sR = chunkR[i];
+        const absM = Math.max(Math.abs(sL), Math.abs(sR));
+        if (absM > peakLinear) peakLinear = absM;
+
+        if (effectiveMode === 'two_pass') {
+          sL = Math.tanh(sL * normGain);
+          sR = Math.tanh(sR * normGain);
+        } else if (effectiveMode === 'peak_limited') {
+          sL *= normGain;
+          sR *= normGain;
+          const pk = Math.max(Math.abs(sL), Math.abs(sR));
+          limEnv += (pk > limEnv ? limAtkAlpha : limRelAlpha) * (pk - limEnv);
+          const limGain = limEnv > 0.94 ? 0.94 / limEnv : 1.0;
+          sL = Math.tanh(sL * limGain);
+          sR = Math.tanh(sR * limGain);
+        } else {
+          sL = Math.max(-1, Math.min(1, sL));
+          sR = Math.max(-1, Math.min(1, sR));
+        }
+
+        outI16[i * 2] = sL < 0 ? Math.round(sL * 0x8000) : Math.round(sL * 0x7fff);
+        outI16[i * 2 + 1] = sR < 0 ? Math.round(sR * 0x8000) : Math.round(sR * 0x7fff);
+      }
+
+      if (options.onInt16Chunk) {
+        await options.onInt16Chunk(outI16, chunkIdx, totalChunks);
+      } else {
+        // Wrap each chunk immediately into a Blob so browsers can disk-page large WAVs [MGC-07]
+        wavParts.push(new Blob([new Uint8Array(outI16.buffer, outI16.byteOffset, outI16.byteLength)]));
+      }
+
+      const basePct = effectiveMode === 'two_pass' ? 45 : 0;
+      const spanPct = effectiveMode === 'two_pass' ? 55 : 100;
+      options.onProgress?.({
+        percent: Math.min(100, basePct + Math.round(((chunkIdx + 1) / Math.max(1, totalChunks)) * spanPct)),
+        chunkIndex: chunkIdx,
+        totalChunks,
+        phase: 'render',
+      });
+    };
+
+    let meta: {
+      sampleRate: number;
+      totalFrames: number;
+      totalSeconds: number;
+      totalQuarterBeats: number;
+      peakWorkingRamBytes: number;
+    };
+
+    if (shouldBufferTwoPass && pass1MetaSummary) {
+      const totalChunks = bufferedChunks.length;
+      for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
+        if (options.signal?.aborted) {
+          throw new Error('Offline export aborted.');
+        }
+        const entry = bufferedChunks[chunkIdx];
+        if (!entry) continue;
+        await encodeChunkToInt16(entry.left, entry.right, entry.chunkLen, chunkIdx, totalChunks);
+        bufferedChunks[chunkIdx] = null;
+      }
+      meta = pass1MetaSummary;
+    } else {
+      meta = await this.renderScoreInChunks(
+        score,
+        options,
+        async (chunkL, chunkR, chunkLen, _chunkStart, chunkIdx, totalChunks) => {
+          await encodeChunkToInt16(chunkL, chunkR, chunkLen, chunkIdx, totalChunks);
+        }
+      );
+    }
+
+    peakWorkingRamBytes = Math.max(peakWorkingRamBytes, meta.peakWorkingRamBytes);
+    const header = buildWavHeader(meta.totalFrames, meta.sampleRate, 2);
+    const blob = options.onInt16Chunk
+      ? new Blob([header], { type: 'audio/wav' })
+      : new Blob([header, ...wavParts], { type: 'audio/wav' });
+
+    options.onProgress?.({
+      percent: 100,
+      chunkIndex: Math.max(0, Math.ceil(meta.totalFrames / 128) - 1),
+      totalChunks: Math.max(1, Math.ceil(meta.totalFrames / 128)),
+      phase: 'done',
+    });
+
+    return {
+      blob,
+      sampleRate: meta.sampleRate,
+      totalFrames: meta.totalFrames,
+      totalSeconds,
+      totalQuarterBeats,
+      peakLinear,
+      normGainApplied: normGain,
+      peakWorkingRamBytes,
+    };
+  }
+
+  /**
+   * Synthesizes the multi-track score into stereo Float32 PCM buffers via the streaming
+   * `renderScoreInChunks` core (eliminating 12+ GiB full-length track/return/diffuser copies).
+   */
+  public async renderScoreToStereoPcm(
+    score: CompiledScore,
+    options?: Pick<ChunkedExportOptions, 'sampleRate' | 'normalizationMode' | 'chunkFrames' | 'signal'>
+  ): Promise<{
+    left: Float32Array;
+    right: Float32Array;
+    sampleRate: number;
+    totalSeconds: number;
+    totalQuarterBeats: number;
+  }> {
+    const sampleRate =
+      options?.sampleRate && options.sampleRate > 0 ? Math.floor(options.sampleRate) : 44100;
+    const { totalSeconds, totalQuarterBeats } = this.calculateScoreDuration(score);
+    const renderDuration = Math.max(2, totalSeconds + 3.4);
+    const totalFrames = Math.ceil(renderDuration * sampleRate);
+
+    const left = new Float32Array(totalFrames);
+    const right = new Float32Array(totalFrames);
+
+    await this.renderScoreInChunks(
+      score,
+      {
+        sampleRate,
+        chunkFrames: options?.chunkFrames,
+        signal: options?.signal,
+      },
+      (chunkL, chunkR, chunkLen, chunkStart) => {
+        left.set(chunkL.subarray(0, chunkLen), chunkStart);
+        right.set(chunkR.subarray(0, chunkLen), chunkStart);
+      }
+    );
+
+    if (options?.normalizationMode !== 'none') {
+      let maxPeak = 0;
+      const winStep = Math.max(1024, Math.floor(0.05 * sampleRate));
+      const winPeaks: number[] = [];
+      for (let i = 0; i < totalFrames; i += winStep) {
+        const end = Math.min(totalFrames, i + winStep);
+        let wPeak = 0;
+        for (let j = i; j < end; j++) {
+          const l = Number.isFinite(left[j]) ? left[j] : 0;
+          const r = Number.isFinite(right[j]) ? right[j] : 0;
+          left[j] = l;
+          right[j] = r;
+          const m = Math.max(Math.abs(l), Math.abs(r));
+          if (m > wPeak) wPeak = m;
+          if (m > maxPeak) maxPeak = m;
+        }
+        if (wPeak > 0.001) winPeaks.push(wPeak);
+      }
+
+      let refPeak = maxPeak;
+      if (winPeaks.length >= 8) {
+        winPeaks.sort((a, b) => a - b);
+        const p98 = winPeaks[Math.min(winPeaks.length - 1, Math.floor(winPeaks.length * 0.98))];
+        if (p98 > 0.001 && maxPeak > p98 * 2.5) {
+          refPeak = p98 * 1.35;
+        }
+      }
+
+      const normGain =
+        refPeak > 0.0001
+          ? (0.9 / refPeak) * Math.min(1.5, Math.max(0.5, this.masterVolumeScalar))
+          : 1.0;
 
       for (let i = 0; i < totalFrames; i++) {
-        left[i] += stem.left[i];
-        right[i] += stem.right[i];
+        left[i] = Math.tanh(left[i] * normGain);
+        right[i] = Math.tanh(right[i] * normGain);
       }
-    }
-
-    for (const [, retStem] of returnStems.entries()) {
-      const retFxChain = AbletonAudioFxEngine.resolveActiveFxChain(retStem.def, undefined);
-      if (retFxChain.length > 0) {
-        AbletonAudioFxEngine.applyFxChainToSlice(
-          retStem.left,
-          retStem.right,
-          0,
-          totalFrames,
-          sampleRate,
-          retFxChain
-        );
-      }
-      const retVol = this.trackVolumes.get(retStem.def.id) ?? retStem.def.volume ?? 0.85;
-      for (let i = 0; i < totalFrames; i++) {
-        left[i] += retStem.left[i] * retVol;
-        right[i] += retStem.right[i] * retVol;
-      }
-    }
-
-    // Apply rich 2.4-second Concertgebouw Hall Diffuser (6 parallel lowpass-damped combs + 2 series all-pass filters)
-    const dryL = new Float32Array(left);
-    const dryR = new Float32Array(right);
-
-    const combTimesSec = [0.0437, 0.0531, 0.0613, 0.0709, 0.0809, 0.0919];
-    const combGains = [0.88, 0.87, 0.86, 0.85, 0.84, 0.83];
-    const combLensL = combTimesSec.map((t) => Math.floor(t * sampleRate));
-    const combLensR = combTimesSec.map((t) => Math.floor((t + 0.0013) * sampleRate));
-    const combBufsL = combLensL.map((len) => new Float32Array(len));
-    const combBufsR = combLensR.map((len) => new Float32Array(len));
-    const combIdxL = new Int32Array(6);
-    const combIdxR = new Int32Array(6);
-    const combLpL = new Float32Array(6);
-    const combLpR = new Float32Array(6);
-
-    const ap1LenL = Math.floor(0.0113 * sampleRate);
-    const ap1LenR = Math.floor(0.0121 * sampleRate);
-    const ap2LenL = Math.floor(0.0037 * sampleRate);
-    const ap2LenR = Math.floor(0.0043 * sampleRate);
-    const ap1BufL = new Float32Array(ap1LenL);
-    const ap1BufR = new Float32Array(ap1LenR);
-    const ap2BufL = new Float32Array(ap2LenL);
-    const ap2BufR = new Float32Array(ap2LenR);
-    let ap1IdxL = 0;
-    let ap1IdxR = 0;
-    let ap2IdxL = 0;
-    let ap2IdxR = 0;
-
-    const er1 = Math.floor(0.019 * sampleRate);
-    const er2 = Math.floor(0.034 * sampleRate);
-
-    for (let i = 0; i < totalFrames; i++) {
-      const inL = dryL[i];
-      const inR = dryR[i];
-      const hallInL = inL * 0.75 + inR * 0.25;
-      const hallInR = inR * 0.75 + inL * 0.25;
-
-      let wetL = 0;
-      let wetR = 0;
-
-      for (let c = 0; c < 6; c++) {
-        const bufL = combBufsL[c];
-        const idxL = combIdxL[c];
-        const delayedL = bufL[idxL];
-        combLpL[c] = delayedL * 0.68 + combLpL[c] * 0.32;
-        bufL[idxL] = hallInL + combLpL[c] * combGains[c];
-        combIdxL[c] = idxL + 1 >= combLensL[c] ? 0 : idxL + 1;
-        wetL += delayedL;
-
-        const bufR = combBufsR[c];
-        const idxR = combIdxR[c];
-        const delayedR = bufR[idxR];
-        combLpR[c] = delayedR * 0.68 + combLpR[c] * 0.32;
-        bufR[idxR] = hallInR + combLpR[c] * combGains[c];
-        combIdxR[c] = idxR + 1 >= combLensR[c] ? 0 : idxR + 1;
-        wetR += delayedR;
-      }
-
-      wetL *= 0.16;
-      wetR *= 0.16;
-
-      // All-pass stage 1
-      const dAp1L = ap1BufL[ap1IdxL];
-      const outAp1L = -0.5 * wetL + dAp1L;
-      ap1BufL[ap1IdxL] = wetL + 0.5 * dAp1L;
-      if (++ap1IdxL >= ap1LenL) ap1IdxL = 0;
-
-      const dAp1R = ap1BufR[ap1IdxR];
-      const outAp1R = -0.5 * wetR + dAp1R;
-      ap1BufR[ap1IdxR] = wetR + 0.5 * dAp1R;
-      if (++ap1IdxR >= ap1LenR) ap1IdxR = 0;
-
-      // All-pass stage 2
-      const dAp2L = ap2BufL[ap2IdxL];
-      const outAp2L = -0.5 * outAp1L + dAp2L;
-      ap2BufL[ap2IdxL] = outAp1L + 0.5 * dAp2L;
-      if (++ap2IdxL >= ap2LenL) ap2IdxL = 0;
-
-      const dAp2R = ap2BufR[ap2IdxR];
-      const outAp2R = -0.5 * outAp1R + dAp2R;
-      ap2BufR[ap2IdxR] = outAp1R + 0.5 * dAp2R;
-      if (++ap2IdxR >= ap2LenR) ap2IdxR = 0;
-
-      const earlyL = (i >= er1 ? dryR[i - er1] * 0.09 : 0) + (i >= er2 ? dryL[i - er2] * 0.07 : 0);
-      const earlyR = (i >= er1 ? dryL[i - er1] * 0.09 : 0) + (i >= er2 ? dryR[i - er2] * 0.07 : 0);
-
-      left[i] = inL + earlyL + outAp2L * 0.34;
-      right[i] = inR + earlyR + outAp2R * 0.34;
-    }
-
-    // 1st-order DC blocker (R=0.998 => ~14 Hz cutoff at 44.1kHz):
-    // Eliminates lingering DC offset across all summed stems before peak-normalizing
-    const R_dc = 0.998;
-    let prevDcXL = 0, prevDcYL = 0, prevDcXR = 0, prevDcYR = 0;
-    for (let i = 0; i < totalFrames; i++) {
-      const l = left[i];
-      const yL = l - prevDcXL + R_dc * prevDcYL;
-      prevDcXL = l;
-      prevDcYL = yL;
-      left[i] = yL;
-
-      const r = right[i];
-      const yR = r - prevDcXR + R_dc * prevDcYR;
-      prevDcXR = r;
-      prevDcYR = yR;
-      right[i] = yR;
-    }
-
-    // Peak-normalize the rendered stereo mix to 0.90 (-0.9 dBFS) with transient spike protection
-    let maxPeak = 0;
-    const winStep = Math.max(1024, Math.floor(0.05 * sampleRate));
-    const winPeaks: number[] = [];
-    for (let i = 0; i < totalFrames; i += winStep) {
-      const end = Math.min(totalFrames, i + winStep);
-      let wPeak = 0;
-      for (let j = i; j < end; j++) {
-        const l = Number.isFinite(left[j]) ? left[j] : 0;
-        const r = Number.isFinite(right[j]) ? right[j] : 0;
-        left[j] = l;
-        right[j] = r;
-        const m = Math.max(Math.abs(l), Math.abs(r));
-        if (m > wPeak) wPeak = m;
-        if (m > maxPeak) maxPeak = m;
-      }
-      if (wPeak > 0.001) winPeaks.push(wPeak);
-    }
-
-    let refPeak = maxPeak;
-    if (winPeaks.length >= 8) {
-      winPeaks.sort((a, b) => a - b);
-      const p98 = winPeaks[Math.min(winPeaks.length - 1, Math.floor(winPeaks.length * 0.98))];
-      if (p98 > 0.001 && maxPeak > p98 * 2.5) {
-        refPeak = p98 * 1.35;
-      }
-    }
-
-    const normGain =
-      refPeak > 0.0001
-        ? (0.90 / refPeak) * Math.min(1.5, Math.max(0.5, this.masterVolumeScalar))
-        : 1.0;
-
-    for (let i = 0; i < totalFrames; i++) {
-      left[i] = Math.tanh(left[i] * normGain);
-      right[i] = Math.tanh(right[i] * normGain);
     }
 
     return {
@@ -5529,49 +7684,8 @@ export class StudioAudioEngine {
     };
   }
 
-  public async exportWavBlob(score: CompiledScore): Promise<Blob> {
-    const { left, right, sampleRate } = await this.renderScoreToStereoPcm(score);
-    return this.channelsToWavBlob(left, right, sampleRate);
-  }
-
-  private channelsToWavBlob(left: Float32Array, right: Float32Array, sampleRate: number): Blob {
-    const numCh = 2;
-    const numFrames = left.length;
-    const bytesPerSample = 2;
-    const blockAlign = numCh * bytesPerSample;
-    const dataBytes = numFrames * blockAlign;
-    const arrayBuffer = new ArrayBuffer(44 + dataBytes);
-    const view = new DataView(arrayBuffer);
-
-    const writeStr = (offset: number, str: string) => {
-      for (let i = 0; i < str.length; i++) {
-        view.setUint8(offset + i, str.charCodeAt(i));
-      }
-    };
-
-    writeStr(0, 'RIFF');
-    view.setUint32(4, 36 + dataBytes, true);
-    writeStr(8, 'WAVE');
-    writeStr(12, 'fmt ');
-    view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true);
-    view.setUint16(22, numCh, true);
-    view.setUint32(24, sampleRate, true);
-    view.setUint32(28, sampleRate * blockAlign, true);
-    view.setUint16(32, blockAlign, true);
-    view.setUint16(34, 16, true);
-    writeStr(36, 'data');
-    view.setUint32(40, dataBytes, true);
-
-    let offset = 44;
-    for (let i = 0; i < numFrames; i++) {
-      const sL = Math.max(-1, Math.min(1, left[i]));
-      const sR = Math.max(-1, Math.min(1, right[i]));
-      view.setInt16(offset, sL < 0 ? sL * 0x8000 : sL * 0x7fff, true);
-      view.setInt16(offset + 2, sR < 0 ? sR * 0x8000 : sR * 0x7fff, true);
-      offset += 4;
-    }
-
-    return new Blob([arrayBuffer], { type: 'audio/wav' });
+  public async exportWavBlob(score: CompiledScore, options?: ChunkedExportOptions): Promise<Blob> {
+    const result = await this.renderScoreToChunkedWav(score, options);
+    return result.blob;
   }
 }

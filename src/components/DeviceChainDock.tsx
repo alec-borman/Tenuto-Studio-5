@@ -1,13 +1,106 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { CompiledScore, TrackDefinition } from '../parser/DocumentParser';
 import { AbletonSynthSuite } from '../audio/synths/AbletonSynthSuite';
+import {
+  normalizeOrchestralTier,
+  normalizeSeatingPreset,
+  type OrchestralTelemetrySnapshot,
+  type OrchestralTier,
+  type ResolvedOrchestralTier,
+  type SeatingPreset,
+} from '../audio/orchestra/types';
+
+export type DeviceSoundFontTierChoice = OrchestralTier;
+export type DeviceSeatingToggleValue = SeatingPreset;
+
+export interface LoadedSoundFontSummary {
+  id: string;
+  name: string;
+  format: 'sf2' | 'sf3';
+  byteLength: number;
+  presetCount: number;
+  source: 'builtin' | 'file' | 'url' | 'buffer';
+}
+
+export type DeviceTelemetryInput = OrchestralTelemetrySnapshot & {
+  sampleRamMiB?: number;
+  sampleRamCapMiB?: number;
+};
+
+export function toDeviceTierChoice(tier?: string): DeviceSoundFontTierChoice {
+  return normalizeOrchestralTier(tier);
+}
+
+export function toCanonicalOrchestralTier(choice: string): OrchestralTier {
+  return normalizeOrchestralTier(choice);
+}
+
+function resolveDisplayTier(
+  tierInput: string | undefined,
+  hasLoadedBank: boolean
+): ResolvedOrchestralTier {
+  const norm = normalizeOrchestralTier(tierInput);
+  if (norm === 'spessasynth') return 'spessasynth';
+  if (norm === 'procedural') return 'procedural';
+  if (norm === 'sfz') return 'sfz';
+  return hasLoadedBank ? 'spessasynth' : 'sfz';
+}
+
+function getTierBadgeMeta(tier: ResolvedOrchestralTier): { label: string; className: string } {
+  switch (tier) {
+    case 'spessasynth':
+      return {
+        label: 'T1 • SpessaSynth',
+        className: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
+      };
+    case 'procedural':
+      return {
+        label: 'T3 • Acoustics DSP',
+        className: 'bg-purple-500/20 text-purple-300 border-purple-500/40',
+      };
+    case 'sfz':
+    default:
+      return {
+        label: 'T2 • SFZ Samples',
+        className: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40',
+      };
+  }
+}
 
 export interface DeviceChainDockProps {
   score: CompiledScore | null;
   selectedTrackId?: string | null;
   onSelectTrack?: (trackId: string) => void;
   onUpdateAST: (payload: any) => void;
+  // v5.7.2 optional orchestral engine controls
+  isActive?: boolean;
+  soundFontTier?: DeviceSoundFontTierChoice | string;
+  onSoundFontTierChange?: (tier: DeviceSoundFontTierChoice) => void;
+  seatingPreset?: SeatingPreset | string;
+  onSeatingPresetChange?: (preset: DeviceSeatingToggleValue) => void;
+  loadedSoundBank?: LoadedSoundFontSummary | null;
+  soundFontUploadError?: string | null;
+  isUploadingSoundFont?: boolean;
+  onUploadSoundFont?: (file: File) => void | Promise<void>;
+  onClearSoundFont?: () => void;
+  getOrchestralTelemetry?: () => DeviceTelemetryInput;
+  telemetry?: DeviceTelemetryInput;
 }
+
+const FALLBACK_TRACKS: TrackDefinition[] = [
+  {
+    id: 'pno',
+    name: 'Grand Piano',
+    style: 'standard',
+    patch: 'salamander_grand',
+    volume: 100,
+    pan: 0,
+    fx: [],
+    fxChain: [],
+  },
+];
+
+const DEFAULT_RAM_CAP_MIB = 72;
 
 const PATCH_CATALOG = [
   {
@@ -227,30 +320,150 @@ function renderDeviceDspCurvePath(fxType: string, params: Record<string, any>): 
   return `M 4 34 L 14 6 Q 55 24, 156 35`;
 }
 
-export default function DeviceChainDock({
+const ALL_CATALOG_PATCHES = new Set<string>(PATCH_CATALOG.flatMap((grp) => grp.options));
+
+interface OrchestralTelemetryStripProps {
+  isActive: boolean;
+  getOrchestralTelemetry?: () => DeviceTelemetryInput;
+  staticTelemetry?: DeviceTelemetryInput;
+  fallbackTier: ResolvedOrchestralTier;
+  fallbackSeating: SeatingPreset;
+  refreshKey?: string;
+  onActiveTierSample?: (tier: ResolvedOrchestralTier) => void;
+}
+
+const OrchestralTelemetryStrip = React.memo(function OrchestralTelemetryStrip({
+  isActive,
+  getOrchestralTelemetry,
+  staticTelemetry,
+  fallbackTier,
+  fallbackSeating,
+  refreshKey,
+  onActiveTierSample,
+}: OrchestralTelemetryStripProps) {
+  const [polled, setPolled] = useState<DeviceTelemetryInput | null>(() => {
+    if (staticTelemetry) return staticTelemetry;
+    if (isActive && getOrchestralTelemetry) {
+      try {
+        return getOrchestralTelemetry();
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  });
+
+  useEffect(() => {
+    if (staticTelemetry) {
+      setPolled(staticTelemetry);
+      return;
+    }
+    if (!isActive || !getOrchestralTelemetry) return;
+
+    const sample = () => {
+      try {
+        const next = getOrchestralTelemetry();
+        setPolled(next);
+        if (next?.activeTier) {
+          onActiveTierSample?.(next.activeTier);
+        }
+      } catch {
+        // Ignore telemetry read failure
+      }
+    };
+
+    sample();
+    const timer = setInterval(sample, 500);
+    return () => clearInterval(timer);
+  }, [isActive, getOrchestralTelemetry, staticTelemetry, refreshKey, onActiveTierSample]);
+
+  const snap = staticTelemetry || polled;
+  const activeVoices = snap?.activeVoices ?? 0;
+  const maxVoices = Math.max(1, snap?.maxVoices ?? 96);
+  const sampleRamMiB =
+    typeof snap?.sampleRamMiB === 'number'
+      ? snap.sampleRamMiB
+      : ((snap?.sfzCacheRamBytes ?? 0) + (snap?.soundfontRamBytes ?? 0)) / (1024 * 1024);
+  const sampleRamCapMiB = Math.max(1, snap?.sampleRamCapMiB ?? DEFAULT_RAM_CAP_MIB);
+  const voicePct = Math.min(100, (activeVoices / maxVoices) * 100);
+  const ramPct = Math.min(100, (sampleRamMiB / sampleRamCapMiB) * 100);
+  const ramBarColor =
+    ramPct >= 90 ? 'bg-rose-500' : ramPct >= 75 ? 'bg-amber-400' : 'bg-cyan-400';
+
+  return (
+    <div
+      data-testid="orchestral-telemetry-strip"
+      className="bg-slate-900/90 border border-slate-800 rounded p-1.5 flex flex-col gap-1"
+      title={`Tier: ${snap?.activeTier ?? fallbackTier} • Seating: ${snap?.seating ?? fallbackSeating}`}
+    >
+      <div>
+        <div
+          data-testid="orchestral-voices-telemetry"
+          className="flex items-center justify-between text-[9px] text-slate-300"
+        >
+          <span>Voices: {activeVoices} / {maxVoices}</span>
+          <span className="text-emerald-400">{Math.round(voicePct)}%</span>
+        </div>
+        <div className="w-full h-1 bg-slate-950 rounded overflow-hidden mt-0.5">
+          <div
+            className="h-full bg-emerald-400 transition-all duration-150"
+            style={{ width: `${voicePct}%` }}
+          />
+        </div>
+      </div>
+
+      <div>
+        <div
+          data-testid="orchestral-ram-telemetry"
+          className="flex items-center justify-between text-[9px] text-slate-300"
+        >
+          <span>
+            RAM: {sampleRamMiB.toFixed(1)} / {sampleRamCapMiB.toFixed(0)} MiB
+          </span>
+          <span className="text-cyan-300">{Math.round(ramPct)}%</span>
+        </div>
+        <div className="w-full h-1 bg-slate-950 rounded overflow-hidden mt-0.5">
+          <div
+            className={`h-full ${ramBarColor} transition-all duration-150`}
+            style={{ width: `${ramPct}%` }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+});
+
+const DeviceChainDock = React.memo(function DeviceChainDock({
   score,
   selectedTrackId,
   onSelectTrack,
   onUpdateAST,
+  isActive = true,
+  soundFontTier,
+  onSoundFontTierChange,
+  seatingPreset,
+  onSeatingPresetChange,
+  loadedSoundBank = null,
+  soundFontUploadError = null,
+  isUploadingSoundFont = false,
+  onUploadSoundFont,
+  onClearSoundFont,
+  getOrchestralTelemetry,
+  telemetry,
 }: DeviceChainDockProps) {
-  const tracks: TrackDefinition[] = score?.defs?.length
-    ? score.defs
-    : [
-        {
-          id: 'pno',
-          name: 'Grand Piano',
-          style: 'standard',
-          patch: 'salamander_grand',
-          volume: 100,
-          pan: 0,
-          fx: [],
-          fxChain: [],
-        },
-      ];
+  const tracks: TrackDefinition[] = useMemo(
+    () => (score?.defs?.length ? score.defs : FALLBACK_TRACKS),
+    [score?.defs]
+  );
 
   const [activeTrackId, setActiveTrackId] = useState<string>(
     selectedTrackId || tracks[0]?.id || 'pno'
   );
+  const [liveTelemetryTierState, setLiveTelemetryTierState] = useState<{
+    key: string;
+    tier: ResolvedOrchestralTier;
+  } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (selectedTrackId && tracks.some((t) => t.id === selectedTrackId)) {
@@ -262,6 +475,64 @@ export default function DeviceChainDock({
 
   const activeTrack = tracks.find((t) => t.id === activeTrackId) || tracks[0];
   const engineSpec = AbletonSynthSuite.getEngineDisplaySpec(activeTrack.patch);
+  const activePatch = activeTrack.patch || 'salamander_grand';
+  const hasCustomPatch = !ALL_CATALOG_PATCHES.has(activePatch);
+
+  const normalizedTierChoice = toDeviceTierChoice(soundFontTier ?? score?.meta?.soundfontTier);
+  const normalizedSeating = normalizeSeatingPreset(seatingPreset ?? score?.meta?.seating);
+  const tierSyncKey = `${normalizedTierChoice}|${loadedSoundBank?.id ?? ''}|${loadedSoundBank?.name ?? ''}`;
+  const matchedLiveTier =
+    liveTelemetryTierState && liveTelemetryTierState.key === tierSyncKey
+      ? liveTelemetryTierState.tier
+      : null;
+  const resolvedBadgeTier: ResolvedOrchestralTier =
+    telemetry?.activeTier ??
+    matchedLiveTier ??
+    resolveDisplayTier(normalizedTierChoice, Boolean(loadedSoundBank));
+  const tierBadge = getTierBadgeMeta(resolvedBadgeTier);
+
+  const handleActiveTierSample = useCallback(
+    (tier: ResolvedOrchestralTier) => {
+      setLiveTelemetryTierState((prev) =>
+        prev && prev.key === tierSyncKey && prev.tier === tier
+          ? prev
+          : { key: tierSyncKey, tier }
+      );
+    },
+    [tierSyncKey]
+  );
+
+  const handleTierChange = (nextChoice: DeviceSoundFontTierChoice) => {
+    if (onSoundFontTierChange) {
+      onSoundFontTierChange(nextChoice);
+    } else {
+      onUpdateAST({
+        mutationType: 'META_UPDATE',
+        metaKey: 'soundfont_tier',
+        metaValue: toCanonicalOrchestralTier(nextChoice),
+      });
+    }
+  };
+
+  const handleSeatingSelect = (preset: DeviceSeatingToggleValue) => {
+    if (onSeatingPresetChange) {
+      onSeatingPresetChange(preset);
+    } else {
+      onUpdateAST({
+        mutationType: 'META_UPDATE',
+        metaKey: 'seating',
+        metaValue: preset,
+      });
+    }
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      onUploadSoundFont?.(file);
+    }
+    e.target.value = '';
+  };
 
   const fxChainItems =
     activeTrack?.fxChain && activeTrack.fxChain.length > 0
@@ -337,7 +608,7 @@ export default function DeviceChainDock({
             <select
               id={`device-patch-select-${activeTrack.id}`}
               aria-label={`Patch for ${activeTrack.id}`}
-              value={activeTrack.patch || 'salamander_grand'}
+              value={activePatch}
               onChange={(e) =>
                 onUpdateAST({
                   trackId: activeTrack.id,
@@ -347,6 +618,7 @@ export default function DeviceChainDock({
               }
               className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-emerald-300 outline-none focus:border-blue-500 cursor-pointer mb-1.5"
             >
+              {hasCustomPatch && <option value={activePatch}>{activePatch}</option>}
               {PATCH_CATALOG.map((grp) => (
                 <optgroup key={grp.group} label={grp.group}>
                   {grp.options.map((opt) => (
@@ -426,6 +698,153 @@ export default function DeviceChainDock({
               </div>
             </div>
           </div>
+        </div>
+
+        {/* Card 1B: Three-Tier Orchestral Sound Engine, SF2/SF3 Loader, Seating & Live Telemetry */}
+        <div
+          data-testid="orchestral-engine-card"
+          className="w-72 bg-slate-950 border border-slate-800 rounded-md p-2.5 flex flex-col justify-between shrink-0 shadow-md"
+        >
+          <div>
+            <div className="flex items-center justify-between gap-1 pb-1.5 mb-1.5 border-b border-slate-800">
+              <span className="text-[10px] font-bold uppercase text-slate-300 tracking-wider">
+                Orchestral Engine
+              </span>
+              <span
+                data-testid="orchestral-tier-badge"
+                className={`text-[9px] font-bold px-1.5 py-0.5 rounded border whitespace-nowrap ${tierBadge.className}`}
+              >
+                {tierBadge.label}
+              </span>
+            </div>
+
+            <label
+              htmlFor="device-soundfont-tier-select"
+              className="block text-[9px] text-slate-400 mb-0.5"
+            >
+              SoundFont Engine Tier
+            </label>
+            <select
+              id="device-soundfont-tier-select"
+              data-testid="device-soundfont-tier-select"
+              aria-label="SoundFont Engine Tier"
+              value={normalizedTierChoice}
+              onChange={(e) => handleTierChange(e.target.value as DeviceSoundFontTierChoice)}
+              className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] text-sky-300 outline-none focus:border-blue-500 cursor-pointer mb-1.5"
+            >
+              <option value="auto">Auto (3-Tier Hybrid)</option>
+              <option value="spessasynth">Tier 1: SpessaSynth (.sf2/.sf3)</option>
+              <option value="sfz">Tier 2: SFZ Orchestral Samples</option>
+              <option value="procedural">Tier 3: Acoustics DSP Fallback</option>
+            </select>
+
+            <div className="mb-1.5">
+              <span className="block text-[9px] text-slate-400 mb-0.5">
+                Orchestral Seating Preset
+              </span>
+              <div
+                role="group"
+                aria-label="Orchestral Seating Preset"
+                data-testid="seating-preset-toggle"
+                className="grid grid-cols-2 gap-1"
+              >
+                <button
+                  type="button"
+                  data-testid="seating-preset-american"
+                  aria-label="American Seating Preset"
+                  aria-pressed={normalizedSeating === 'american'}
+                  onClick={() => handleSeatingSelect('american')}
+                  className={`px-2 py-0.5 rounded border text-[10px] font-bold cursor-pointer transition-colors ${
+                    normalizedSeating === 'american'
+                      ? 'bg-emerald-600/30 border-emerald-500 text-emerald-200'
+                      : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  American
+                </button>
+                <button
+                  type="button"
+                  data-testid="seating-preset-european"
+                  aria-label="European Seating Preset"
+                  aria-pressed={normalizedSeating === 'european'}
+                  onClick={() => handleSeatingSelect('european')}
+                  className={`px-2 py-0.5 rounded border text-[10px] font-bold cursor-pointer transition-colors ${
+                    normalizedSeating === 'european'
+                      ? 'bg-violet-600/30 border-violet-500 text-violet-200'
+                      : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  European
+                </button>
+              </div>
+            </div>
+
+            <div className="mb-1.5">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".sf2,.sf3"
+                data-testid="sf2-file-upload-input"
+                aria-label="Upload SoundFont SF2 or SF3 File"
+                className="sr-only"
+                onChange={handleFileChange}
+              />
+              <button
+                type="button"
+                data-testid="sf2-upload-btn"
+                aria-label="Load Local SF2 or SF3 SoundFont"
+                disabled={isUploadingSoundFont}
+                onClick={() => fileInputRef.current?.click()}
+                className="w-full px-2 py-1 rounded bg-slate-900 hover:bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-bold cursor-pointer transition-colors disabled:opacity-50"
+              >
+                {isUploadingSoundFont ? '⏳ Loading SF2/SF3...' : '⬆ Load .sf2 / .sf3'}
+              </button>
+
+              {loadedSoundBank && (
+                <div
+                  data-testid="sf2-loaded-bank-badge"
+                  className="mt-1 flex items-center justify-between gap-1 bg-amber-500/10 border border-amber-500/30 rounded px-1.5 py-0.5 text-[9px] text-amber-200"
+                >
+                  <span className="truncate">
+                    {loadedSoundBank.name} ({loadedSoundBank.format.toUpperCase()} •{' '}
+                    {(loadedSoundBank.byteLength / (1024 * 1024)).toFixed(1)} MiB •{' '}
+                    {loadedSoundBank.presetCount} presets)
+                  </span>
+                  {onClearSoundFont && (
+                    <button
+                      type="button"
+                      data-testid="sf2-clear-btn"
+                      aria-label="Unload Custom SoundFont"
+                      onClick={onClearSoundFont}
+                      className="text-amber-300 hover:text-rose-400 font-bold px-1 cursor-pointer shrink-0"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {soundFontUploadError && (
+                <div
+                  data-testid="sf2-upload-error"
+                  className="mt-1 text-[9px] text-rose-400 bg-rose-950/50 border border-rose-500/40 rounded px-1.5 py-0.5 truncate"
+                  title={soundFontUploadError}
+                >
+                  {soundFontUploadError}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <OrchestralTelemetryStrip
+            isActive={isActive}
+            getOrchestralTelemetry={getOrchestralTelemetry}
+            staticTelemetry={telemetry}
+            fallbackTier={resolvedBadgeTier}
+            fallbackSeating={normalizedSeating}
+            refreshKey={tierSyncKey}
+            onActiveTierSample={handleActiveTierSample}
+          />
         </div>
 
         {/* Card 2: 8-Macro Rack Controls + Macro Variations (`macros=@{...}`) */}
@@ -656,4 +1075,6 @@ export default function DeviceChainDock({
       </div>
     </div>
   );
-}
+});
+
+export default DeviceChainDock;

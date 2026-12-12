@@ -1,5 +1,5 @@
 # The Definitive Guide to Music Creation in Tenuto Studio 5 (`.ten`)
-### Complete Grammar Specification, Multi-Engine Synthesis Physics, Compositional Theory & Studio Engineering Manual (`v5.7.0`)
+### Complete Grammar Specification, Multi-Engine Synthesis Physics, Three-Tier Orchestral Acoustics & Studio Engineering Manual (`v5.7.2`)
 
 > **Self-Contained Reference:** This manual contains the complete **Tenuto 6.0 (`.ten`)** formal grammar, compiler rules, 6-family instrument & patch catalog (`synth`, `sc:*`, `mi:*`, `daisy:*`, `stk:*`, `sp:*`, and 128 GM HD SoundFonts), continuous synthesizer & physical-modeling modifiers, Strudel pattern combinators, 42+ studio, Dubstep & mastering DSP effects, Dual-Domain Non-Measure Music containers (`flow`, `timeline`, `loop`, `box`, `cue`), psychoacoustic voicing laws, and ready-to-run stylistic blueprints. A human composer or AI agent reading **only this document** has 100% of the knowledge required to write studio-mastered, multi-track `.ten` compositions from scratch.
 
@@ -18,15 +18,15 @@
 9. [Continuous Synthesizer, Eurorack, Waveguide & UGen Modifiers](#9-continuous-synthesizer-eurorack-waveguide--ugen-modifiers)
 10. [Harmonic Architecture: Voicing Physics, Parallel Planing & Negative Harmony](#10-harmonic-architecture-voicing-physics-parallel-planing--negative-harmony)
 11. [Sequenced, Generative & 3D Gestural Paradigms (`.ratchet`, `.eoc_cycle`, `.lpg`, MPE)](#11-sequenced-generative--3d-gestural-paradigms-ratchet-eoc_cycle-lpg-mpe)
-12. [38 Studio Audio Effects, Mastering Outboard & Z-Axis Automation (`.fx`, `.automate`)](#12-38-studio-audio-effects-mastering-outboard--z-axis-automation-fx-automate)
-13. [Six Complete Stylistic Blueprints (With Ready-to-Run `.ten` Code)](#13-six-complete-stylistic-blueprints-with-ready-to-run-ten-code)
+12. [42+ Studio Audio Effects, Mastering Outboard & Z-Axis Automation (`.fx`, `.automate`)](#12-42-studio-audio-effects-mastering-outboard--z-axis-automation-fx-automate)
+13. [Nine Complete Stylistic Blueprints (With Ready-to-Run `.ten` Code)](#13-nine-complete-stylistic-blueprints-with-ready-to-run-ten-code)
 14. [Pre-Flight Compiler Checklist & Master AI Composer Prompt](#14-pre-flight-compiler-checklist--master-ai-composer-prompt)
 
 ---
 
 ## 1. The Ontological Shift: Sound Design as Composition
 
-In traditional acoustic notation, instrument luthiery and musical composition are separated: a composer writes pitches and rhythms assuming a fixed harmonic overtone spectrum. In **Tenuto Studio 5 (`v5.7.0`)**, that boundary dissolves. Because `.ten` code simultaneously declares the **acoustic physics of the signal path** and the **musical score**, a single held note or chord with evolving intra-note modulation carries the structural weight of an entire orchestral phrase.
+In traditional acoustic notation, instrument luthiery and musical composition are separated: a composer writes pitches and rhythms assuming a fixed harmonic overtone spectrum. In **Tenuto Studio 5 (`v5.7.2`)**, that boundary dissolves. Because `.ten` code simultaneously declares the **acoustic physics of the signal path** and the **musical score**, a single held note or chord with evolving intra-note modulation carries the structural weight of an entire orchestral phrase.
 
 ### The Three Laws of Tenuto Synthesis Composition
 
@@ -364,7 +364,13 @@ To guarantee that `measure 1`, `measure 2`, ..., `measure N` align 1-to-1 across
 | `.pizz`, `.ped`, `.arp` & `.fermata` | Expression | Plucked string (`.pizz`), damper sustain (`.ped`), bottom-to-top `28ms`/voice chord roll (`.arp`), or `1.65x` hold (`.fermata`). |
 | `.vib`, `.tr` / `.trill`, `.mordent`, `.roll(N)` | Ornaments | Delayed `5.5 Hz` vibrato, whole-step trill, upper-neighbor mordent flick, or `N`-hit tremolo subdivision. |
 | `.pull(ms)` / `.push(ms)` & `.pan(-1..1)` | Space / Time | Shifts physical playback late/early without altering the grid; sets per-note stereo pan. |
-| `.lyric("word")` | Vocal / Formant | Decomposes English syllables into Klatt vowel formants ($F_1, F_2, F_3$) and consonants; drives `.fx(vocoder)`. |
+| `.lyric("word")` | Vocal / Formant | Decomposes English syllables into Klatt vowel formants ($F_1, F_2, F_3$) and SATB Singer's Formant Cluster (`2.4–3.4 kHz`); drives `.fx(vocoder)`. |
+
+### 8.1 Three-Tier Hybrid Orchestral Control Model (`v5.7.2`)
+Tenuto Studio 5 `v5.7.2` decouples orchestral acoustics across **4 orthogonal control axes** (`D(t)` CC1 timbre & brass wave-steepening, `E(t)` CC11 / `.niente` pure gain down to exact `0.0` / $-\infty\text{ dB}$, `V` note-on attack transient bite, and `Vib(t)` CC21 coupled FM/AM/body-formant vibrato bypassed cleanly by `.non_vib`):
+* **21 Orchestral Modifiers:** Dynamics (`.ppp`, `.fff`, `.fp`, `.sfz`, `.rfz`, `.subp`, `.niente`, `.expr(start, end)`), bow & playing techniques (`.spicc`, `.sul_pont`, `.sul_tasto`, `.col_legno`, `.harmonics`, `.flutter` / `.flutter_tongue`, `.portamento`, `.non_vib`), and the **5-Mute Filter Bank** (`.con_sord`, `.straight_mute`, `.cup_mute`, `.harmon_mute`, `.stopped`).
+* **Performance Articulation & Section Physics:** Ensemble string/wind/brass sections automatically apply **Auto-Divisi** (`1/sqrt(N)` chord energy normalization + stereo/timing/detune decorrelation), **Hybrid Legato** (`45–110 ms` velocity-scaled transient bypass + `30–65 ms` equal-power `cos/sin` overlap + same-pitch re-bow dip), and **Neighbor-Borrowing Round-Robin** (`[0, +1, -1, +2]` range-clamped cycle with inverse spectral tilt).
+* **Concert Hall Seating & Multi-Bar Macros:** Set `seating: "american"` or `"european"` (`"german"` alias) and `soundfont_tier: "auto" | "sfz" | "spessasynth" | "procedural"` in `meta @{ ... }` to place all 28 orchestral sections on a `20m × 13m × 11m` shoebox stage with 4-tap ISM reflections, ISO 9613-1 air-absorption shelves (`<= ±0.3 dB` at 4/8/16 kHz), and 4-channel True Stereo OLA + stateful Signalsmith FDN reverb. Multi-bar macros (e.g., an 8-bar ostinato inside `measure 21` followed by `measure 29`) advance measure alignment cleanly with zero collisions, and 1,042-measure (~35,000-event) scores render at 60+ FPS with bounded chunked streaming `.wav` export.
 
 ---
 
@@ -426,15 +432,16 @@ Reflects any note, chord, or `.plane()` block across the **Tonic–Dominant Axis
 
 ---
 
-## 12. 38 Studio Audio Effects, Mastering Outboard & Z-Axis Automation (`.fx`, `.automate`)
+## 12. 42+ Studio Audio Effects, Mastering Outboard & Z-Axis Automation (`.fx`, `.automate`)
 
-### 12.1 Core Studio, Signalsmith, Airwindows, Dattorro & Mastering FX
+### 12.1 Core Studio, Signalsmith, Airwindows, Dattorro, Concert Hall, Dubstep & Mastering FX
 
 | Category | `.fx(...)` Processor Names & Key Parameters |
 | :--- | :--- |
 | **EQ, Filtering & Dynamics** | `eq_eight` (`@{ low_cut: 100, bell1_freq: 1200, bell1_db: 2.0, high_shelf_db: 1.5 }`), `auto_filter` (`@{ cutoff: 2400, res: 0.4, drive: 3.0 }`), `compressor`, `glue_compressor` (`@{ threshold: -12, ratio: 4, makeup: 2, mix: 0.85 }`), `multiband_dynamics` / `ott` (`@{ amount: 0.5, low_gain: 2.0, high_gain: 2.5 }`), `limiter` (`@{ ceiling: -0.3, gain_db: 2.0 }`), `utility` (`@{ width: 130, gain_db: 0 }`). |
 | **Drive, Tape & Drum Saturation** | `drum_buss` (`@{ drive: 0.35, crunch: 0.25, boom_amount: 0.45 }`), `roar` (`@{ drive: 0.4, feedback: 0.2, mix: 0.85 }`), `saturator` (`@{ drive: 6.0, mix: 0.8 }`), `tape_degrade` (`@{ wow_hz: 0.42, wow_depth_ms: 1.8, flutter_hz: 9.5, high_cut: 5200, drive: 0.32 }`), `aw_totape6` (`@{ slam: 0.5, head_bump: 0.45, mix: 1.0 }`), `chow_tape` (`@{ drive: 0.6, saturation: 0.58, bias: 0.5, gap_loss: 0.35 }`). |
-| **Reverbs, Plates & Shimmer Spaces** | `signalsmith_reverb` (`@{ decay: 3.8, damp_hz: 5400, mod_depth: 0.35, mix: 0.45 }`), `dattorro_plate` (`@{ decay: 0.84, damping: 0.3, mix: 0.4 }`), `aw_galactic` (`@{ replace: 0.72, detune: 0.35, bigness: 0.85, mix: 0.45 }`), `paulstretch` (`@{ stretch: 4.0, window_ms: 120, mix: 0.85 }`), `true_stereo_hall_reverb` (`@{ decay: 3.2, predelay: 22, rolloff_hz: 6800, mix: 0.42 }`), `hybrid_reverb`, `reverb`, `gated_reverb` (`@{ decay: 3.2, gate_ms: 160, threshold: -24, mix: 0.55 }`). |
+| **Reverbs, Plates & Shimmer Spaces** | `concert_hall` (`@{ seating: "american", decay: 2.2, damp_hz: 6200, er_mix: 0.45, late_mix: 0.38 }`), `signalsmith_reverb` (`@{ decay: 3.8, damp_hz: 5400, mod_depth: 0.35, mix: 0.45 }`), `dattorro_plate` (`@{ decay: 0.84, damping: 0.3, mix: 0.4 }`), `aw_galactic` (`@{ replace: 0.72, detune: 0.35, bigness: 0.85, mix: 0.45 }`), `paulstretch` (`@{ stretch: 4.0, window_ms: 120, mix: 0.85 }`), `true_stereo_hall_reverb` (`@{ decay: 3.2, predelay: 22, rolloff_hz: 6800, mix: 0.42 }`), `hybrid_reverb`, `reverb`, `gated_reverb` (`@{ decay: 3.2, gate_ms: 160, threshold: -24, mix: 0.55 }`). |
+| **Dubstep & Spectral Phase FX** | `disperser` (`@{ freq: 220, pinch: 0.75, stages: 24 }`), `freq_shifter` (`@{ shift_hz: 45, mix: 0.55 }`), `chord_resonator` (`@{ notes: ["F3", "Ab3", "C4", "Eb4", "G4"], feedback: 0.85, damp: 0.35 }`), `lr4_crossover` (`@{ freq_hz: 100, band: "high" }`). |
 | **Delays, Modulation, Pitch & Vocoder** | `echo` / `delay` (`@{ time: 0.375, feedback: 0.45, mix: 0.35 }`), `signalsmith_chorus` (`@{ rate: 0.55, depth_ms: 6.5, mix: 0.45 }`), `chorus`, `phaser`, `flanger`, `vocoder` (`@{ bands: 20, depth: 1.1, mix: 0.95 }` + `.lyric("...")`), `signalsmith_stretch` (`@{ semitones: 7, tonality_hz: 3200, mix: 0.35 }`), `spectral_pitch_harmonizer` (`@{ shift1_st: 7, shift2_st: -12, mix: 0.35 }`), `spectral_resonator`, `auto_shift`. |
 | **Mastering & Bus Outboard Stack** | `transformer_color_adc` (`@{ transformer: "bx1", drive: 0.45 }`), `dual_bus_silk_sum` (`@{ silk: "dual", texture: 0.6 }`), `fet_fast_limiter` (`@{ ratio: "all_buttons", drive: 0.5 }`), `vari_mu_tube_comp` (`@{ threshold: -14, thd: "medium" }`), `mastering_clip_limiter` (`@{ ceiling: -0.3, gain_db: 2.0, odd_even_thd: 0.25 }`), `aw_console7`, `aw_pressure4`. |
 
@@ -449,7 +456,7 @@ lead: <[
 
 ---
 
-## 13. Six Complete Stylistic Blueprints (With Ready-to-Run `.ten` Code)
+## 13. Nine Complete Stylistic Blueprints (With Ready-to-Run `.ten` Code)
 
 ### Blueprint 1: Berlin School Dual-Temporality & Step Ratcheting
 Combines a relentless 16th-note micro-time analog sequence featuring $2\times$ flat and $3\times$ crescendo ratchets against a beatless macro-time choir pad, resolving via **climax by subtraction** (dropping the sequencer out in Measure 2):
@@ -650,6 +657,43 @@ tenuto "6.0" {
 }
 ```
 
+### Blueprint 9: Three-Tier Hybrid Concert Hall Orchestra (`seating: "european"`)
+Showcases the v5.7.2 Three-Tier Orchestral Engine (`seating: "european"`, `soundfont_tier: "auto"`), `concert_hall` True Stereo stage bus, decoupled `.niente` / `.expr(...)` dynamics, 5-mute filter bank, `.sul_pont` / `.spicc` / `.flutter` / `.portamento` / `.non_vib` articulations, Auto-Divisi chords, and SATB Singer's Formant choral projection:
+
+```tenuto
+tenuto "6.0" {
+  meta @{ title: "Concert Hall Adagio & Fanfare", tempo: 84, time: "4/4", key: "D", scale: "minor", scale_lock: false, seating: "european", soundfont_tier: "auto" }
+  return hall_bus "Concert Hall Stage" .fx(concert_hall, @{ seating: "european", mix: 1.0 }) .fx(signalsmith_reverb, @{ decay: 3.2, damp_hz: 5600, mix: 0.45 })
+
+  def vln1    "16 First Violins"       style=standard patch="violin"      sends=@{ hall_bus: 0.44 }
+  def vla     "12 Violas Section"      style=standard patch="viola"       sends=@{ hall_bus: 0.46 }
+  def fl      "3 Concert Flutes"       style=standard patch="flute"       sends=@{ hall_bus: 0.50 }
+  def hn      "6 French Horns Section" style=standard patch="french_horn" sends=@{ hall_bus: 0.62 }
+  def soprano "Soprano Choir Divisi"   style=standard patch="choir_aahs"  sends=@{ hall_bus: 0.64 }
+
+  measure 1 {
+    vla:     [a3 d4]:1.pp.con_sord.non_vib.niente.cresc |
+    hn:      d4:2.pp.stopped.niente.cresc a3:2.p.stopped.dim |
+    soprano: r:2 d5:2.p.lyric("ah").vib |
+  }
+  measure 2 {
+    vln1:    bb5:2.f.portamento.vib d6:4.f.legato c6:4.mf.legato |
+    vla:     [e3 a3 c#4]:2.ff.fp [e3 a3 c#4]:2.subp.expr(35, 95) |
+    fl:      e6:2.f.flutter a5:2.ff.flutter |
+  }
+  measure 3 {
+    vln1:    d5:8.f.spicc d5:8.f.spicc d5:8.f.spicc d5:8.f.spicc f5:4.ff.sul_pont a5:4.ff.marc |
+    hn:      [d3 a3 d4 f4]:1.fff.sfz |
+    soprano: d6:1.ff.lyric("ah").vib |
+  }
+  measure 4 {
+    vln1:    d6:1.f.con_sord.dim.niente |
+    vla:     [a3 d4]:1.p.sul_tasto.non_vib.dim.niente |
+    soprano: d5:1.mp.lyric("ah").dim.niente |
+  }
+}
+```
+
 ---
 
 ## 14. Pre-Flight Compiler Checklist & Master AI Composer Prompt
@@ -669,7 +713,7 @@ Before finalizing any `.ten` file, verify these 6 rules:
 Write a studio-mastered, multi-track musical composition in Tenuto 6.0 DSL (.ten) and return ONLY the code inside a single ```tenuto code block.
 
 Follow these strict Tenuto 6.0 rules:
-1. Wrap the document in `tenuto "6.0" { ... }` with `meta @{ title: "...", tempo: ..., time: "4/4", key: "...", scale: "...", scale_lock: false, sidechain: "...", sidechain_mode: "ghost_vca" }`.
+1. Wrap the document in `tenuto "6.0" { ... }` with `meta @{ title: "...", tempo: ..., time: "4/4", key: "...", scale: "...", scale_lock: false, seating: "american"|"european", soundfont_tier: "auto", sidechain: "...", sidechain_mode: "ghost_vca" }`.
 2. Define return buses (`return <id> "<Name>" .fx(...)`), tracks (`def <id> "<Name>" style=<standard|synth|scsynth|eurorack|daisy|stk|soundpipe|grid|simpler> patch="<patch>" ...`), and optional group buses (`group <id> "<Name>" tracks=[...] .fx(...)`).
 3. Available patches by engine family:
    - Studio Synths (`style=synth`): "supersaw", "flutter_pad", "reese_bass", "808_sub", "pluck_lead", "saw_lead", "acid_lead", "riser", "morph_analog_12", "vintage_ladder_8", "hybrid_motor_12", "binaural_hybrid_20", "state_variable_8", "vintage_poly_10", "stepped_wavetable_24", "spectral_hybrid_16", "granular_workstation_80", "tape_nostalgia_pad", "ribbon_cluster_8", "west_coast_200", "cybernetic_eoc", "wavetable", "operator", "collision", "tension", "electric", "granulator".
@@ -679,7 +723,7 @@ Follow these strict Tenuto 6.0 rules:
    - Soundpipe / Csound DSP (`style=soundpipe`): "sp:fof_choir", "sp:gbuzz", "sp:pdhalf", "sp:widesaw", "sp:bar_model", "sp:drip_water", "sp:bitcrush_lead", "sp:jitter_pad".
    - Acoustic/Orchestral (`style=standard`): "salamander_grand", "electric_piano_1", "harpsichord", "violin", "viola", "cello", "contrabass", "string_ensemble_1", "orchestral_harp", "flute", "oboe", "clarinet", "french_horn", "trumpet", "trombone", "tuba", "choir_aahs", "voice_oohs", "timpani".
    - Drum Rack (`style=grid`): "tenuto_808_kit" (tokens: k, s, cp, rim, h, ch, oh, lt, mt, ht, cr, rd).
-4. Available `.fx(...)` processors: "eq_eight", "auto_filter", "compressor", "glue_compressor", "multiband_dynamics", "ott", "disperser", "freq_shifter", "chord_resonator", "lr4_crossover", "drum_buss", "roar", "saturator", "gated_reverb", "tape_degrade", "hybrid_reverb", "echo", "reverb", "delay", "chorus", "vocoder", "spectral_resonator", "utility", "limiter", "signalsmith_reverb", "signalsmith_stretch", "signalsmith_chorus", "aw_galactic", "aw_totape6", "aw_console7", "aw_pressure4", "dattorro_plate", "paulstretch", "chow_tape", "transformer_color_adc", "dual_bus_silk_sum", "fet_fast_limiter", "vari_mu_tube_comp", "mastering_clip_limiter", "spectral_pitch_harmonizer", "true_stereo_hall_reverb".
+4. Available `.fx(...)` processors: "concert_hall", "eq_eight", "auto_filter", "compressor", "glue_compressor", "multiband_dynamics", "ott", "disperser", "freq_shifter", "chord_resonator", "lr4_crossover", "drum_buss", "roar", "saturator", "gated_reverb", "tape_degrade", "hybrid_reverb", "echo", "reverb", "delay", "chorus", "vocoder", "spectral_resonator", "utility", "limiter", "signalsmith_reverb", "signalsmith_stretch", "signalsmith_chorus", "aw_galactic", "aw_totape6", "aw_console7", "aw_pressure4", "dattorro_plate", "paulstretch", "chow_tape", "transformer_color_adc", "dual_bus_silk_sum", "fet_fast_limiter", "vari_mu_tube_comp", "mastering_clip_limiter", "spectral_pitch_harmonizer", "true_stereo_hall_reverb".
 5. CRITICAL MEASURE & NON-MEASURE RULES: In 4/4 time, every track/voice line inside `measure N { ... }` MUST sum to 4.0 quarter-note beats (:1 = 4 beats, :2. = 3 beats, :2 = 2 beats, :4. = 1.5 beats, :4 = 1 beat, :8 = 0.5 beats, :16 = 0.25 beats). When attaching a modifier to a dotted duration, always write two dots (e.g. `a4:2..mp.legato`). For unmetered or chronometric passages, use `flow { ... }`, `timeline { ... }`, `loop 5.2s repeats=2 { ... }`, or `box seed=42 until=@cue { ... }` with `:350ms`/`:2.5s`/`:open`, `%anchor`/`@anchor+250ms`, and `<( ... )>` sustain-liaisons.
-6. Apply Spectral Inverse Proportionality: use `.open_voice` or `.rootless` on dense synth chords, and animate sustained notes using intra-note windowed, Dubstep & physical-modeling modifiers: `.detune(70%, 0.15..0.90)`, `.filter(900, 3400)`, `.glide(200ms)`, `.vowel("oh", "ooh", 0.2)`, `.wow_flutter(5, 0.42, 2.5, 9.5)`, `.swarm([0.2, 3.2, 0.4])`, `.fold(75%)`, `.lpg("both", 380ms)`, `.eoc_cycle(5)`, `.plane("m9")`, `.neg_harm`, `.ratchet(3, "up")`, `.ply(2)`, `.degrade(25%)`, `.disperser(24, 220, 75%)`, `.freq_shift(45, 55%)`, `.chord_res("F", "min9", 85%)`, `.lr4_lowpass(100)`, `.lr4_highpass(100)`, `.timbre(72%)`, `.structure(68%)`, `.damping(82%)`, `.jawari(75%)`, `.breath(65%)`, `.jet(54%)`, `.pdhalf(78%)`, `.gbuzz(72%)`, `.fof("a")`, `.rlpf(2400, 1.8)`, `.dfm1(1800, 2.6)`, `.galactic(45%)`, `.dattorro(38%)`, `.paulstretch(4.0)`, `.totape(50%)`, `.fdn_reverb(40%)`.
+6. Apply Spectral Inverse Proportionality: use `.open_voice` or `.rootless` on dense synth chords, use the 21 orchestral modifiers (`.ppp..fff`, `.fp`, `.sfz`, `.rfz`, `.subp`, `.niente`, `.expr(35, 95)`, `.spicc`, `.sul_pont`, `.sul_tasto`, `.col_legno`, `.con_sord`, `.straight_mute`, `.cup_mute`, `.harmon_mute`, `.stopped`, `.flutter`, `.harmonics`, `.portamento`, `.non_vib`) on symphonic sections, and animate sustained notes using intra-note windowed, Dubstep & physical-modeling modifiers: `.detune(70%, 0.15..0.90)`, `.filter(900, 3400)`, `.glide(200ms)`, `.vowel("oh", "ooh", 0.2)`, `.wow_flutter(5, 0.42, 2.5, 9.5)`, `.swarm([0.2, 3.2, 0.4])`, `.fold(75%)`, `.lpg("both", 380ms)`, `.eoc_cycle(5)`, `.plane("m9")`, `.neg_harm`, `.ratchet(3, "up")`, `.ply(2)`, `.degrade(25%)`, `.disperser(24, 220, 75%)`, `.freq_shift(45, 55%)`, `.chord_res("F", "min9", 85%)`, `.lr4_lowpass(100)`, `.lr4_highpass(100)`, `.timbre(72%)`, `.structure(68%)`, `.damping(82%)`, `.jawari(75%)`, `.breath(65%)`, `.jet(54%)`, `.pdhalf(78%)`, `.gbuzz(72%)`, `.fof("a")`, `.rlpf(2400, 1.8)`, `.dfm1(1800, 2.6)`, `.galactic(45%)`, `.dattorro(38%)`, `.paulstretch(4.0)`, `.totape(50%)`, `.fdn_reverb(40%)`.
 ```

@@ -47,6 +47,8 @@ The `meta` block configures global timing and mix behavior:
 | `key` | String | `"Am"` | Optional key signature metadata. |
 | `sidechain` | String | `"drums"` | Automatically ducks non-drum tracks whenever a kick (`k` or `bd`) hits on the specified track. |
 | `sidechain_mode` | String | `"ghost_vca"` | Enables dual-curve lookahead Ghost VCA ducking (`2ms` pre-ramp, `75ms` kick & `115ms` snare cosine recovery, `40ms` fast recovery on high-passed leads/chords). |
+| `seating` | String | `"european"` | Sets the 28-section 20m × 13m × 11m Concert Hall seating layout: `"american"` (default) or `"european"` (`"german"` alias — antiphonal violins, left-rear contrabasses). |
+| `soundfont_tier` | String | `"auto"` | Selects the Three-Tier Hybrid Orchestral engine tier: `"auto"`, `"sfz"` (`"tier2_cdn"`), `"spessasynth"` (`"tier1_sf2"`), or `"procedural"` (`"tier3_synth"`). |
 
 ---
 
@@ -64,9 +66,9 @@ Define as many tracks as your arrangement needs using `def <trackId> "<Display N
 | `soundpipe` / `synth` | `"sp:fof_choir"`, `"sp:gbuzz"`, `"sp:pdhalf"`, `"sp:widesaw"`, `"sp:bar_model"`, `"sp:drip_water"`, `"sp:bitcrush_lead"`, `"sp:jitter_pad"` | **Paul Batchelor Soundpipe / Csound DSP Suite (`sp:*`):** 8 IRCAM Chant FOF vocal choir, closed-form `gbuzz`, and Casio CZ `pdhalf` phase-distortion synths with inline `.pdhalf()`, `.gbuzz()`, and `.fof()` modifiers. |
 | `grid` | `"tenuto_808_kit"` | Percussion trigger grid supporting kick, snare, clap, hi-hats, toms, and cymbals. |
 
-### 3.1 Full 128-Instrument HD SoundFont Patch Catalog (`patch="..."`)
+### 3.1 Full 128-Instrument Three-Tier Orchestral & SoundFont Patch Catalog (`patch="..."`)
 
-Tenuto Studio 5 streams and caches real multi-sampled acoustic recordings from the **General MIDI HD SoundFont library** (and automatically detects orchestral instruments from track IDs like `vln1`, `vla`, `vc`, `cb`, `fl`, `hn`, `choir`, `soprano`, `alto`, `harp`, `pno`):
+Tenuto Studio 5 routes orchestral instruments through its **Three-Tier Hybrid Orchestral Engine** (Tier 2 SFZ-Subset Int16 multi-samples, Tier 1 `SpessaSynth` SF2/SF3 + bounded `<= 72 MiB` Int16 `FluidR3_GM` fallback, and Tier 3 Zero-Alloc Acoustics DSP) and supports optional per-track `def` attributes (`section=`, `seating=`, `soundfont_tier=`, `tier=`, `section_size=`, `mute=`, `bank=`, `program=`, `voice_limit=`):
 
 * **Pianos & Keyboards:** `salamander_grand`, `acoustic_grand_piano`, `bright_piano`, `electric_grand`, `electric_piano_1`, `electric_piano_2`, `vintage_epiano`, `fm_epiano`, `harpsichord`, `clavinet`, `celesta`
 * **Chromatic Percussion:** `vibraphone`, `marimba`, `xylophone`, `glockenspiel`, `tubular_bells`, `music_box`, `dulcimer`
@@ -181,8 +183,13 @@ Chain dot modifiers directly onto any note or chord:
   * `.vib` / `.vibrato` (delayed-onset `5.5 Hz` pitch vibrato LFO for solo violin, flute, and vocal leads)
   * `.fp` (*forte-piano*: sharp `ff` attack that immediately drops to a soft `p` sustain)
 * **Dynamics & Velocity:**
-  * `.pp` (`40`), `.p` (`60`), `.mp` (`75`), `.mf` (`90`), `.f` (`105`), `.ff` (`120`), `.sfz` (`124`)
+  * `.ppp`, `.pp` (`40`), `.p` (`60`), `.mp` (`75`), `.mf` (`90`), `.f` (`105`), `.ff` (`120`), `.fff`, `.sfz` (`124`), `.rfz`, `.subp`
+  * `.niente` (exact `0.0` / $-\infty\text{ dB}$ dal niente / al niente expression floor, decoupled from timbre)
+  * `.expr(start, end)` (decoupled CC11 expression trajectory independent of CC1 dynamic timbre)
   * `.vol(0..127)` for exact MIDI velocity (e.g., `c4:8.vol(110)`)
+* **Orchestral Bow Placement, Playing Techniques & 5-Mute Bank (v5.7.2):**
+  * *Bow & Technique:* `.arco`, `.spicc` (spiccato), `.sul_pont` (bright bridge-adjacent bowing), `.sul_tasto` (flautando fingerboard bowing), `.col_legno` (wood-of-bow percussive strike), `.harmonics` (crystalline string flageolet), `.flutter` / `.flutter_tongue` (16–24 Hz woodwind/brass flutter-tongue LFO), `.portamento` (interval-scaled continuous pitch glide), `.non_vib` (strict vibrato bypass).
+  * *5-Mute Filter Bank (orthogonal to articulation):* `.con_sord` (string mute: `>350 Hz` attenuation + `580–800 Hz` bridge resonance), `.straight_mute` (bright metallic brass mute), `.cup_mute` (`~1200 Hz` warm resonant cup mute), `.harmon_mute` (tight `1.8–2.8 kHz` nasal bandpass mute), `.stopped` (stopped French horn: `2*f0` notch + `6.8 kHz` brassy peak).
 * **Continuous Dynamic Swells (Crescendo & Diminuendo):**
   * `.cresc` or `.crescendo` — Smoothly swells volume and harmonic brightness upward across a held note/chord (`[eb4 g4 bb4]:1.cresc`) or across a sequence of consecutive `.cresc` notes (`c4:8.cresc d:8.cresc e:8.cresc f:8.cresc`).
   * `.cresc(startVel, endVel)` — Swells between exact MIDI velocities (e.g., `c4:1.cresc(30, 120)`).
@@ -204,7 +211,7 @@ Chain dot modifiers directly onto any note or chord:
   * `.galactic(mixPct)`, `.dattorro(mixPct)`, `.paulstretch(ratioX)`, `.totape(slamPct)`, `.fdn_reverb(mixPct)` — Per-note inline FX shorthands.
   * `.disperser(stages, freqHz, pinch)`, `.freq_shift(hz, mixPct)`, `.chord_res("major"|"minor"|"sus2"|"sus4"|"min7"|"maj7"|"power", mixPct, decayPct)`, `.lr4_highpass(cutoffHz)`, `.lr4_lowpass(cutoffHz)` — Dubstep & Color Bass phase-disperser, SSB frequency-shifter, 6-voice chord resonator, and Linkwitz-Riley 24 dB/oct crossover modifiers.
 * **DSP Effects (`.fx(<type>, @{ ... })`):**
-  * **Core & Creative FX:** `reverb`, `hybrid_reverb`, `true_stereo_hall_reverb`, `gated_reverb`, `delay`, `echo`, `chorus`, `eq_eight`, `auto_filter`, `compressor`, `glue_compressor`, `multiband_dynamics`, `ott`, `disperser`, `freq_shifter`, `chord_resonator`, `lr4_crossover`, `drum_buss`, `roar`, `saturator`, `tape_degrade`, `vocoder`, `spectral_resonator`, `auto_shift`, `utility`, `limiter`.
+  * **Core & Creative FX:** `reverb`, `concert_hall` (28-section 4-tap ISM + ISO 9613-1 air absorption + 4-channel True Stereo OLA + stateful Signalsmith FDN), `hybrid_reverb`, `true_stereo_hall_reverb`, `gated_reverb`, `delay`, `echo`, `chorus`, `eq_eight`, `auto_filter`, `compressor`, `glue_compressor`, `multiband_dynamics`, `ott`, `disperser`, `freq_shifter`, `chord_resonator`, `lr4_crossover`, `drum_buss`, `roar`, `saturator`, `tape_degrade`, `vocoder`, `spectral_resonator`, `auto_shift`, `utility`, `limiter`.
   * **MIT Signalsmith, Airwindows, Dattorro, PaulStretch & ChowDSP FX:** `signalsmith_reverb`, `signalsmith_stretch`, `signalsmith_chorus`, `aw_galactic`, `aw_totape6`, `aw_console7`, `aw_pressure4`, `dattorro_plate`, `paulstretch`, `chow_tape`.
   * **Outboard Mastering FX:** `transformer_color_adc`, `dual_bus_silk_sum`, `fet_fast_limiter`, `vari_mu_tube_comp`, `mastering_clip_limiter`, `spectral_pitch_harmonizer`.
 
@@ -257,5 +264,5 @@ Follow these strict Tenuto rules:
    - Drum Kit (`style=grid`): "tenuto_808_kit" (tokens: k, s, cp, rim, h, oh, lt, mt, ht, cr, rd).
 3. Use `measure 1 { ... }`, `measure 2 { ... }` for metered bars, OR non-measure containers (`flow { ... }`, `timeline { ... }`, `loop 5.3s repeats=3 { ... }`, `box seed=42 until=@cue { ... }`) with chronometric durations (`:350ms`, `:2.5s`, `:open`), `%anchor`/`@anchor+250ms`, and `<( ... )>` sustain-liaisons.
 4. CRITICAL MEASURE MATH: In 4/4 time, every track/voice line inside a single `measure N` block MUST sum to exactly 4 quarter-note beats (1 whole note = :1, two :2 notes, four :4 notes, eight :8 notes, or sixteen :16 notes). When attaching a modifier to a dotted duration (`:2.`, `:4.`, `:8.`), write two dots (`a4:2..mp.legato`).
-5. Pattern Combinators, Dubstep DSP & Expressive Modifiers: `repeat N { ... }`, `fast N { ... }`, `slow N { ... }`, `rev { ... }`, `.stacc`, `.legato`, `.vib`, `.pp..ff`, `.cresc`, `.dim`, `.glide(180ms)`, `.detune(75%, 0.2..0.85)`, `.filter(600, 4200)`, `.open_voice`, `.rootless`, `.plane("m9")`, `.lpg("both", 360ms)`, `.timbre(70%)`, `.structure(65%)`, `.damping(80%)`, `.jawari(75%)`, `.breath(65%)`, `.jet(52%)`, `.pdhalf(75%)`, `.gbuzz(70%)`, `.fof("a")`, `.rlpf(2400, 1.8)`, `.dfm1(1800, 2.5)`, `.disperser(24, 220, 75%)`, `.freq_shift(45, 55%)`, `.chord_res("F", "min9", 85%)`, `.lr4_lowpass(100)`, `.lr4_highpass(100)`, `.ply(2)`, `.degrade(25%)`, `.galactic(45%)`, `.dattorro(38%)`, `.paulstretch(4.0)`, `.totape(50%)`, `.fdn_reverb(40%)`.
+5. Pattern Combinators, Orchestral Engine, Dubstep DSP & Expressive Modifiers: `meta @{ seating: "american"|"european", soundfont_tier: "auto" }`, `.fx(concert_hall, @{ seating: "european", mix: 1.0 })`, `repeat N { ... }`, `fast N { ... }`, `slow N { ... }`, `rev { ... }`, `.ppp..fff`, `.fp`, `.sfz`, `.rfz`, `.subp`, `.niente`, `.expr(35, 95)`, `.stacc`, `.spicc`, `.legato`, `.sul_pont`, `.sul_tasto`, `.col_legno`, `.harmonics`, `.flutter`, `.portamento`, `.vib`, `.non_vib`, `.con_sord`, `.straight_mute`, `.cup_mute`, `.harmon_mute`, `.stopped`, `.cresc`, `.dim`, `.glide(180ms)`, `.detune(75%, 0.2..0.85)`, `.filter(600, 4200)`, `.open_voice`, `.rootless`, `.plane("m9")`, `.lpg("both", 360ms)`, `.timbre(70%)`, `.structure(65%)`, `.damping(80%)`, `.jawari(75%)`, `.breath(65%)`, `.jet(52%)`, `.pdhalf(75%)`, `.gbuzz(70%)`, `.fof("a")`, `.rlpf(2400, 1.8)`, `.dfm1(1800, 2.5)`, `.disperser(24, 220, 75%)`, `.freq_shift(45, 55%)`, `.chord_res("F", "min9", 85%)`, `.lr4_lowpass(100)`, `.lr4_highpass(100)`, `.ply(2)`, `.degrade(25%)`, `.galactic(45%)`, `.dattorro(38%)`, `.paulstretch(4.0)`, `.totape(50%)`, `.fdn_reverb(40%)`.
 ```
