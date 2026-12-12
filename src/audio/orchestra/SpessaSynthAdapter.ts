@@ -224,6 +224,15 @@ export interface SpessaAdapterOptions {
   initialVoicesCap?: number;
   /** Maximum decoded PCM bytes kept by spessasynth_core (default 48 MiB). */
   decodedSampleBudgetBytes?: number;
+  /** Optional factory override for WorkletSynthesizer instantiation (e.g. offline test harness). */
+  workletSynthFactory?: (
+    ctx: BaseAudioContext,
+    config: {
+      eventsEnabled: boolean;
+      convolverMode: boolean;
+      decodedSampleBudget: number;
+    }
+  ) => WorkletSynthesizer;
 }
 
 export type SpessaMidiEvent =
@@ -258,6 +267,15 @@ const MAX_VAULT_MEMORY_BYTES = 64 * 1024 * 1024;              // 64 MiB Tier-4 c
 const MAX_PENDING_WORKLET_RAW_BYTES = 256 * 1024 * 1024;      // 256 MiB pre-attach worklet handoff cap
 const MAX_MONOLITHIC_OFFLINE_BYTES = 128 * 1024 * 1024;       // Guard monolithic splitChannels OOM [MGC-10]
 const DEFAULT_DECODED_BUDGET_BYTES = 48 * 1024 * 1024;
+const DEFAULT_VOICE_CAP = 350;
+
+function clampFiniteInt(value: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(value)) return fallback;
+  const rounded = Math.round(value);
+  if (rounded < min) return min;
+  if (rounded > max) return max;
+  return rounded;
+}
 
 /**
  * Pure validator for `.sf2` / `.sf3` RIFF/`sfbk` binary buffers (zero AudioContext or network).
@@ -610,16 +628,25 @@ function dispatchMidiEvent(
   ev: SpessaMidiEvent,
   dryOnly: boolean
 ): void {
-  const ch = Math.max(0, Math.floor(ev.channel));
+  const ch = clampFiniteInt(ev.channel, 0, 255, 0);
   while (processor.midiChannels.length <= ch) {
     processor.createMIDIChannel();
   }
   switch (ev.type) {
     case 'programChange': {
-      if (ev.bank !== undefined) {
-        processor.controllerChange(ch, 0 as MIDIController, Math.max(0, Math.min(127, ev.bank)));
+      const isDrum = ev.bank === 128 || ch === 9;
+      if (isDrum) {
+        if (ch !== 9) {
+          processor.midiChannels[ch]?.setDrums?.(true);
+        }
+        processor.controllerChange(ch, 0 as MIDIController, 0);
+        processor.controllerChange(ch, 32 as MIDIController, 0);
+      } else {
+        const bnk = ev.bank !== undefined ? clampFiniteInt(ev.bank, 0, 127, 0) : 0;
+        processor.controllerChange(ch, 0 as MIDIController, bnk);
+        processor.controllerChange(ch, 32 as MIDIController, 0);
       }
-      processor.programChange(ch, Math.max(0, Math.min(127, ev.program)));
+      processor.programChange(ch, clampFiniteInt(ev.program, 0, 127, 0));
       if (dryOnly) {
         processor.controllerChange(ch, 91 as MIDIController, 0);
         processor.controllerChange(ch, 93 as MIDIController, 0);
@@ -629,24 +656,26 @@ function dispatchMidiEvent(
     case 'noteOn': {
       processor.noteOn(
         ch,
-        Math.max(0, Math.min(127, Math.round(ev.midi))),
-        Math.max(0, Math.min(127, Math.round(ev.velocity)))
+        clampFiniteInt(ev.midi, 0, 127, 60),
+        clampFiniteInt(ev.velocity, 1, 127, 80)
       );
       break;
     }
     case 'noteOff': {
-      processor.noteOff(ch, Math.max(0, Math.min(127, Math.round(ev.midi))));
+      processor.noteOff(ch, clampFiniteInt(ev.midi, 0, 127, 60));
       break;
     }
     case 'controller': {
-      const cc = Math.max(0, Math.min(127, Math.round(ev.controller)));
+      const cc = clampFiniteInt(ev.controller, 0, 127, 0);
       const val =
-        dryOnly && (cc === 91 || cc === 93) ? 0 : Math.max(0, Math.min(127, Math.round(ev.value)));
+        dryOnly && (cc === 91 || cc === 93) ? 0 : clampFiniteInt(ev.value, 0, 127, 0);
       processor.controllerChange(ch, cc as MIDIController, val);
       break;
     }
     case 'pitchBend': {
-      const value14 = ((ev.msb & 0x7f) << 7) | (ev.lsb & 0x7f);
+      const lsb = clampFiniteInt(ev.lsb, 0, 127, 0);
+      const msb = clampFiniteInt(ev.msb, 0, 127, 64);
+      const value14 = ((msb & 0x7f) << 7) | (lsb & 0x7f);
       processor.pitchWheel(ch, value14);
       break;
     }
@@ -666,6 +695,7 @@ export class SpessaSynthAdapter {
     dryOnly: boolean;
     initialVoicesCap: number;
     decodedSampleBudgetBytes: number;
+    workletSynthFactory?: SpessaAdapterOptions['workletSynthFactory'];
   };
   private mode: SpessaAdapterMode = 'uninitialized';
   private sampleRate: number;
@@ -678,12 +708,19 @@ export class SpessaSynthAdapter {
 
   private audioCtx: BaseAudioContext | null = null;
   private workletSynth: WorkletSynthesizer | null = null;
+  private workletBankLoaded = false;
+  private workletChannelCount = 16;
   private connectedDestination: AudioNode | null = null;
   private static registeredContexts = new WeakSet<BaseAudioContext>();
   private static cachedWorkletBlobUrl: string | null = null;
 
   private readonly vault = new SoundBankVault();
-  private channelPrograms = new Map<number, { bank: number; program: number }>();
+  private channelPrograms = new Map<number, { bank: number; program: number; isPercussion: boolean }>();
+  private trackChannels = new Map<string, number>();
+  private allocatedChannels = new Set<number>();
+  private channelCc7 = new Map<number, number>();
+  private channelCc11 = new Map<number, number>();
+  private channelNienteActive = new Map<number, boolean>();
   private bankIdCounter = 0;
   private currentBankKey: string | null = null;
   private tier1LoadPromise: Promise<LoadedSoundBankInfo | null> | null = null;
@@ -696,8 +733,9 @@ export class SpessaSynthAdapter {
       enableWorklet: options.enableWorklet !== false,
       workletModuleUrl: options.workletModuleUrl,
       dryOnly: options.dryOnly !== false,
-      initialVoicesCap: options.initialVoicesCap ?? 256,
+      initialVoicesCap: clampFiniteInt(options.initialVoicesCap ?? DEFAULT_VOICE_CAP, 32, 512, DEFAULT_VOICE_CAP),
       decodedSampleBudgetBytes: options.decodedSampleBudgetBytes ?? DEFAULT_DECODED_BUDGET_BYTES,
+      workletSynthFactory: options.workletSynthFactory,
     };
   }
 
@@ -715,12 +753,60 @@ export class SpessaSynthAdapter {
     bank: number;
     isPercussion: boolean;
   } {
-    const clean = (sfInstrument || '').trim().toLowerCase();
-    if (clean === 'drums' || clean === 'drum_kit' || clean === 'percussion') {
+    const clean = (sfInstrument || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    if (
+      clean === 'drums' ||
+      clean === 'drum_kit' ||
+      clean === 'percussion' ||
+      clean.includes('drum_kit') ||
+      clean.includes('percussion') ||
+      clean.includes('cymbal') ||
+      clean.includes('snare') ||
+      clean.includes('bass_drum') ||
+      clean.includes('tam_tam') ||
+      clean.includes('gong')
+    ) {
       return { program: 0, bank: 128, isPercussion: true };
     }
-    const program = GM_PROGRAM_BY_INSTRUMENT[clean] ?? 0;
-    return { program, bank: 0, isPercussion: false };
+    if (GM_PROGRAM_BY_INSTRUMENT[clean] !== undefined) {
+      return { program: GM_PROGRAM_BY_INSTRUMENT[clean], bank: 0, isPercussion: false };
+    }
+    const stripped = clean.replace(/(_?(?:section|solo|divisi|ens|ensemble|part)?_?\d+)$/, '');
+    if (GM_PROGRAM_BY_INSTRUMENT[stripped] !== undefined) {
+      return { program: GM_PROGRAM_BY_INSTRUMENT[stripped], bank: 0, isPercussion: false };
+    }
+    if (clean.includes('piccolo') || clean.startsWith('picc')) return { program: 72, bank: 0, isPercussion: false };
+    if (clean.includes('flute') || clean.startsWith('fl')) return { program: 73, bank: 0, isPercussion: false };
+    if (clean.includes('english_horn') || clean.includes('cor_anglais')) return { program: 69, bank: 0, isPercussion: false };
+    if (clean.includes('oboe') || clean.startsWith('ob')) return { program: 68, bank: 0, isPercussion: false };
+    if (clean.includes('clarinet') || clean.startsWith('cl')) return { program: 71, bank: 0, isPercussion: false };
+    if (clean.includes('bassoon') || clean.startsWith('bsn') || clean.includes('fagott')) return { program: 70, bank: 0, isPercussion: false };
+    if (clean.includes('horn') || clean.startsWith('hn')) return { program: 60, bank: 0, isPercussion: false };
+    if (clean.includes('muted_trumpet')) return { program: 59, bank: 0, isPercussion: false };
+    if (clean.includes('trumpet') || clean.startsWith('tpt')) return { program: 56, bank: 0, isPercussion: false };
+    if (clean.includes('trombone') || clean.startsWith('tbn')) return { program: 57, bank: 0, isPercussion: false };
+    if (clean.includes('tuba') || clean.startsWith('tba')) return { program: 58, bank: 0, isPercussion: false };
+    if (clean.includes('timpani') || clean.startsWith('timp')) return { program: 47, bank: 0, isPercussion: false };
+    if (clean.includes('celesta')) return { program: 8, bank: 0, isPercussion: false };
+    if (clean.includes('glock')) return { program: 9, bank: 0, isPercussion: false };
+    if (clean.includes('vibraphone') || clean.includes('vibes')) return { program: 11, bank: 0, isPercussion: false };
+    if (clean.includes('marimba')) return { program: 12, bank: 0, isPercussion: false };
+    if (clean.includes('xylophone')) return { program: 13, bank: 0, isPercussion: false };
+    if (clean.includes('tubular') || clean.includes('chime') || clean.includes('bell')) return { program: 14, bank: 0, isPercussion: false };
+    if (clean.includes('harp') || clean.startsWith('hp')) return { program: 46, bank: 0, isPercussion: false };
+    if (clean.includes('pizz')) return { program: 45, bank: 0, isPercussion: false };
+    if (clean.includes('tremolo')) return { program: 44, bank: 0, isPercussion: false };
+    if (clean.includes('violin') || clean.startsWith('vln')) return { program: 40, bank: 0, isPercussion: false };
+    if (clean.includes('viola') || clean.startsWith('vla')) return { program: 41, bank: 0, isPercussion: false };
+    if (clean.includes('cello') || clean.startsWith('vc')) return { program: 42, bank: 0, isPercussion: false };
+    if (clean.includes('contrabass') || clean.includes('double_bass') || clean.startsWith('cb')) return { program: 43, bank: 0, isPercussion: false };
+    if (clean.includes('string')) return { program: 48, bank: 0, isPercussion: false };
+    if (clean.includes('choir') || clean.includes('soprano') || clean.includes('alto') || clean.includes('tenor') || clean.includes('vox') || clean.includes('voice')) {
+      return { program: 52, bank: 0, isPercussion: false };
+    }
+    if (clean.includes('organ')) return { program: 19, bank: 0, isPercussion: false };
+    if (clean.includes('piano') || clean.includes('grand')) return { program: 0, bank: 0, isPercussion: false };
+    return { program: 0, bank: 0, isPercussion: false };
   }
 
   public getMode(): SpessaAdapterMode {
@@ -729,6 +815,36 @@ export class SpessaSynthAdapter {
 
   public getLoadedBankInfo(): LoadedSoundBankInfo | null {
     return this.activeBankInfo;
+  }
+
+  public isLiveBankReady(): boolean {
+    if (!this.activeBankInfo) return false;
+    if (this.workletSynth) return this.workletBankLoaded;
+    return Boolean(this.coreProcessor);
+  }
+
+  public getAllocatedChannelCount(): number {
+    if (this.workletSynth) {
+      return Math.max(
+        this.workletChannelCount,
+        Array.isArray(this.workletSynth.midiChannels) ? this.workletSynth.midiChannels.length : 16
+      );
+    }
+    if (this.coreProcessor) {
+      return this.coreProcessor.midiChannels.length;
+    }
+    return Math.max(16, this.allocatedChannels.size);
+  }
+
+  public getPresetCount(): number {
+    if (this.workletSynth && Array.isArray(this.workletSynth.presetList) && this.workletSynth.presetList.length > 0) {
+      return this.workletSynth.presetList.length;
+    }
+    return this.activeBankInfo?.presets.length ?? 0;
+  }
+
+  public getVoiceCap(): number {
+    return this.options.initialVoicesCap;
   }
 
   /** Exposes parsed BasicSoundBank for chunked offline export (W4.4 seam [MGC-10]). */
@@ -760,13 +876,14 @@ export class SpessaSynthAdapter {
     this.sampleRate = ctx.sampleRate || 48000;
     this.audioCtx = ctx;
 
-    if (!this.options.enableWorklet || !SpessaSynthAdapter.isWorkletSupported(ctx)) {
+    const customFactory = this.options.workletSynthFactory;
+    if (!customFactory && (!this.options.enableWorklet || !SpessaSynthAdapter.isWorkletSupported(ctx))) {
       this.mode = 'core-offline';
       return 'core-offline';
     }
 
     try {
-      if (!SpessaSynthAdapter.registeredContexts.has(ctx)) {
+      if (!customFactory && !SpessaSynthAdapter.registeredContexts.has(ctx)) {
         const audioWorklet = (ctx as AudioContext).audioWorklet;
         let loaded = false;
         const primaryUrl =
@@ -795,26 +912,44 @@ export class SpessaSynthAdapter {
         SpessaSynthAdapter.registeredContexts.add(ctx);
       }
 
-      const { WorkletSynthesizer: WorkletSynthCtor } = await import('spessasynth_lib');
-      const synth = new WorkletSynthCtor(ctx, {
+      const synthConfig = {
         eventsEnabled: false,
         convolverMode: false,
         decodedSampleBudget: this.options.decodedSampleBudgetBytes,
-      });
+      };
+      const synth = customFactory
+        ? customFactory(ctx, synthConfig)
+        : new (await import('spessasynth_lib')).WorkletSynthesizer(ctx, synthConfig);
+
       const dest = destination ?? ctx.destination;
       synth.connect(dest);
       this.workletSynth = synth;
+      this.workletBankLoaded = false;
+      this.workletChannelCount = Math.max(
+        16,
+        Array.isArray(synth.midiChannels) ? synth.midiChannels.length : 16
+      );
       this.connectedDestination = dest;
+
+      await synth.isReady;
+      try {
+        synth.setSystemParameter('voiceCap', this.options.initialVoicesCap);
+      } catch {
+        // Ignore if mock or older synth lacks voiceCap system parameter
+      }
 
       // Upload a cloned copy of the raw bank buffer so transfer never detaches active buffers [MGC-10]
       if (this.pendingWorkletRawBuffer && this.currentBankKey) {
         const rawCopy = this.pendingWorkletRawBuffer.slice(0);
-        await synth.soundBankManager.addSoundBank(rawCopy, this.currentBankKey);
+        await synth.soundBankManager.addSoundBank(rawCopy, this.currentBankKey, 0);
         await synth.isReady;
+        this.workletBankLoaded = true;
         this.pendingWorkletRawBuffer = null;
         this.reapplyChannelPrograms();
-      } else {
-        await synth.isReady;
+      } else if (this.activeBankInfo && customFactory) {
+        // Custom test harness bank already loaded
+        this.workletBankLoaded = true;
+        this.reapplyChannelPrograms();
       }
 
       this.mode = 'worklet';
@@ -824,6 +959,8 @@ export class SpessaSynthAdapter {
         this.pendingWorkletRawBuffer = null;
       }
       this.workletSynth = null;
+      this.workletBankLoaded = false;
+      this.workletChannelCount = 16;
       this.connectedDestination = null;
       this.mode = 'core-offline';
       return 'core-offline';
@@ -922,6 +1059,7 @@ export class SpessaSynthAdapter {
     await this.coreProcessor.ready;
 
     if (this.workletSynth) {
+      this.workletBankLoaded = false;
       if (prevKey) {
         try {
           await this.workletSynth.soundBankManager.deleteSoundBank(prevKey);
@@ -929,13 +1067,14 @@ export class SpessaSynthAdapter {
           // Ignore
         }
       }
-      await this.workletSynth.soundBankManager.addSoundBank(buffer.slice(0), nextBankKey);
+      await this.workletSynth.soundBankManager.addSoundBank(buffer.slice(0), nextBankKey, 0);
       await this.workletSynth.isReady;
+      this.workletBankLoaded = true;
       // Worklet already owns its copy — release raw buffer immediately [MGC-10]
       this.pendingWorkletRawBuffer = null;
     } else if (
       this.options.enableWorklet &&
-      !isHeadlessTestEnv() &&
+      (!isHeadlessTestEnv() || Boolean(this.options.workletSynthFactory)) &&
       buffer.byteLength <= Math.min(this.options.maxBankBytes, MAX_PENDING_WORKLET_RAW_BYTES)
     ) {
       // Keep transient raw copy until attachAudioContext() hands it off (cleared on worklet load or dispose)
@@ -1124,19 +1263,113 @@ export class SpessaSynthAdapter {
     return loadTask;
   }
 
-  // --- Real-time MIDI control surface ---
+  // --- Dynamic multi-channel allocation & real-time MIDI control surface ---
 
-  public setChannelProgram(channel: number, program: number, bank: number = 0): void {
-    const ch = Math.max(0, Math.floor(channel));
-    const prog = Math.max(0, Math.min(127, Math.round(program)));
-    const bnk = Math.max(0, Math.min(127, Math.round(bank)));
-    this.channelPrograms.set(ch, { bank: bnk, program: prog });
-
+  /**
+   * Ensures both the offline coreProcessor and live WorkletSynthesizer have allocated
+   * MIDI channels up through `channel` (calling `addNewChannel()` beyond channel 15).
+   */
+  public ensureChannelAllocated(channel: number): number {
+    const ch = clampFiniteInt(channel, 0, 255, 0);
     if (this.coreProcessor) {
       while (this.coreProcessor.midiChannels.length <= ch) {
         this.coreProcessor.createMIDIChannel();
       }
-      this.coreProcessor.controllerChange(ch, 0 as MIDIController, bnk);
+    }
+    if (this.workletSynth) {
+      if (Array.isArray(this.workletSynth.midiChannels)) {
+        this.workletChannelCount = Math.max(
+          this.workletChannelCount,
+          this.workletSynth.midiChannels.length
+        );
+      }
+      while (this.workletChannelCount <= ch) {
+        this.workletSynth.addNewChannel();
+        this.workletChannelCount++;
+      }
+    }
+    return ch;
+  }
+
+  /**
+   * Deterministically maps a score track ID to a dedicated non-colliding MIDI channel:
+   * - Melodic tracks skip channel 9 and dynamically expand beyond 16 via `addNewChannel()`.
+   * - Percussion tracks claim channel 9 first, then dedicated drum channels beyond 15 if needed.
+   */
+  public allocateChannelForTrack(trackId: string, isPercussion: boolean = false): number {
+    const key = trackId || 'orch';
+    const existing = this.trackChannels.get(key);
+    if (existing !== undefined) {
+      return this.ensureChannelAllocated(existing);
+    }
+
+    let ch: number;
+    if (isPercussion && !this.allocatedChannels.has(9)) {
+      ch = 9;
+    } else {
+      ch = 0;
+      while (this.allocatedChannels.has(ch) || (!isPercussion && ch === 9)) {
+        ch++;
+      }
+    }
+
+    this.ensureChannelAllocated(ch);
+    this.trackChannels.set(key, ch);
+    this.allocatedChannels.add(ch);
+    this.channelNienteActive.set(ch, false);
+
+    // Initialize clean audible defaults on freshly claimed channel
+    this.controlChange(ch, 7, 100);
+    this.controlChange(ch, 11, 127);
+    this.controlChange(ch, 10, 64);
+    if (this.options.dryOnly) {
+      this.controlChange(ch, 91, 0);
+      this.controlChange(ch, 93, 0);
+    }
+    return ch;
+  }
+
+  public getTrackChannel(trackId: string): number | undefined {
+    return this.trackChannels.get(trackId);
+  }
+
+  public resetTrackChannelAssignments(): void {
+    this.trackChannels.clear();
+    this.allocatedChannels.clear();
+    this.channelCc7.clear();
+    this.channelCc11.clear();
+    this.channelNienteActive.clear();
+  }
+
+  public setChannelProgram(
+    channel: number,
+    program: number,
+    bank: number = 0,
+    isPercussion?: boolean
+  ): void {
+    const ch = this.ensureChannelAllocated(channel);
+    const prog = clampFiniteInt(program, 0, 127, 0);
+    const drum = Boolean(isPercussion || bank === 128 || ch === 9);
+    let resolvedBank = drum ? 0 : clampFiniteInt(bank, 0, 127, 0);
+
+    // Verify requested bank exists in loaded presets; fall back to GM Bank 0 to avoid empty banks
+    if (!drum && resolvedBank !== 0 && this.activeBankInfo) {
+      const exact = this.activeBankInfo.presets.some(
+        (p) => !p.isPercussion && p.bank === resolvedBank && p.program === prog
+      );
+      if (!exact) {
+        resolvedBank = 0;
+      }
+    }
+
+    this.channelPrograms.set(ch, { bank: resolvedBank, program: prog, isPercussion: drum });
+
+    if (this.coreProcessor) {
+      if (drum && ch !== 9) {
+        this.coreProcessor.midiChannels[ch]?.setDrums?.(true);
+      }
+      this.coreProcessor.controllerChange(ch, 0 as MIDIController, resolvedBank);
+      this.coreProcessor.controllerChange(ch, 32 as MIDIController, 0);
       this.coreProcessor.programChange(ch, prog);
       if (this.options.dryOnly) {
         this.coreProcessor.controllerChange(ch, 91 as MIDIController, 0);
@@ -1144,7 +1377,11 @@ export class SpessaSynthAdapter {
       }
     }
     if (this.workletSynth) {
-      this.workletSynth.controllerChange(ch, 0 as MIDIController, bnk);
+      if (drum && ch !== 9) {
+        this.workletSynth.midiChannels?.[ch]?.setDrums?.(true);
+      }
+      this.workletSynth.controllerChange(ch, 0 as MIDIController, resolvedBank);
+      this.workletSynth.controllerChange(ch, 32 as MIDIController, 0);
       this.workletSynth.programChange(ch, prog);
       if (this.options.dryOnly) {
         this.workletSynth.controllerChange(ch, 91 as MIDIController, 0);
@@ -1153,23 +1390,39 @@ export class SpessaSynthAdapter {
     }
   }
 
-  public noteOn(channel: number, midi: number, velocity: number): void {
-    const ch = Math.max(0, Math.floor(channel));
-    const note = Math.max(0, Math.min(127, Math.round(midi)));
-    const vel = Math.max(0, Math.min(127, Math.round(velocity)));
+  public noteOn(
+    channel: number,
+    midi: number,
+    velocity: number,
+    options?: { isNiente?: boolean }
+  ): void {
+    const ch = this.ensureChannelAllocated(channel);
+    const note = clampFiniteInt(midi, 0, 127, 60);
+    const vel = clampFiniteInt(velocity, 1, 127, 80);
+
+    // Protect non-niente notes from inheriting a muted CC7 or CC11=0 state from a preceding .niente passage
+    if (!options?.isNiente) {
+      if ((this.channelCc7.get(ch) ?? 100) <= 0) {
+        this.controlChange(ch, 7, 100);
+      }
+      if ((this.channelCc11.get(ch) ?? 127) <= 0 || this.channelNienteActive.get(ch)) {
+        this.controlChange(ch, 11, 127);
+      }
+      this.channelNienteActive.set(ch, false);
+    } else {
+      this.channelNienteActive.set(ch, true);
+    }
+
     if (this.workletSynth) {
       this.workletSynth.noteOn(ch, note, vel);
     } else if (this.coreProcessor) {
-      while (this.coreProcessor.midiChannels.length <= ch) {
-        this.coreProcessor.createMIDIChannel();
-      }
       this.coreProcessor.noteOn(ch, note, vel);
     }
   }
 
   public noteOff(channel: number, midi: number): void {
-    const ch = Math.max(0, Math.floor(channel));
-    const note = Math.max(0, Math.min(127, Math.round(midi)));
+    const ch = this.ensureChannelAllocated(channel);
+    const note = clampFiniteInt(midi, 0, 127, 60);
     if (this.workletSynth) {
       this.workletSynth.noteOff(ch, note);
     } else if (this.coreProcessor) {
@@ -1178,31 +1431,35 @@ export class SpessaSynthAdapter {
   }
 
   public controlChange(channel: number, cc: number, value: number): void {
-    const ch = Math.max(0, Math.floor(channel));
-    const c = Math.max(0, Math.min(127, Math.round(cc)));
+    const ch = this.ensureChannelAllocated(channel);
+    const c = clampFiniteInt(cc, 0, 127, 0);
     const v =
       this.options.dryOnly && (c === 91 || c === 93)
         ? 0
-        : Math.max(0, Math.min(127, Math.round(value)));
+        : clampFiniteInt(value, 0, 127, 0);
+
+    if (c === 7) {
+      this.channelCc7.set(ch, v);
+    } else if (c === 11) {
+      this.channelCc11.set(ch, v);
+      if (v > 0) {
+        this.channelNienteActive.set(ch, false);
+      }
+    }
+
     if (this.workletSynth) {
       this.workletSynth.controllerChange(ch, c as MIDIController, v);
     } else if (this.coreProcessor) {
-      while (this.coreProcessor.midiChannels.length <= ch) {
-        this.coreProcessor.createMIDIChannel();
-      }
       this.coreProcessor.controllerChange(ch, c as MIDIController, v);
     }
   }
 
   public pitchBend(channel: number, value14Bit: number): void {
-    const ch = Math.max(0, Math.floor(channel));
-    const val = Math.max(0, Math.min(16383, Math.round(value14Bit)));
+    const ch = this.ensureChannelAllocated(channel);
+    const val = clampFiniteInt(value14Bit, 0, 16383, 8192);
     if (this.workletSynth) {
       this.workletSynth.pitchWheel(ch, val);
     } else if (this.coreProcessor) {
-      while (this.coreProcessor.midiChannels.length <= ch) {
-        this.coreProcessor.createMIDIChannel();
-      }
       this.coreProcessor.pitchWheel(ch, val);
     }
   }
@@ -1476,6 +1733,8 @@ export class SpessaSynthAdapter {
       }
     }
     this.workletSynth = null;
+    this.workletBankLoaded = false;
+    this.workletChannelCount = 16;
     this.connectedDestination = null;
     if (this.coreProcessor) {
       try {
@@ -1491,13 +1750,18 @@ export class SpessaSynthAdapter {
     this.currentBankKey = null;
     this.audioCtx = null;
     this.channelPrograms.clear();
+    this.resetTrackChannelAssignments();
     this.vault.clearMemory();
     this.mode = 'uninitialized';
   }
 
   private reapplyChannelPrograms(): void {
     for (const [ch, cfg] of this.channelPrograms.entries()) {
-      this.setChannelProgram(ch, cfg.program, cfg.bank);
+      this.setChannelProgram(ch, cfg.program, cfg.bank, cfg.isPercussion);
+      const savedVol = this.channelCc7.get(ch) ?? 100;
+      const savedExpr = this.channelCc11.get(ch) ?? 127;
+      this.controlChange(ch, 7, savedVol > 0 ? savedVol : 100);
+      this.controlChange(ch, 11, savedExpr > 0 ? savedExpr : 127);
     }
   }
 }

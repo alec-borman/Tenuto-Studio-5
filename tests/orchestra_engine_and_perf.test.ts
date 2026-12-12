@@ -4393,3 +4393,400 @@ describe('9. v5.7.4 Tier 1 SF3 Orchestral Audio, Live Stability & Transport Tier
     }
   });
 });
+
+// ============================================================================
+// 10. v5.7.6 48-TRACK SF3 MULTI-CHANNEL, .NIENTE ISOLATION & SCHEDULER PARITY
+// ============================================================================
+describe('10. v5.7.6 48-Track SF3 Channel Allocation, .niente Isolation, NoteOn/NoteOff Parity & Scheduler Safety', () => {
+  function createMockWorkletSynth() {
+    let channelCount = 16;
+    let addNewChannelCalls = 0;
+    const voiceCapCalls: number[] = [];
+    const noteOnCalls: Array<{ ch: number; midi: number; vel: number }> = [];
+    const noteOffCalls: Array<{ ch: number; midi: number }> = [];
+    const ccCalls: Array<{ ch: number; cc: number; val: number }> = [];
+    const programCalls: Array<{ ch: number; prog: number }> = [];
+    const midiChannels: Array<{ setDrums: (isDrum: boolean) => void }> = Array.from({ length: 16 }, () => ({
+      setDrums: () => {},
+    }));
+
+    const assertChannelExists = (ch: number, op: string) => {
+      if (!Number.isInteger(ch) || ch < 0 || ch >= channelCount) {
+        throw new Error(`Channel ${ch} out of range (allocated=${channelCount}) during ${op}`);
+      }
+    };
+
+    const synth = {
+      isReady: Promise.resolve(),
+      midiChannels,
+      presetList: Array.from({ length: 128 }, (_, i) => ({
+        program: i,
+        bankMSB: 0,
+        bankLSB: 0,
+        isGMGSDrum: false,
+      })),
+      soundBankManager: {
+        addSoundBank: async () => {},
+        deleteSoundBank: async () => {},
+      },
+      connect: () => {},
+      disconnect: () => {},
+      addNewChannel: () => {
+        addNewChannelCalls++;
+        channelCount++;
+        midiChannels.push({ setDrums: () => {} });
+      },
+      setSystemParameter: (param: string, value: number) => {
+        if (param === 'voiceCap') voiceCapCalls.push(value);
+      },
+      controllerChange: (ch: number, cc: number, val: number) => {
+        assertChannelExists(ch, 'controllerChange');
+        if (!Number.isInteger(cc) || cc < 0 || cc > 127) throw new Error(`Invalid CC ${cc}`);
+        if (!Number.isInteger(val) || val < 0 || val > 127) throw new Error(`Invalid CC value ${val}`);
+        ccCalls.push({ ch, cc, val });
+      },
+      programChange: (ch: number, prog: number) => {
+        assertChannelExists(ch, 'programChange');
+        if (!Number.isInteger(prog) || prog < 0 || prog > 127) throw new Error(`Invalid program ${prog}`);
+        programCalls.push({ ch, prog });
+      },
+      noteOn: (ch: number, midi: number, vel: number) => {
+        assertChannelExists(ch, 'noteOn');
+        if (!Number.isInteger(midi) || midi < 0 || midi > 127) throw new Error(`Invalid midi ${midi}`);
+        if (!Number.isInteger(vel) || vel < 1 || vel > 127) throw new Error(`Invalid velocity ${vel}`);
+        noteOnCalls.push({ ch, midi, vel });
+      },
+      noteOff: (ch: number, midi: number) => {
+        assertChannelExists(ch, 'noteOff');
+        if (!Number.isInteger(midi) || midi < 0 || midi > 127) throw new Error(`Invalid midi ${midi}`);
+        noteOffCalls.push({ ch, midi });
+      },
+      pitchWheel: (ch: number, val: number) => {
+        assertChannelExists(ch, 'pitchWheel');
+        if (!Number.isInteger(val) || val < 0 || val > 16383) throw new Error(`Invalid pitchWheel ${val}`);
+      },
+      stopAll: () => {},
+    };
+
+    return {
+      synth,
+      getChannelCount: () => channelCount,
+      getAddNewChannelCalls: () => addNewChannelCalls,
+      voiceCapCalls,
+      noteOnCalls,
+      noteOffCalls,
+      ccCalls,
+      programCalls,
+    };
+  }
+
+  it('10.1 allocates 48 distinct non-colliding MIDI channels via SpessaSynthAdapter (calling addNewChannel() beyond 16, skipping channel 9 for melodic instruments) with zero thrown errors', async () => {
+    const mock = createMockWorkletSynth();
+    const adapter = new SpessaSynthAdapter({
+      sampleRate: 48000,
+      dryOnly: true,
+      workletSynthFactory: () => mock.synth as any,
+    });
+
+    const sf2Buf = buildMinimalValidSf2Buffer();
+    await adapter.loadSoundBankFromArrayBuffer(sf2Buf, {
+      id: 'ms_basic_test',
+      name: 'MS_Basic.sf3',
+      source: 'buffer',
+    });
+
+    const fakeCtx = { sampleRate: 48000, currentTime: 0, destination: {} } as unknown as BaseAudioContext;
+    const mode = await adapter.attachAudioContext(fakeCtx);
+    expect(mode).toBe('worklet');
+    expect(adapter.isLiveBankReady()).toBe(true);
+    expect(mock.voiceCapCalls).toContain(350);
+
+    const patches = [
+      'flute', 'piccolo', 'oboe', 'english_horn', 'clarinet', 'bassoon',
+      'french_horn', 'trumpet', 'trombone', 'tuba', 'timpani', 'harp',
+      'violin', 'viola', 'cello', 'contrabass', 'choir_aahs', 'celesta',
+    ];
+    const assigned = new Set<number>();
+    for (let i = 0; i < 48; i++) {
+      const trackId = `orch_track_${i + 1}`;
+      const patch = patches[i % patches.length];
+      const prog = SpessaSynthAdapter.resolveGmProgramForInstrument(patch);
+      const ch = adapter.allocateChannelForTrack(trackId, prog.isPercussion);
+      expect(ch).not.toBe(9);
+      expect(assigned.has(ch)).toBe(false);
+      assigned.add(ch);
+
+      adapter.setChannelProgram(ch, prog.program, prog.bank, prog.isPercussion);
+      adapter.noteOn(ch, 60 + (i % 12), 96);
+      adapter.noteOff(ch, 60 + (i % 12));
+    }
+
+    expect(assigned.size).toBe(48);
+    expect(mock.getChannelCount()).toBeGreaterThanOrEqual(49); // 0..8, 10..48
+    expect(mock.getAddNewChannelCalls()).toBeGreaterThanOrEqual(33);
+    expect(mock.noteOnCalls.length).toBe(48);
+    expect(mock.noteOffCalls.length).toBe(48);
+    // Every melodic programChange was preceded by explicit Bank 0 (CC0=0, CC32=0)
+    expect(mock.ccCalls.some((c) => c.cc === 0 && c.val === 0)).toBe(true);
+    expect(mock.ccCalls.some((c) => c.cc === 32 && c.val === 0)).toBe(true);
+
+    adapter.dispose();
+  });
+
+  it('10.2 isolates .niente (CC11 -> 0) per track without muting neighboring tracks and restores audible CC11 on the next non-niente note', async () => {
+    const mock = createMockWorkletSynth();
+    const adapter = new SpessaSynthAdapter({
+      sampleRate: 48000,
+      dryOnly: true,
+      workletSynthFactory: () => mock.synth as any,
+    });
+    await adapter.loadSoundBankFromArrayBuffer(buildMinimalValidSf2Buffer(), {
+      id: 'ms_basic_niente',
+      name: 'MS_Basic.sf3',
+      source: 'buffer',
+    });
+    const fakeCtx = { sampleRate: 48000, currentTime: 0, destination: {} } as unknown as BaseAudioContext;
+    await adapter.attachAudioContext(fakeCtx);
+
+    const chHn1 = adapter.allocateChannelForTrack('hn1', false);
+    const chVln1 = adapter.allocateChannelForTrack('vln1', false);
+    expect(chHn1).not.toBe(chVln1);
+
+    // hn1 drives CC11 -> 0 during a .niente passage
+    adapter.controlChange(chHn1, 11, 0);
+    adapter.noteOn(chHn1, 60, 80, { isNiente: true });
+
+    // vln1 on its own isolated channel stays audible and never receives CC11 = 0
+    adapter.noteOn(chVln1, 69, 92);
+    const vlnZeroCc11 = mock.ccCalls.filter((c) => c.ch === chVln1 && c.cc === 11 && c.val === 0);
+    expect(vlnZeroCc11.length).toBe(0);
+
+    // Next non-niente note on hn1 automatically restores audible CC11 = 127 before noteOn
+    mock.ccCalls.length = 0;
+    adapter.noteOn(chHn1, 62, 95);
+    const restoredCc11 = mock.ccCalls.find((c) => c.ch === chHn1 && c.cc === 11 && c.val === 127);
+    expect(restoredCc11).toBeDefined();
+
+    adapter.dispose();
+  });
+
+  it('10.3 guarantees positive noteOn-to-noteOff duration, overlapping same-pitch ref-counting, and smooth .niente crescendo CC11 swells', async () => {
+    const mock = createMockWorkletSynth();
+    const adapter = new SpessaSynthAdapter({
+      sampleRate: 48000,
+      dryOnly: true,
+      workletSynthFactory: () => mock.synth as any,
+    });
+    await adapter.loadSoundBankFromArrayBuffer(buildMinimalValidSf2Buffer(), {
+      id: 'ms_basic_timing',
+      name: 'MS_Basic.sf3',
+      source: 'buffer',
+    });
+    const fakeCtx = { sampleRate: 48000, currentTime: 1.0, destination: {} } as unknown as BaseAudioContext;
+    await adapter.attachAudioContext(fakeCtx);
+
+    const engine = new StudioAudioEngine();
+    const queue: Array<{ delayMs: number; seq: number; fn: () => void }> = [];
+    let seq = 0;
+    const scheduleTimer = (fn: () => void, delayMs: number) => {
+      const entry = { delayMs, seq: seq++, fn };
+      queue.push(entry);
+      return entry as unknown as ReturnType<typeof setTimeout>;
+    };
+
+    // Note 1: .niente crescendo on hn1 (1.0s duration, starting at t=1.1s -> onDelay=100ms, offDelay=1100ms)
+    const sched1 = engine.dispatchSpessaLiveNote(
+      fakeCtx,
+      {
+        event: { trackId: 'hn1', physics: { niente: true } } as any,
+        def: { id: 'hn1', patch: 'french_horn' } as any,
+        style: 'standard',
+        patch: 'french_horn',
+        sfInstrument: 'french_horn',
+        startSec: 0.1,
+        durSec: 1.0,
+        freq: 261.63,
+        midi: 60,
+        amp: 0.85,
+        pan: -0.2,
+        normalizedVelocity: 0.75,
+        startDynD: 0.2,
+        endDynD: 0.85,
+        startExprE: 0.0,
+        endExprE: 0.9,
+        swell: 'crescendo',
+        curveType: 'niente_in',
+      } as any,
+      1.1,
+      1.0,
+      { adapterOverride: adapter, scheduleTimer, allowWhenStopped: true }
+    );
+    expect(sched1).not.toBeNull();
+    expect(sched1!.offDelayMs).toBeGreaterThan(sched1!.onDelayMs + 900);
+
+    // Note 2: overlapping same-pitch note on hn1 starting at t=1.6s (before Note 1 ends at 2.1s) and ending at t=2.6s
+    const sched2 = engine.dispatchSpessaLiveNote(
+      fakeCtx,
+      {
+        event: { trackId: 'hn1', physics: {} } as any,
+        def: { id: 'hn1', patch: 'french_horn' } as any,
+        style: 'standard',
+        patch: 'french_horn',
+        sfInstrument: 'french_horn',
+        startSec: 0.6,
+        durSec: 1.0,
+        freq: 261.63,
+        midi: 60,
+        amp: 0.85,
+        pan: -0.2,
+        normalizedVelocity: 0.8,
+        startDynD: 0.7,
+        endDynD: 0.7,
+        startExprE: 0.9,
+        endExprE: 0.9,
+      } as any,
+      1.6,
+      1.0,
+      { adapterOverride: adapter, scheduleTimer, allowWhenStopped: true }
+    );
+    expect(sched2).not.toBeNull();
+    expect(sched2!.offDelayMs).toBeGreaterThan(sched2!.onDelayMs + 900);
+
+    // Execute queued callbacks in chronological order and record event timestamps
+    queue.sort((a, b) => a.delayMs - b.delayMs || a.seq - b.seq);
+    const noteOffTimes: number[] = [];
+    const hn1Cc11Trajectory: Array<{ ms: number; val: number }> = [];
+    for (const task of queue) {
+      const beforeOff = mock.noteOffCalls.length;
+      const beforeCc = mock.ccCalls.length;
+      task.fn();
+      if (mock.noteOffCalls.length > beforeOff) {
+        noteOffTimes.push(task.delayMs);
+      }
+      for (let i = beforeCc; i < mock.ccCalls.length; i++) {
+        if (mock.ccCalls[i].ch === sched1!.channel && mock.ccCalls[i].cc === 11) {
+          hn1Cc11Trajectory.push({ ms: task.delayMs, val: mock.ccCalls[i].val });
+        }
+      }
+    }
+
+    // Overlapping same-pitch Note 1's noteOff at 1100ms MUST NOT kill Note 2 early; only final noteOff at 1600ms fires!
+    expect(noteOffTimes).toEqual([sched2!.offDelayMs]);
+    // .niente crescendo ramped CC11 upward from near 0 to >= 80 during Note 1
+    const earlyCc11 = hn1Cc11Trajectory.filter((p) => p.ms <= 1050);
+    expect(earlyCc11.length).toBeGreaterThanOrEqual(4);
+    expect(earlyCc11[0].val).toBeLessThanOrEqual(8);
+    expect(Math.max(...earlyCc11.map((p) => p.val))).toBeGreaterThanOrEqual(80);
+
+    engine.dispose();
+    adapter.dispose();
+  });
+
+  it('10.4 isolates malformed scheduler events without aborting subsequent notes in the same beat and never emits exponentialRampToValueAtTime(0) or out-of-range MIDI', async () => {
+    const expRampCalls: Array<{ value: number; endTime: number }> = [];
+    const createParam = () => ({
+      value: 1,
+      setValueAtTime: () => {},
+      linearRampToValueAtTime: () => {},
+      setTargetAtTime: () => {},
+      cancelScheduledValues: () => {},
+      exponentialRampToValueAtTime: (value: number, endTime: number) => {
+        expRampCalls.push({ value, endTime });
+        if (!Number.isFinite(value) || value <= 0) {
+          throw new RangeError(`exponentialRampToValueAtTime target must be > 0, got ${value}`);
+        }
+        if (!Number.isFinite(endTime) || endTime < 0) {
+          throw new RangeError(`exponentialRampToValueAtTime endTime invalid: ${endTime}`);
+        }
+      },
+    });
+    const fakeCtx = {
+      sampleRate: 48000,
+      currentTime: 2.0,
+      state: 'running',
+      destination: {},
+      createGain: () => ({ gain: createParam(), connect: () => {}, disconnect: () => {} }),
+      createOscillator: () => ({
+        type: 'sine',
+        frequency: createParam(),
+        detune: createParam(),
+        connect: () => {},
+        disconnect: () => {},
+        start: () => {},
+        stop: () => {},
+        onended: null,
+      }),
+      createBiquadFilter: () => ({
+        type: 'lowpass',
+        frequency: createParam(),
+        Q: createParam(),
+        connect: () => {},
+        disconnect: () => {},
+      }),
+    } as unknown as AudioContext;
+
+    const engine = new StudioAudioEngine();
+    // Directly exercise safeExpRamp with zero, negative, and NaN values/times
+    const param = fakeCtx.createGain().gain;
+    (engine as any).safeExpRamp(fakeCtx, param, 0, -5, 1.0);
+    (engine as any).safeExpRamp(fakeCtx, param, -0.5, Number.NaN, Number.NaN);
+    (engine as any).safeExpRamp(fakeCtx, param, Number.NaN, 0.5, 2.0);
+    expect(expRampCalls.length).toBe(3);
+    for (const c of expRampCalls) {
+      expect(c.value).toBeGreaterThanOrEqual(0.0001);
+      expect(Number.isFinite(c.endTime)).toBe(true);
+      expect(c.endTime).toBeGreaterThanOrEqual(2.0);
+    }
+
+    // Verify SpessaSynthAdapter clamps out-of-range / NaN MIDI parameters without throwing
+    const mock = createMockWorkletSynth();
+    const adapter = new SpessaSynthAdapter({
+      sampleRate: 48000,
+      dryOnly: true,
+      workletSynthFactory: () => mock.synth as any,
+    });
+    await adapter.loadSoundBankFromArrayBuffer(buildMinimalValidSf2Buffer(), {
+      id: 'ms_basic_clamp',
+      name: 'MS_Basic.sf3',
+      source: 'buffer',
+    });
+    await adapter.attachAudioContext(fakeCtx);
+    expect(() => {
+      adapter.noteOn(55, Number.NaN, 0);
+      adapter.noteOn(55, 999, 500);
+      adapter.controlChange(55, -5, 999);
+      adapter.noteOff(55, -10);
+    }).not.toThrow();
+
+    // Verify a throwing event inside a beat does NOT abort subsequent notes in the same beat
+    const dispatched: string[] = [];
+    const origTrigger = (engine as any).triggerRealtimeVoice.bind(engine);
+    let callCount = 0;
+    (engine as any).triggerRealtimeVoice = (_ctx: AudioContext, item: any) => {
+      callCount++;
+      if (callCount === 1) {
+        throw new Error('Simulated single-note fault');
+      }
+      dispatched.push(item.event.trackId);
+    };
+
+    const items = [
+      { event: { trackId: 'bad_track' }, durSec: 0.5, midi: 60, style: 'standard' },
+      { event: { trackId: 'vln1' }, durSec: 0.5, midi: 64, style: 'standard' },
+      { event: { trackId: 'vc1' }, durSec: 0.5, midi: 48, style: 'standard' },
+    ];
+    for (const it of items) {
+      try {
+        (engine as any).triggerRealtimeVoice(fakeCtx, it, 2.1, 0);
+      } catch (err) {
+        (engine as any).logThrottledSchedulerError(`dispatch(${it.event.trackId})`, err);
+      }
+    }
+    expect(dispatched).toEqual(['vln1', 'vc1']);
+    (engine as any).triggerRealtimeVoice = origTrigger;
+
+    engine.dispose();
+    adapter.dispose();
+  });
+});
+

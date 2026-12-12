@@ -6,7 +6,7 @@
 
   [![Live Web Studio](https://img.shields.io/badge/Try_Live_Web_Studio-tenuto--studio--5--production.up.railway.app-10b981?style=for-the-badge)](https://tenuto-studio-5-production.up.railway.app/)
 
-  [![Release: v5.7.4](https://img.shields.io/badge/Release-v5.7.4-2563eb.svg)](./SPEC.md)
+  [![Release: v5.7.6](https://img.shields.io/badge/Release-v5.7.6-2563eb.svg)](./SPEC.md)
   [![Grammar Guide: TENUTO_GRAMMAR.md](https://img.shields.io/badge/Grammar_Guide-TENUTO__GRAMMAR.md-10b981.svg)](./TENUTO_GRAMMAR.md)
   [![Composition Manual](https://img.shields.io/badge/Composition_Guide-Definitive_Manual-f59e0b.svg)](./Definitive%20Guide%20to%20Tenuto%20Composition.md)
   [![Third-Party Notices](https://img.shields.io/badge/Licenses-THIRD__PARTY__NOTICES-0ea5e9.svg)](./THIRD_PARTY_NOTICES.md)
@@ -26,7 +26,7 @@ Launch **Tenuto Studio 5** immediately in your browser with zero installation:
 
 ## What is Tenuto Studio 5?
 
-**Tenuto Studio 5 (`v5.7.4`)** is a bi-directional, code-driven Digital Audio Workstation (DAW), Three-Tier Hybrid Orchestral & Multi-Engine Synthesizer Workstation, and 60+ FPS scrolling score player built around the **Tenuto 5.0 / 6.0** domain-specific language (`.ten`).
+**Tenuto Studio 5 (`v5.7.6`)** is a bi-directional, code-driven Digital Audio Workstation (DAW), Three-Tier Hybrid Orchestral & Multi-Engine Synthesizer Workstation, and 60+ FPS scrolling score player built around the **Tenuto 5.0 / 6.0** domain-specific language (`.ten`).
 
 In Tenuto Studio 5, **human-readable `.ten` source code is the single Source of Truth**:
 
@@ -168,7 +168,7 @@ npm install
 npm run electron:build:mac
 
 # 3. Run the macOS installer
-open release/"Tenuto Studio 5-5.7.4-arm64.pkg"
+open release/"Tenuto Studio 5-5.7.6-arm64.pkg"
 ```
 
 ### Option 1B: Windows Desktop App (`.exe` NSIS Setup Installer)
@@ -185,7 +185,7 @@ npm install
 npm run electron:build:win
 
 # 3. Launch the generated Setup .exe inside the release/ folder
-start "" "release\Tenuto Studio 5 Setup 5.7.4.exe"
+start "" "release\Tenuto Studio 5 Setup 5.7.6.exe"
 ```
 
 ### Option 2: Local Web Development & Verification
@@ -285,11 +285,14 @@ npx repomix
 
 ---
 
-## Release Notes (`v5.7.4`)
+## Release Notes (`v5.7.6`)
 
 ### Latest Releases
 
-* **`v5.7.4` (Current):** Restored real **Tier 1 MIT `.sf3` Orchestral Audio** and eliminated live playback dropouts:
+* **`v5.7.6` (Current):** Fixed silent Tier 1 SF3 playback gaps, 48-track channel overflow exceptions, and live scheduler aborts:
+  * **Dynamic Multi-Channel SpessaSynth Allocation (`SpessaSynthAdapter.ts`, `StudioAudioEngine.ts`):** Added automatic `addNewChannel()` channel expansion for 16 to 64+ track orchestral scores (skipping channel 9 for melodic tracks and assigning percussion cleanly), explicit GM Bank 0 (`CC0`/`CC32`) preset selection, `350`-voice polyphony cap on live `WorkletSynthesizer` instances, strict finite integer MIDI parameter clamping, and per-track `.niente` (`CC11`) swell automation and recovery so a `.niente` passage never silences subsequent notes or neighboring tracks.
+  * **Hardened Live Scheduler & Safe AudioParam Ramps (`StudioAudioEngine.ts`):** Isolated per-event live scheduler dispatch in throttled `try/catch` guards so a single malformed event never aborts remaining notes in a beat, verified millisecond `noteOn`/`noteOff` duration parity with active same-pitch ref-counting and clean timer cancellation on `stop()`, clamped all `exponentialRampToValueAtTime` targets (`>= 0.0001`) and timestamps, and extended the startup audio diagnostic log with allocated SF3 channels, loaded preset count, and active voice cap.
+* **`v5.7.4`:** Restored real **Tier 1 MIT `.sf3` Orchestral Audio** and eliminated live playback dropouts:
   * **Automatic Tier 1 `.sf3` Loading & Persistent Caching (`vite.config.ts`, `SpessaSynthAdapter.ts`, `StudioAudioEngine.ts`):** Served and emitted `spessasynth_processor.min.js` directly in Vite dev and production builds, replaced broken CDN links with verified CORS-friendly MIT `.sf3` mirrors, validated `RIFF`/`sfbk` payloads (`> 1 MB`) before persisting to OPFS and CacheStorage, and enforced strict single-engine orchestral routing so procedural placeholder zones never override real Tier 1 `.sf3` or Tier 2 `.sfz` sample playback.
   * **Live Playback Stability & Transport Audio Tier Badge (`AudioContextManager.ts`, `OrchestralEngineCore.ts`, `ConcertHallStage.ts`, `TenutoProcessor.ts`, `StudioAudioEngine.ts`, `Transport.tsx`, `SplitWorkspace.tsx`):** Instantiated `AudioContext` with `{ latencyHint: 'playback' }`, bypassed pure-JS OLA FFT convolution on the live AudioWorklet thread (retaining full offline WAV True Stereo OLA), raised `MAX_SCHEDULED_EVENTS` to `8192`, batched per-tick worklet commands with `450 ms` lookahead, hardened FDN/biquad/DC-blocker finite guards and same-pitch legato note-off handling, and added the live Transport Audio Tier status badge (`Tier 2: SFZ`, `Tier 1: SF3`, `Loading SF3...`, `Fallback: Procedural`).
 * **`v5.7.2`:** Implemented the **Three-Tier Hybrid Orchestral Sound Engine** and **Large-Score 60+ FPS / Zero-Dropout Performance Overhaul**:

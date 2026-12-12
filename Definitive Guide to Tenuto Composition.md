@@ -1,5 +1,5 @@
 # The Definitive Guide to Music Creation in Tenuto Studio 5 (`.ten`)
-### Complete Grammar Specification, Multi-Engine Synthesis Physics, Three-Tier Orchestral Acoustics & Studio Engineering Manual (`v5.7.4`)
+### Complete Grammar Specification, Multi-Engine Synthesis Physics, Three-Tier Orchestral Acoustics & Studio Engineering Manual (`v5.7.6`)
 
 > **Self-Contained Reference:** This manual contains the complete **Tenuto 6.0 (`.ten`)** formal grammar, compiler rules, 6-family instrument & patch catalog (`synth`, `sc:*`, `mi:*`, `daisy:*`, `stk:*`, `sp:*`, and 128 GM HD SoundFonts), continuous synthesizer & physical-modeling modifiers, Strudel pattern combinators, 42+ studio, Dubstep & mastering DSP effects, Dual-Domain Non-Measure Music containers (`flow`, `timeline`, `loop`, `box`, `cue`), psychoacoustic voicing laws, and ready-to-run stylistic blueprints. A human composer or AI agent reading **only this document** has 100% of the knowledge required to write studio-mastered, multi-track `.ten` compositions from scratch.
 
@@ -26,7 +26,7 @@
 
 ## 1. The Ontological Shift: Sound Design as Composition
 
-In traditional acoustic notation, instrument luthiery and musical composition are separated: a composer writes pitches and rhythms assuming a fixed harmonic overtone spectrum. In **Tenuto Studio 5 (`v5.7.4`)**, that boundary dissolves. Because `.ten` code simultaneously declares the **acoustic physics of the signal path** and the **musical score**, a single held note or chord with evolving intra-note modulation carries the structural weight of an entire orchestral phrase.
+In traditional acoustic notation, instrument luthiery and musical composition are separated: a composer writes pitches and rhythms assuming a fixed harmonic overtone spectrum. In **Tenuto Studio 5 (`v5.7.6`)**, that boundary dissolves. Because `.ten` code simultaneously declares the **acoustic physics of the signal path** and the **musical score**, a single held note or chord with evolving intra-note modulation carries the structural weight of an entire orchestral phrase.
 
 ### The Three Laws of Tenuto Synthesis Composition
 
@@ -366,8 +366,8 @@ To guarantee that `measure 1`, `measure 2`, ..., `measure N` align 1-to-1 across
 | `.pull(ms)` / `.push(ms)` & `.pan(-1..1)` | Space / Time | Shifts physical playback late/early without altering the grid; sets per-note stereo pan. |
 | `.lyric("word")` | Vocal / Formant | Decomposes English syllables into Klatt vowel formants ($F_1, F_2, F_3$) and SATB Singer's Formant Cluster (`2.4–3.4 kHz`); drives `.fx(vocoder)`. |
 
-### 8.1 Three-Tier Hybrid Orchestral Control Model (`v5.7.4`)
-Tenuto Studio 5 `v5.7.4` decouples orchestral acoustics across **4 orthogonal control axes** (`D(t)` CC1 timbre & brass wave-steepening, `E(t)` CC11 / `.niente` pure gain down to exact `0.0` / $-\infty\text{ dB}$, `V` note-on attack transient bite, and `Vib(t)` CC21 coupled FM/AM/body-formant vibrato bypassed cleanly by `.non_vib`):
+### 8.1 Three-Tier Hybrid Orchestral Control Model (`v5.7.6`)
+Tenuto Studio 5 `v5.7.6` decouples orchestral acoustics across **4 orthogonal control axes** (`D(t)` CC1 timbre & brass wave-steepening, `E(t)` CC11 / `.niente` pure gain down to exact `0.0` / $-\infty\text{ dB}$, `V` note-on attack transient bite, and `Vib(t)` CC21 coupled FM/AM/body-formant vibrato bypassed cleanly by `.non_vib`):
 * **21 Orchestral Modifiers:** Dynamics (`.ppp`, `.fff`, `.fp`, `.sfz`, `.rfz`, `.subp`, `.niente`, `.expr(start, end)`), bow & playing techniques (`.spicc`, `.sul_pont`, `.sul_tasto`, `.col_legno`, `.harmonics`, `.flutter` / `.flutter_tongue`, `.portamento`, `.non_vib`), and the **5-Mute Filter Bank** (`.con_sord`, `.straight_mute`, `.cup_mute`, `.harmon_mute`, `.stopped`).
 * **Performance Articulation & Section Physics:** Ensemble string/wind/brass sections automatically apply **Auto-Divisi** (`1/sqrt(N)` chord energy normalization + stereo/timing/detune decorrelation), **Hybrid Legato** (`45–110 ms` velocity-scaled transient bypass + `30–65 ms` equal-power `cos/sin` overlap + same-pitch re-bow dip), and **Neighbor-Borrowing Round-Robin** (`[0, +1, -1, +2]` range-clamped cycle with inverse spectral tilt).
 * **Concert Hall Seating & Multi-Bar Macros:** Set `seating: "american"` or `"european"` (`"german"` alias) and `soundfont_tier: "auto" | "sfz" | "spessasynth" | "procedural"` in `meta @{ ... }` to place all 28 orchestral sections on a `20m × 13m × 11m` shoebox stage with 4-tap ISM reflections, ISO 9613-1 air-absorption shelves (`<= ±0.3 dB` at 4/8/16 kHz), and 4-channel True Stereo OLA + stateful Signalsmith FDN reverb. Multi-bar macros (e.g., an 8-bar ostinato inside `measure 21` followed by `measure 29`) advance measure alignment cleanly with zero collisions, and 1,042-measure (~35,000-event) scores render at 60+ FPS with bounded chunked streaming `.wav` export.
@@ -658,7 +658,7 @@ tenuto "6.0" {
 ```
 
 ### Blueprint 9: Three-Tier Hybrid Concert Hall Orchestra (`seating: "european"`)
-Showcases the v5.7.4 Three-Tier Orchestral Engine (`seating: "european"`, `soundfont_tier: "auto"`), `concert_hall` True Stereo stage bus, decoupled `.niente` / `.expr(...)` dynamics, 5-mute filter bank, `.sul_pont` / `.spicc` / `.flutter` / `.portamento` / `.non_vib` articulations, Auto-Divisi chords, and SATB Singer's Formant choral projection:
+Showcases the v5.7.6 Three-Tier Orchestral Engine (`seating: "european"`, `soundfont_tier: "auto"`), `concert_hall` True Stereo stage bus, decoupled `.niente` / `.expr(...)` dynamics, 5-mute filter bank, `.sul_pont` / `.spicc` / `.flutter` / `.portamento` / `.non_vib` articulations, Auto-Divisi chords, and SATB Singer's Formant choral projection:
 
 ```tenuto
 tenuto "6.0" {

@@ -541,6 +541,7 @@ export class StudioAudioEngine {
   private audioTierStatus: AudioTierStatus = 'fallback_procedural';
   private audioTierListeners: Set<(status: AudioTierStatus) => void> = new Set();
   private workletMaxQuantumMs: number = 0;
+  private schedulerWarnedErrors: Set<string> = new Set();
 
   private timelineHasContinuousSynth: boolean = false;
   private timelineHasOrchestralTracks: boolean = false;
@@ -1832,6 +1833,35 @@ export class StudioAudioEngine {
     return this.countInBars;
   }
 
+  private safeParamTime(ctx: BaseAudioContext, timeSec: number): number {
+    const now = Number.isFinite(ctx.currentTime) ? Math.max(0, ctx.currentTime) : 0;
+    return Number.isFinite(timeSec) ? Math.max(now, timeSec) : now;
+  }
+
+  private safeExpRamp(
+    ctx: BaseAudioContext,
+    param: AudioParam,
+    value: number,
+    endTimeSec: number,
+    minTimeSec?: number
+  ): void {
+    const safeVal = Number.isFinite(value) ? Math.max(0.0001, value) : 0.0001;
+    const minT =
+      minTimeSec !== undefined && Number.isFinite(minTimeSec)
+        ? this.safeParamTime(ctx, minTimeSec)
+        : this.safeParamTime(ctx, 0);
+    const safeT = Number.isFinite(endTimeSec) ? Math.max(minT, endTimeSec) : minT;
+    param.exponentialRampToValueAtTime(safeVal, safeT);
+  }
+
+  private logThrottledSchedulerError(contextLabel: string, err: unknown): void {
+    const msg = err instanceof Error ? err.message : String(err);
+    const key = `${contextLabel}:${msg}`;
+    if (this.schedulerWarnedErrors.has(key)) return;
+    this.schedulerWarnedErrors.add(key);
+    console.warn(`[Tenuto Scheduler] Isolated error in ${contextLabel}: ${msg}`);
+  }
+
   private scheduleMetronomeClick(
     ctx: BaseAudioContext,
     startSec: number,
@@ -1839,22 +1869,24 @@ export class StudioAudioEngine {
     isDownbeat: boolean
   ): void {
     if (!this.masterGain) return;
+    const t0 = this.safeParamTime(ctx, startSec);
+    const safeFreq = Number.isFinite(frequencyHz) ? Math.max(40, frequencyHz) : 880;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
 
     osc.type = isDownbeat ? 'triangle' : 'sine';
-    osc.frequency.setValueAtTime(frequencyHz, startSec);
-    osc.frequency.exponentialRampToValueAtTime(frequencyHz * 0.65, startSec + 0.032);
+    osc.frequency.setValueAtTime(safeFreq, t0);
+    this.safeExpRamp(ctx, osc.frequency, safeFreq * 0.65, t0 + 0.032, t0);
 
     const peak = isDownbeat ? 0.35 : 0.2;
-    gain.gain.setValueAtTime(0.0001, startSec);
-    gain.gain.linearRampToValueAtTime(peak, startSec + 0.002);
-    gain.gain.exponentialRampToValueAtTime(0.0001, startSec + 0.038);
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.linearRampToValueAtTime(peak, t0 + 0.002);
+    this.safeExpRamp(ctx, gain.gain, 0.0001, t0 + 0.038, t0 + 0.002);
 
     osc.connect(gain);
     gain.connect(this.masterGain);
-    osc.start(startSec);
-    osc.stop(startSec + 0.045);
+    osc.start(t0);
+    osc.stop(t0 + 0.045);
   }
 
   public toggleTrackMute(trackId: string): boolean {
@@ -3569,9 +3601,9 @@ export class StudioAudioEngine {
       playbackDiag.recordVoiceStolen(evTrackId, playheadSec);
     }
 
-    const safeStart = Math.max(ctx.currentTime + 0.006, absStartSec);
-    const durSec = Math.max(0.05, item.durSec - inNoteOffsetSec);
-    const orchDurSec = Math.max(0.015, item.durSec - inNoteOffsetSec);
+    const safeStart = this.safeParamTime(ctx, absStartSec) + (absStartSec <= ctx.currentTime + 0.004 ? 0.006 : 0);
+    const durSec = Math.max(0.05, Number.isFinite(item.durSec) ? item.durSec - inNoteOffsetSec : 0.25);
+    const orchDurSec = Math.max(0.03, Number.isFinite(item.durSec) ? item.durSec - inNoteOffsetSec : 0.25);
     const isDrumTrack = item.style === 'grid' || Boolean(item.gridKey);
     const targetBus: AudioNode = isDrumTrack ? this.drumBus : this.dryBus;
 
@@ -3582,7 +3614,7 @@ export class StudioAudioEngine {
       item.enginePath === 'orchestra' &&
       !item.bypassOrchestraCore &&
       this.spessaAdapter &&
-      this.spessaAdapter.getLoadedBankInfo() &&
+      this.spessaAdapter.isLiveBankReady() &&
       this.spessaAdapter.getMode() === 'worklet'
     ) {
       const globalTier = this.activeScoreSoundfontTier ?? this.orchestralTier;
@@ -3593,67 +3625,7 @@ export class StudioAudioEngine {
       const shouldUseSpessa =
         effTier === 'spessasynth' || (effTier === 'auto' && !hasRealTier2Samples);
       if (shouldUseSpessa) {
-        const tId = item.event.trackId || 'orch';
-        let ch = this.spessaLiveTrackChannels.get(tId);
-        if (ch === undefined) {
-          const chIdx = this.spessaLiveTrackChannels.size;
-          ch = chIdx >= 9 ? chIdx + 1 : chIdx;
-          this.spessaLiveTrackChannels.set(tId, ch);
-          const prog = SpessaSynthAdapter.resolveGmProgramForInstrument(
-            item.sfInstrument || item.patch || 'violin'
-          );
-          this.spessaAdapter.setChannelProgram(ch, prog.program, prog.bank);
-        }
-        const spessa = this.spessaAdapter;
-        const activeSession = this.playbackSessionId;
-        const divGain = item.articulationPlan?.divisiGainScalar ?? 1.0;
-        const vel = Math.max(
-          1,
-          Math.min(127, Math.round((item.normalizedVelocity ?? 0.7) * divGain * 127))
-        );
-        const cc1Val = Math.max(0, Math.min(127, Math.round((item.startDynD ?? 0.6) * 127)));
-        const cc11Val = Math.max(0, Math.min(127, Math.round((item.startExprE ?? 1.0) * 127)));
-        const cc10Pan = Math.max(0, Math.min(127, Math.round(((item.pan ?? 0) + 1) * 63.5)));
-        const cc7Vol = Math.max(
-          1,
-          Math.min(127, Math.round(Math.min(1.0, Math.max(0.05, item.amp ?? 0.85)) * 118))
-        );
-        const midi = Math.max(0, Math.min(127, Math.round(item.midi)));
-        const noteKey = `${ch}:${midi}`;
-        const onDelayMs = Math.max(0, Math.round((safeStart - ctx.currentTime) * 1000));
-        const offDelayMs = Math.max(onDelayMs + 20, Math.round((safeStart + orchDurSec - ctx.currentTime) * 1000));
-
-        const triggerOn = () => {
-          if (!this.isPlaying || this.playbackSessionId !== activeSession) return;
-          this.spessaActiveNoteCounts.set(noteKey, (this.spessaActiveNoteCounts.get(noteKey) ?? 0) + 1);
-          spessa.controlChange(ch!, 7, cc7Vol);
-          spessa.controlChange(ch!, 10, cc10Pan);
-          spessa.controlChange(ch!, 1, cc1Val);
-          spessa.controlChange(ch!, 11, cc11Val);
-          spessa.noteOn(ch!, midi, vel);
-        };
-        if (onDelayMs <= 4) {
-          triggerOn();
-        } else {
-          const onTimer = setTimeout(() => {
-            this.spessaLiveTimers.delete(onTimer);
-            triggerOn();
-          }, onDelayMs);
-          this.spessaLiveTimers.add(onTimer);
-        }
-
-        const offTimer = setTimeout(() => {
-          this.spessaLiveTimers.delete(offTimer);
-          if (this.playbackSessionId !== activeSession) return;
-          const prevCount = this.spessaActiveNoteCounts.get(noteKey) ?? 0;
-          if (prevCount <= 1) {
-            this.spessaActiveNoteCounts.delete(noteKey);
-            spessa.noteOff(ch!, midi);
-          } else {
-            this.spessaActiveNoteCounts.set(noteKey, prevCount - 1);
-          }
-        }, offDelayMs);
-        this.spessaLiveTimers.add(offTimer);
+        this.dispatchSpessaLiveNote(ctx, item, safeStart, orchDurSec);
         return;
       }
     }
@@ -4494,10 +4466,10 @@ export class StudioAudioEngine {
       const baseCut = profile.filterCutoffHz;
       if (swell === 'crescendo') {
         toneFilter.frequency.setValueAtTime(Math.max(900, baseCut * 0.65), startSec);
-        toneFilter.frequency.exponentialRampToValueAtTime(Math.min(8500, baseCut * 1.25), startSec + durSec);
+        this.safeExpRamp(ctx, toneFilter.frequency, Math.min(8500, baseCut * 1.25), startSec + durSec, startSec);
       } else if (swell === 'diminuendo') {
         toneFilter.frequency.setValueAtTime(Math.min(8500, baseCut * 1.15), startSec);
-        toneFilter.frequency.exponentialRampToValueAtTime(Math.max(800, baseCut * 0.6), startSec + durSec);
+        this.safeExpRamp(ctx, toneFilter.frequency, Math.max(800, baseCut * 0.6), startSec + durSec, startSec);
       } else {
         toneFilter.frequency.setValueAtTime(baseCut, startSec);
       }
@@ -4533,9 +4505,11 @@ export class StudioAudioEngine {
     if (physics?.fp) {
       const fpPeak = Math.max(0.004, amp * sampleScale * 1.1);
       const fpDrop = Math.max(0.001, fpPeak * 0.3);
-      env.gain.linearRampToValueAtTime(fpPeak, t0 + Math.min(0.02, attack));
-      env.gain.exponentialRampToValueAtTime(fpDrop, Math.min(tSustain, t0 + 0.09));
-      env.gain.exponentialRampToValueAtTime(0.0001, tEnd);
+      const tFpPeak = t0 + Math.min(0.02, attack);
+      const tFpDrop = Math.max(tFpPeak + 0.005, Math.min(tSustain, t0 + 0.09));
+      env.gain.linearRampToValueAtTime(fpPeak, tFpPeak);
+      this.safeExpRamp(ctx, env.gain, fpDrop, tFpDrop, tFpPeak);
+      this.safeExpRamp(ctx, env.gain, 0.0001, tEnd, tFpDrop);
     } else if (swell === 'crescendo' || swell === 'diminuendo' || physics?.niente) {
       const minFloor = physics?.niente ? 0.0001 : 0.002;
       const sPeak = Math.max(minFloor, (startAmp ?? amp) * sampleScale);
@@ -4566,12 +4540,12 @@ export class StudioAudioEngine {
       } else {
         env.gain.linearRampToValueAtTime(ePeak, tSustain);
       }
-      env.gain.exponentialRampToValueAtTime(0.0001, tEnd);
+      this.safeExpRamp(ctx, env.gain, 0.0001, tEnd, tSustain);
     } else {
       const peak = Math.max(0.002, amp * sampleScale);
       env.gain.linearRampToValueAtTime(peak, tAttack);
-      env.gain.exponentialRampToValueAtTime(Math.max(0.001, peak * profile.sustainRatio), tSustain);
-      env.gain.exponentialRampToValueAtTime(0.0001, tEnd);
+      this.safeExpRamp(ctx, env.gain, Math.max(0.001, peak * profile.sustainRatio), tSustain, tAttack);
+      this.safeExpRamp(ctx, env.gain, 0.0001, tEnd, tSustain);
     }
 
     const stopAt = tEnd + 0.025;
@@ -4796,20 +4770,22 @@ export class StudioAudioEngine {
     if (physics?.fp) {
       const fpPeak = Math.max(0.004, amp * 1.15);
       const fpDrop = Math.max(0.001, fpPeak * 0.25);
-      env.gain.linearRampToValueAtTime(fpPeak, t0 + 0.014);
-      env.gain.exponentialRampToValueAtTime(fpDrop, Math.min(tDecay, t0 + 0.075));
-      env.gain.exponentialRampToValueAtTime(0.0001, tEnd);
+      const tFpPeak = t0 + 0.014;
+      const tFpDrop = Math.max(tFpPeak + 0.005, Math.min(tDecay, t0 + 0.075));
+      env.gain.linearRampToValueAtTime(fpPeak, tFpPeak);
+      this.safeExpRamp(ctx, env.gain, fpDrop, tFpDrop, tFpPeak);
+      this.safeExpRamp(ctx, env.gain, 0.0001, tEnd, tFpDrop);
     } else if (swell === 'crescendo' || swell === 'diminuendo') {
       const sPeak = Math.max(0.002, (startAmp ?? amp) * 0.95);
       const ePeak = Math.max(0.002, (endAmp ?? amp) * 0.95);
       env.gain.linearRampToValueAtTime(sPeak, tAttack);
       env.gain.linearRampToValueAtTime(ePeak, tDecay);
-      env.gain.exponentialRampToValueAtTime(0.0001, tEnd);
+      this.safeExpRamp(ctx, env.gain, 0.0001, tEnd, tDecay);
     } else {
       const peak = Math.max(0.002, amp * 0.95);
       env.gain.linearRampToValueAtTime(peak, tAttack);
-      env.gain.exponentialRampToValueAtTime(Math.max(0.0005, peak * 0.35), tDecay);
-      env.gain.exponentialRampToValueAtTime(0.0001, tEnd);
+      this.safeExpRamp(ctx, env.gain, Math.max(0.0005, peak * 0.35), tDecay, tAttack);
+      this.safeExpRamp(ctx, env.gain, 0.0001, tEnd, tDecay);
     }
 
     const stopAt = tEnd + 0.015;
@@ -4895,10 +4871,10 @@ export class StudioAudioEngine {
             : Math.min(3200, profile.filterCutoffHz);
     if (swell === 'crescendo') {
       filter.frequency.setValueAtTime(Math.max(220, baseCutoff * 0.55), startSec);
-      filter.frequency.exponentialRampToValueAtTime(Math.min(7500, baseCutoff * 1.45), startSec + durSec);
+      this.safeExpRamp(ctx, filter.frequency, Math.min(7500, baseCutoff * 1.45), startSec + durSec, startSec);
     } else if (swell === 'diminuendo') {
       filter.frequency.setValueAtTime(Math.min(7500, baseCutoff * 1.35), startSec);
-      filter.frequency.exponentialRampToValueAtTime(Math.max(200, baseCutoff * 0.5), startSec + durSec);
+      this.safeExpRamp(ctx, filter.frequency, Math.max(200, baseCutoff * 0.5), startSec + durSec, startSec);
     } else {
       filter.frequency.setValueAtTime(baseCutoff, startSec);
     }
@@ -4939,23 +4915,28 @@ export class StudioAudioEngine {
     if (physics?.fp) {
       const fpPeak = Math.max(0.004, amp * voiceScale * 1.25);
       const fpDrop = Math.max(0.001, fpPeak * 0.25);
-      env.gain.linearRampToValueAtTime(fpPeak, t0 + Math.min(0.018, attack));
-      env.gain.exponentialRampToValueAtTime(fpDrop, Math.min(tSustain, t0 + 0.075));
-      env.gain.exponentialRampToValueAtTime(0.0001, tEnd);
+      const tFpPeak = t0 + Math.min(0.018, attack);
+      const tFpDrop = Math.max(tFpPeak + 0.005, Math.min(tSustain, t0 + 0.075));
+      env.gain.linearRampToValueAtTime(fpPeak, tFpPeak);
+      this.safeExpRamp(ctx, env.gain, fpDrop, tFpDrop, tFpPeak);
+      this.safeExpRamp(ctx, env.gain, 0.0001, tEnd, tFpDrop);
     } else if (swell === 'crescendo' || swell === 'diminuendo') {
       const sPeak = Math.max(0.002, (startAmp ?? amp) * voiceScale);
       const ePeak = Math.max(0.002, (endAmp ?? amp) * voiceScale);
       env.gain.linearRampToValueAtTime(sPeak, tAttack);
       env.gain.linearRampToValueAtTime(ePeak, tSustain);
-      env.gain.exponentialRampToValueAtTime(0.0001, tEnd);
+      this.safeExpRamp(ctx, env.gain, 0.0001, tEnd, tSustain);
     } else {
       const peak = Math.max(0.002, amp * voiceScale);
       env.gain.linearRampToValueAtTime(peak, tAttack);
-      env.gain.exponentialRampToValueAtTime(
+      this.safeExpRamp(
+        ctx,
+        env.gain,
         Math.max(0.0005, peak * profile.sustainRatio),
-        tSustain
+        tSustain,
+        tAttack
       );
-      env.gain.exponentialRampToValueAtTime(0.0001, tEnd);
+      this.safeExpRamp(ctx, env.gain, 0.0001, tEnd, tSustain);
     }
 
     const stopAt = tEnd + 0.015;
@@ -5023,23 +5004,23 @@ export class StudioAudioEngine {
 
       subOsc.type = 'sine';
       subOsc.frequency.setValueAtTime(58, startSec);
-      subOsc.frequency.exponentialRampToValueAtTime(31, startSec + 0.55);
+      this.safeExpRamp(ctx, subOsc.frequency, 31, startSec + 0.55, startSec);
 
       woodOsc1.type = 'triangle';
       woodOsc1.frequency.setValueAtTime(118, startSec);
-      woodOsc1.frequency.exponentialRampToValueAtTime(84, startSec + 0.18);
+      this.safeExpRamp(ctx, woodOsc1.frequency, 84, startSec + 0.18, startSec);
 
       woodOsc2.type = 'sine';
       woodOsc2.frequency.setValueAtTime(176, startSec);
-      woodOsc2.frequency.exponentialRampToValueAtTime(124, startSec + 0.14);
+      this.safeExpRamp(ctx, woodOsc2.frequency, 124, startSec + 0.14, startSec);
 
       const peak = Math.max(0.02, amp * 1.35);
       subGain.gain.setValueAtTime(0.001, startSec);
       subGain.gain.linearRampToValueAtTime(peak, startSec + 0.005);
-      subGain.gain.exponentialRampToValueAtTime(0.0001, startSec + 0.65);
+      this.safeExpRamp(ctx, subGain.gain, 0.0001, startSec + 0.65, startSec + 0.005);
 
       woodGain.gain.setValueAtTime(peak * 0.65, startSec);
-      woodGain.gain.exponentialRampToValueAtTime(0.0001, startSec + 0.22);
+      this.safeExpRamp(ctx, woodGain.gain, 0.0001, startSec + 0.22, startSec);
 
       subOsc.connect(subGain);
       woodOsc1.connect(woodGain);
@@ -5098,21 +5079,21 @@ export class StudioAudioEngine {
 
       subOsc.type = 'sine';
       subOsc.frequency.setValueAtTime(155, startSec);
-      subOsc.frequency.exponentialRampToValueAtTime(52, startSec + 0.022);
-      subOsc.frequency.exponentialRampToValueAtTime(34, startSec + 0.28);
+      this.safeExpRamp(ctx, subOsc.frequency, 52, startSec + 0.022, startSec);
+      this.safeExpRamp(ctx, subOsc.frequency, 34, startSec + 0.28, startSec + 0.022);
 
       bodyOsc.type = 'triangle';
       bodyOsc.frequency.setValueAtTime(220, startSec);
-      bodyOsc.frequency.exponentialRampToValueAtTime(62, startSec + 0.035);
+      this.safeExpRamp(ctx, bodyOsc.frequency, 62, startSec + 0.035, startSec);
 
       const peak = Math.max(0.01, amp * 1.15);
       subGain.gain.setValueAtTime(0.001, startSec);
       subGain.gain.linearRampToValueAtTime(peak, startSec + 0.004);
-      subGain.gain.exponentialRampToValueAtTime(peak * 0.55, startSec + 0.08);
-      subGain.gain.exponentialRampToValueAtTime(0.0001, startSec + 0.32);
+      this.safeExpRamp(ctx, subGain.gain, peak * 0.55, startSec + 0.08, startSec + 0.004);
+      this.safeExpRamp(ctx, subGain.gain, 0.0001, startSec + 0.32, startSec + 0.08);
 
       bodyGain.gain.setValueAtTime(peak * 0.5, startSec);
-      bodyGain.gain.exponentialRampToValueAtTime(0.0001, startSec + 0.045);
+      this.safeExpRamp(ctx, bodyGain.gain, 0.0001, startSec + 0.045, startSec);
 
       subOsc.connect(subGain);
       bodyOsc.connect(bodyGain);
@@ -5190,7 +5171,7 @@ export class StudioAudioEngine {
 
       const gain = ctx.createGain();
       gain.gain.setValueAtTime(Math.max(0.01, amp * 0.9), startSec);
-      gain.gain.exponentialRampToValueAtTime(0.0001, startSec + dur);
+      this.safeExpRamp(ctx, gain.gain, 0.0001, startSec + dur, startSec);
 
       src.connect(bp);
       bp.connect(gain);
@@ -5237,13 +5218,13 @@ export class StudioAudioEngine {
       mode1.type = 'triangle';
       mode2.type = 'sine';
       mode1.frequency.setValueAtTime(210, startSec);
-      mode1.frequency.exponentialRampToValueAtTime(118, startSec + 0.075);
+      this.safeExpRamp(ctx, mode1.frequency, 118, startSec + 0.075, startSec);
       mode2.frequency.setValueAtTime(345, startSec);
-      mode2.frequency.exponentialRampToValueAtTime(185, startSec + 0.055);
+      this.safeExpRamp(ctx, mode2.frequency, 185, startSec + 0.055, startSec);
 
       const peak = Math.max(0.01, amp * 0.85);
       modeGain.gain.setValueAtTime(peak * 0.7, startSec);
-      modeGain.gain.exponentialRampToValueAtTime(0.0001, startSec + 0.11);
+      this.safeExpRamp(ctx, modeGain.gain, 0.0001, startSec + 0.11, startSec);
 
       mode1.connect(modeGain);
       mode2.connect(modeGain);
@@ -5279,7 +5260,7 @@ export class StudioAudioEngine {
 
       const wireGain = ctx.createGain();
       wireGain.gain.setValueAtTime(peak * 0.8, startSec);
-      wireGain.gain.exponentialRampToValueAtTime(0.0001, startSec + dur);
+      this.safeExpRamp(ctx, wireGain.gain, 0.0001, startSec + dur, startSec);
 
       noiseSrc.connect(wireFilter);
       wireFilter.connect(wireGain);
@@ -5329,12 +5310,12 @@ export class StudioAudioEngine {
       const tomGain = ctx.createGain();
       tomOsc.type = 'sine';
       tomOsc.frequency.setValueAtTime(baseTomFreq * 1.45, startSec);
-      tomOsc.frequency.exponentialRampToValueAtTime(baseTomFreq, startSec + 0.06);
-      tomOsc.frequency.exponentialRampToValueAtTime(baseTomFreq * 0.78, startSec + 0.28);
+      this.safeExpRamp(ctx, tomOsc.frequency, baseTomFreq, startSec + 0.06, startSec);
+      this.safeExpRamp(ctx, tomOsc.frequency, baseTomFreq * 0.78, startSec + 0.28, startSec + 0.06);
 
       const peak = Math.max(0.01, amp * 0.9);
       tomGain.gain.setValueAtTime(peak, startSec);
-      tomGain.gain.exponentialRampToValueAtTime(0.0001, startSec + 0.29);
+      this.safeExpRamp(ctx, tomGain.gain, 0.0001, startSec + 0.29, startSec);
 
       tomOsc.connect(tomGain);
       tomGain.connect(output);
@@ -5417,7 +5398,7 @@ export class StudioAudioEngine {
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(Math.max(0.005, amp * (isOpenHat ? 0.52 : 0.42)), startSec);
-    gain.gain.exponentialRampToValueAtTime(0.0001, startSec + dur);
+    this.safeExpRamp(ctx, gain.gain, 0.0001, startSec + dur, startSec);
 
     src.connect(hp);
     hp.connect(gain);
@@ -5860,8 +5841,10 @@ export class StudioAudioEngine {
     this.activeScoreSoundfontTier = score.meta?.soundfontTier
       ? normalizeOrchestralTier(score.meta.soundfontTier)
       : null;
+    this.schedulerWarnedErrors.clear();
     this.spessaLiveTrackChannels.clear();
     this.spessaActiveNoteCounts.clear();
+    this.spessaAdapter?.resetTrackChannelAssignments();
     let spessaLiveActive = false;
     if (this.timelineHasOrchestralTracks) {
       const scoreTier = this.activeScoreSoundfontTier ?? this.orchestralTier;
@@ -5888,20 +5871,20 @@ export class StudioAudioEngine {
         if (this.spessaAdapter.getLoadedBankInfo()) {
           const spessaLiveOk = await this.ensureSpessaLiveAttached(ctx);
           if (!this.isPlaying || this.playbackSessionId !== sessionId) return;
-          if (spessaLiveOk) {
+          if (spessaLiveOk && this.spessaAdapter.isLiveBankReady()) {
             spessaLiveActive = true;
+            this.spessaAdapter.resetTrackChannelAssignments();
             for (let i = 0; i < this.scheduledTimeline.length; i++) {
               const it = this.scheduledTimeline[i];
               if (it.enginePath !== 'orchestra' || it.bypassOrchestraCore) continue;
               const tId = it.event.trackId || 'orch';
               if (this.spessaLiveTrackChannels.has(tId)) continue;
-              const chIdx = this.spessaLiveTrackChannels.size;
-              const ch = chIdx >= 9 ? chIdx + 1 : chIdx;
-              this.spessaLiveTrackChannels.set(tId, ch);
               const prog = SpessaSynthAdapter.resolveGmProgramForInstrument(
                 it.sfInstrument || it.patch || 'violin'
               );
-              this.spessaAdapter.setChannelProgram(ch, prog.program, prog.bank);
+              const ch = this.spessaAdapter.allocateChannelForTrack(tId, prog.isPercussion);
+              this.spessaLiveTrackChannels.set(tId, ch);
+              this.spessaAdapter.setChannelProgram(ch, prog.program, prog.bank, prog.isPercussion);
               const initPan = Math.max(0, Math.min(127, Math.round(((it.pan ?? 0) + 1) * 63.5)));
               const initVol = Math.max(
                 1,
@@ -5909,6 +5892,7 @@ export class StudioAudioEngine {
               );
               this.spessaAdapter.controlChange(ch, 10, initPan);
               this.spessaAdapter.controlChange(ch, 7, initVol);
+              this.spessaAdapter.controlChange(ch, 11, 127);
             }
           }
         }
@@ -5933,7 +5917,10 @@ export class StudioAudioEngine {
 
       if (hasRealTier2 && scoreTier !== 'spessasynth' && scoreTier !== 'procedural') {
         this.setAudioTierStatus('tier2_sfz');
-      } else if (spessaLiveActive || (this.spessaAdapter?.getLoadedBankInfo() && scoreTier !== 'procedural')) {
+      } else if (
+        spessaLiveActive ||
+        (this.spessaAdapter?.isLiveBankReady() && scoreTier !== 'procedural')
+      ) {
         this.setAudioTierStatus('tier1_sf3');
       } else {
         this.setAudioTierStatus('fallback_procedural');
@@ -6220,8 +6207,11 @@ export class StudioAudioEngine {
 
     if (!this.soundfontLoader.isTestEnvironment()) {
       const baseLat = Number((ctx as unknown as { baseLatency?: number }).baseLatency) || 0;
+      const sf3Channels = this.spessaAdapter?.getAllocatedChannelCount() ?? 0;
+      const sf3Presets = this.spessaAdapter?.getPresetCount() ?? 0;
+      const sf3VoiceCap = this.spessaAdapter?.getVoiceCap() ?? 0;
       console.info(
-        `[Tenuto Audio] tier=${this.audioTierStatus} sr=${ctx.sampleRate}Hz baseLatency=${baseLat.toFixed(4)}s maxWorkletMs=${this.workletMaxQuantumMs.toFixed(2)}`
+        `[Tenuto Audio] tier=${this.audioTierStatus} sr=${ctx.sampleRate}Hz baseLatency=${baseLat.toFixed(4)}s maxWorkletMs=${this.workletMaxQuantumMs.toFixed(2)} sf3Channels=${sf3Channels} sf3Presets=${sf3Presets} sf3VoiceCap=${sf3VoiceCap}`
       );
     }
 
@@ -6237,16 +6227,26 @@ export class StudioAudioEngine {
       latenessSec: number,
       now: number
     ) => {
-      if (latenessSec <= 0.04) {
-        this.triggerRealtimeVoice(audioCtx, item, absStartSec, 0);
-      } else {
-        // If a main-thread GC or UI frame spike delayed the timer past item.startSec,
-        // recover both short drum/ratchet hits and sustained notes immediately instead of dropping them!
-        const recoverOffset =
-          item.style === 'grid' || item.gridKey || item.durSec <= 0.35 ? 0 : latenessSec;
-        if (item.durSec - recoverOffset >= 0.02) {
-          this.triggerRealtimeVoice(audioCtx, item, now + 0.006, recoverOffset);
+      try {
+        if (!item || !Number.isFinite(item.durSec) || !Number.isFinite(item.midi)) {
+          return;
         }
+        if (latenessSec <= 0.04) {
+          this.triggerRealtimeVoice(audioCtx, item, absStartSec, 0);
+        } else {
+          // If a main-thread GC or UI frame spike delayed the timer past item.startSec,
+          // recover both short drum/ratchet hits and sustained notes immediately instead of dropping them!
+          const recoverOffset =
+            item.style === 'grid' || item.gridKey || item.durSec <= 0.35 ? 0 : latenessSec;
+          if (item.durSec - recoverOffset >= 0.02) {
+            this.triggerRealtimeVoice(audioCtx, item, now + 0.006, recoverOffset);
+          }
+        }
+      } catch (err) {
+        this.logThrottledSchedulerError(
+          `dispatch(${item?.event?.trackId ?? 'unknown'})`,
+          err
+        );
       }
     };
 
@@ -6310,18 +6310,22 @@ export class StudioAudioEngine {
         metronomeTicks[nextMetronomeIdx].timeSec <= elapsed + lookaheadSec
       ) {
         const tick = metronomeTicks[nextMetronomeIdx];
+        nextMetronomeIdx++;
         if (
           (this.isMetronomeEnabled || tick.isCountIn) &&
           tick.timeSec >= elapsed - 0.035
         ) {
-          this.scheduleMetronomeClick(
-            this.ctx,
-            this.startContextTime + tick.timeSec,
-            tick.frequencyHz,
-            tick.isDownbeat
-          );
+          try {
+            this.scheduleMetronomeClick(
+              this.ctx,
+              this.startContextTime + tick.timeSec,
+              tick.frequencyHz,
+              tick.isDownbeat
+            );
+          } catch (err) {
+            this.logThrottledSchedulerError('metronome', err);
+          }
         }
-        nextMetronomeIdx++;
       }
 
       const musicalLoopSec = Math.max(0.1, this.scoreDurationSec - countInSec);
@@ -6333,9 +6337,9 @@ export class StudioAudioEngine {
           this.scheduledTimeline[this.nextScheduleIndex].startSec <= elapsed + lookaheadSec
         ) {
           const item = this.scheduledTimeline[this.nextScheduleIndex];
+          this.nextScheduleIndex++;
           const latenessSec = elapsed - item.startSec;
           dispatchTimelineItem(this.ctx, item, this.startContextTime + item.startSec, latenessSec, now);
-          this.nextScheduleIndex++;
         }
 
         // Sample-accurate loop-wrap lookahead: pre-schedule Loop 2+ downbeat events inside the SAME tick [B9]
@@ -6346,6 +6350,7 @@ export class StudioAudioEngine {
             musicalLoopSec + this.scheduledTimeline[nextWrapIndex].startSec <= elapsed + lookaheadSec
           ) {
             const wrapItem = this.scheduledTimeline[nextWrapIndex];
+            nextWrapIndex++;
             const wrapLatenessSec = elapsed - (musicalLoopSec + wrapItem.startSec);
             dispatchTimelineItem(
               this.ctx,
@@ -6354,7 +6359,6 @@ export class StudioAudioEngine {
               wrapLatenessSec,
               now
             );
-            nextWrapIndex++;
           }
         }
       } finally {
@@ -6409,6 +6413,7 @@ export class StudioAudioEngine {
             this.scheduledTimeline[this.nextScheduleIndex].startSec <= postWrapElapsed + lookaheadSec
           ) {
             const postItem = this.scheduledTimeline[this.nextScheduleIndex];
+            this.nextScheduleIndex++;
             const postLateness = postWrapElapsed - postItem.startSec;
             dispatchTimelineItem(
               this.ctx,
@@ -6417,7 +6422,6 @@ export class StudioAudioEngine {
               postLateness,
               now
             );
-            this.nextScheduleIndex++;
           }
         } else {
           this.stop(true);
@@ -6484,6 +6488,158 @@ export class StudioAudioEngine {
         currentTempoBpm: this.tempoBpm,
       });
     }
+  }
+
+  /**
+   * Dispatches a single live Tier 1 SF3 note into SpessaSynth with dynamic 48+ track channel
+   * allocation, verified millisecond noteOn/noteOff timing parity, active pitch ref-counting,
+   * and smooth multi-step CC11/CC1 swell automation for `.niente`, `.cresc`, `.dim`, and `.expr`.
+   */
+  public dispatchSpessaLiveNote(
+    ctx: BaseAudioContext,
+    item: ScheduledNoteEvent,
+    safeStartSec: number,
+    orchDurSec: number,
+    options?: {
+      adapterOverride?: SpessaSynthAdapter;
+      scheduleTimer?: (fn: () => void, delayMs: number) => ReturnType<typeof setTimeout>;
+      allowWhenStopped?: boolean;
+    }
+  ): { channel: number; midi: number; onDelayMs: number; offDelayMs: number } | null {
+    const spessa = options?.adapterOverride ?? this.spessaAdapter;
+    if (!spessa) return null;
+
+    const tId = item.event.trackId || 'orch';
+    const prog = SpessaSynthAdapter.resolveGmProgramForInstrument(
+      item.sfInstrument || item.patch || 'violin'
+    );
+    let ch = this.spessaLiveTrackChannels.get(tId);
+    if (ch === undefined) {
+      ch = spessa.allocateChannelForTrack(tId, prog.isPercussion);
+      this.spessaLiveTrackChannels.set(tId, ch);
+      spessa.setChannelProgram(ch, prog.program, prog.bank, prog.isPercussion);
+    }
+
+    const activeSession = this.playbackSessionId;
+    const allowWhenStopped = Boolean(options?.allowWhenStopped);
+    const scheduleFn = options?.scheduleTimer ?? ((fn, ms) => setTimeout(fn, ms));
+    const clampByte = (v: number, lo: number, hi: number, fallback: number): number =>
+      Number.isFinite(v) ? Math.max(lo, Math.min(hi, Math.round(v))) : fallback;
+
+    const divGain = Number.isFinite(item.articulationPlan?.divisiGainScalar)
+      ? Math.max(0.25, Math.min(1.0, item.articulationPlan!.divisiGainScalar))
+      : 1.0;
+    const rawVel = Number.isFinite(item.normalizedVelocity) ? item.normalizedVelocity! : 0.72;
+    const vel = clampByte(rawVel * divGain * 127, 1, 127, 88);
+    const cc1Start = clampByte((item.startDynD ?? 0.6) * 127, 0, 127, 76);
+    const cc1End = clampByte((item.endDynD ?? item.startDynD ?? 0.6) * 127, 0, 127, cc1Start);
+
+    const isNiente = Boolean(item.event.physics?.niente);
+    const rawStartE = Number.isFinite(item.startExprE) ? item.startExprE! : 1.0;
+    const rawEndE = Number.isFinite(item.endExprE) ? item.endExprE! : rawStartE;
+    let cc11Start = clampByte(rawStartE * 127, 0, 127, 127);
+    let cc11End = clampByte(rawEndE * 127, 0, 127, cc11Start);
+
+    // Ensure non-niente notes start audible and .niente swells actually ramp across their duration
+    if (!isNiente) {
+      if (cc11Start <= 0) cc11Start = 127;
+      if (cc11End <= 0) cc11End = cc11Start;
+    } else if (item.swell === 'crescendo' || item.curveType === 'niente_in') {
+      cc11Start = Math.min(cc11Start, 8);
+      cc11End = Math.max(cc11End, 96);
+    } else if (item.swell === 'diminuendo' || item.curveType === 'niente_out') {
+      cc11Start = Math.max(cc11Start, 72);
+      cc11End = 0;
+    } else if (cc11Start === 0 && cc11End === 0) {
+      // Bare `.niente` without explicit direction defaults to gentle dal niente swell
+      cc11End = 84;
+    }
+
+    const cc10Pan = clampByte(((item.pan ?? 0) + 1) * 63.5, 0, 127, 64);
+    const cc7Vol = clampByte(Math.min(1.0, Math.max(0.08, item.amp ?? 0.85)) * 118, 8, 127, 100);
+    const midi = clampByte(item.midi, 0, 127, 60);
+    const noteKey = `${ch}:${midi}`;
+
+    const nowSec = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+    const safeStart = Number.isFinite(safeStartSec) ? Math.max(nowSec, safeStartSec) : nowSec;
+    const safeDurSec = Number.isFinite(orchDurSec) ? Math.max(0.03, orchDurSec) : 0.25;
+    const onDelayMs = Math.max(0, Math.round((safeStart - nowSec) * 1000));
+    const durMs = Math.max(30, Math.round(safeDurSec * 1000));
+    const offDelayMs = onDelayMs + durMs;
+
+    let noteOnFired = false;
+    const triggerOn = () => {
+      if ((!allowWhenStopped && !this.isPlaying) || this.playbackSessionId !== activeSession) return;
+      noteOnFired = true;
+      this.spessaActiveNoteCounts.set(noteKey, (this.spessaActiveNoteCounts.get(noteKey) ?? 0) + 1);
+      spessa.controlChange(ch!, 7, cc7Vol);
+      spessa.controlChange(ch!, 10, cc10Pan);
+      spessa.controlChange(ch!, 1, cc1Start);
+      spessa.controlChange(ch!, 11, cc11Start);
+      spessa.noteOn(ch!, midi, vel, { isNiente });
+    };
+
+    if (onDelayMs <= 4 && !options?.scheduleTimer) {
+      triggerOn();
+    } else {
+      const onTimer = scheduleFn(() => {
+        this.spessaLiveTimers.delete(onTimer);
+        triggerOn();
+      }, onDelayMs);
+      this.spessaLiveTimers.add(onTimer);
+    }
+
+    // Schedule smooth multi-step CC11 / CC1 ramps for .niente, .cresc, .dim, and .expr notes
+    const needsSwellRamp = Math.abs(cc11End - cc11Start) >= 4 || Math.abs(cc1End - cc1Start) >= 4;
+    if (needsSwellRamp && durMs >= 60) {
+      const steps = Math.max(4, Math.min(12, Math.floor(durMs / 85)));
+      const curveType: DynamicCurveType =
+        item.curveType ??
+        (isNiente
+          ? cc11End >= cc11Start
+            ? 'niente_in'
+            : 'niente_out'
+          : 'linear');
+      for (let step = 1; step <= steps; step++) {
+        const u = step / steps;
+        const stepDelayMs = onDelayMs + Math.round(durMs * Math.min(0.96, u));
+        const stepCc11 = clampByte(
+          evaluateDynamicCurveScalar(u, cc11Start / 127, cc11End / 127, curveType) * 127,
+          0,
+          127,
+          cc11End
+        );
+        const stepCc1 = clampByte(cc1Start + (cc1End - cc1Start) * u, 0, 127, cc1End);
+        const ccTimer = scheduleFn(() => {
+          this.spessaLiveTimers.delete(ccTimer);
+          if ((!allowWhenStopped && !this.isPlaying) || this.playbackSessionId !== activeSession) return;
+          if (!noteOnFired) return;
+          if (Math.abs(cc11End - cc11Start) >= 4) {
+            spessa.controlChange(ch!, 11, stepCc11);
+          }
+          if (Math.abs(cc1End - cc1Start) >= 4) {
+            spessa.controlChange(ch!, 1, stepCc1);
+          }
+        }, stepDelayMs);
+        this.spessaLiveTimers.add(ccTimer);
+      }
+    }
+
+    const offTimer = scheduleFn(() => {
+      this.spessaLiveTimers.delete(offTimer);
+      if (this.playbackSessionId !== activeSession) return;
+      if (!noteOnFired) return;
+      const prevCount = this.spessaActiveNoteCounts.get(noteKey) ?? 0;
+      if (prevCount <= 1) {
+        this.spessaActiveNoteCounts.delete(noteKey);
+        spessa.noteOff(ch!, midi);
+      } else {
+        this.spessaActiveNoteCounts.set(noteKey, prevCount - 1);
+      }
+    }, offDelayMs);
+    this.spessaLiveTimers.add(offTimer);
+
+    return { channel: ch, midi, onDelayMs, offDelayMs };
   }
 
   /**
