@@ -284,11 +284,20 @@ export class SignalsmithReverbFdnState {
     }
 
     this.writeCursor = cursor;
+    if (!Number.isFinite(lp0) || !Number.isFinite(lp1) || !Number.isFinite(lp2) || !Number.isFinite(lp3)) {
+      this.reset();
+      for (let i = 0; i < len; i++) {
+        const idx = startFrame + i;
+        if (!Number.isFinite(outL[idx])) outL[idx] = 0.0;
+        if (!Number.isFinite(outR[idx])) outR[idx] = 0.0;
+      }
+      return;
+    }
     this.lp0 = flushDenormal(lp0);
     this.lp1 = flushDenormal(lp1);
     this.lp2 = flushDenormal(lp2);
     this.lp3 = flushDenormal(lp3);
-    this.lfoPhase = lfoPhase;
+    this.lfoPhase = Number.isFinite(lfoPhase) ? lfoPhase : 0.0;
   }
 
   public processInPlace(
@@ -678,6 +687,18 @@ export class StereoBiquadFilter {
       z1R = b1 * xR - a1 * yR + z2R;
       z2R = b2 * xR - a2 * yR;
       right[i] = yR;
+    }
+
+    if (!Number.isFinite(z1L) || !Number.isFinite(z2L) || !Number.isFinite(z1R) || !Number.isFinite(z2R)) {
+      this.z1L = 0.0;
+      this.z2L = 0.0;
+      this.z1R = 0.0;
+      this.z2R = 0.0;
+      for (let i = startFrame; i < end; i++) {
+        if (!Number.isFinite(left[i])) left[i] = 0.0;
+        if (!Number.isFinite(right[i])) right[i] = 0.0;
+      }
+      return;
     }
 
     this.z1L = flushDenormal(z1L);

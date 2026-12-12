@@ -1,6 +1,7 @@
 import React from 'react';
 import { Smartphone } from 'lucide-react';
 import { PRESET_SCORES } from '../presets/presetScores';
+import type { AudioTierStatus } from '../audio/orchestra/types';
 
 export type MainStudioView = 'piano_roll' | 'tab_flow' | 'session' | 'arrangement';
 export type BottomDockTab = 'mixer' | 'devices' | 'inspector' | null;
@@ -21,6 +22,7 @@ interface TransportProps {
   masterVolume?: number;
   onMasterVolumeChange?: (newVolume: number) => void;
   onSelectPreset?: (code: string) => void;
+  onOpenPublishedSongs?: () => void;
   onExportWav?: () => void;
   onExportScd?: () => void;
   onExportStrudel?: () => void;
@@ -48,9 +50,10 @@ interface TransportProps {
     label?: string;
   };
   displayRefreshRateHz?: number;
+  audioTierStatus?: AudioTierStatus;
 }
 
-export default function Transport({
+function TransportInner({
   isPlaying,
   onTogglePlay,
   onStop,
@@ -66,6 +69,7 @@ export default function Transport({
   masterVolume = 80,
   onMasterVolumeChange,
   onSelectPreset,
+  onOpenPublishedSongs,
   onExportWav,
   onExportScd,
   onExportStrudel,
@@ -89,9 +93,18 @@ export default function Transport({
   onPredownloadScore,
   predownloadState,
   displayRefreshRateHz = 60,
+  audioTierStatus = 'fallback_procedural',
 }: TransportProps) {
   const measureNum = Math.floor(currentBeat / 4) + 1;
   const beatInMeasure = Math.floor(currentBeat % 4) + 1;
+  const audioTierBadgeMeta =
+    audioTierStatus === 'tier2_sfz'
+      ? { label: 'Tier 2: SFZ', className: 'text-emerald-300' }
+      : audioTierStatus === 'tier1_sf3'
+        ? { label: 'Tier 1: SF3', className: 'text-sky-300' }
+        : audioTierStatus === 'loading_sf3'
+          ? { label: 'Loading SF3...', className: 'text-amber-300' }
+          : { label: 'Fallback: Procedural', className: 'text-slate-400' };
   const hasSecondTier = Boolean(
     onMainViewChange || onToggleBottomDock || onToggleCodeVisible || onKeyScaleChange
   );
@@ -136,6 +149,19 @@ export default function Transport({
                 </option>
               ))}
             </select>
+          )}
+
+          {onOpenPublishedSongs && (
+            <button
+              type="button"
+              data-testid="open-published-songs-btn"
+              aria-label="Open Published Songs and Version Diff"
+              onClick={onOpenPublishedSongs}
+              className="bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/50 text-indigo-200 text-xs font-semibold py-1 px-2.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="Browse published .txt compositions, inspect version history, and diff updates"
+            >
+              📜 Published
+            </button>
           )}
         </div>
 
@@ -255,6 +281,14 @@ export default function Transport({
               title={`Display VSync Refresh Rate: ${displayRefreshRateHz} Hz (${(1000 / Math.max(1, displayRefreshRateHz)).toFixed(2)} ms/frame)`}
             >
               {displayRefreshRateHz} Hz
+            </span>
+            <span className="text-slate-700">|</span>
+            <span
+              data-testid="audio-tier-badge"
+              className={`${audioTierBadgeMeta.className} font-semibold whitespace-nowrap`}
+              title={`Active Orchestral Audio Tier: ${audioTierBadgeMeta.label}`}
+            >
+              {audioTierBadgeMeta.label}
             </span>
           </div>
         </div>
@@ -537,3 +571,6 @@ export default function Transport({
     </header>
   );
 }
+
+const Transport = React.memo(TransportInner);
+export default Transport;

@@ -94,6 +94,7 @@ import {
   BUILTIN_SOUNDBANKS,
   MAX_SOUNDBANK_BYTES_DEFAULT,
   SpessaSynthAdapter,
+  TIER1_SF3_MIRRORS,
   validateSoundBankBuffer,
 } from '../src/audio/orchestra/SpessaSynthAdapter';
 import {
@@ -155,6 +156,7 @@ import {
 } from '../src/audio/orchestra/ConcertHallStage';
 import { SpatialAudioMatrix, CONCERT_HALL_BUS_URIS } from '../src/audio/SpatialAudioMatrix';
 import {
+  ENGINE_QUANTUM_FRAMES,
   ORCHESTRA_CMD_STRIDE,
   ORCHESTRA_MSG_TYPES,
   OrchestralEngineCore,
@@ -4140,5 +4142,254 @@ describe('8. Wave 6 Release-Blocker Regressions', () => {
     // Streaming sink returns 44-byte RIFF/WAVE header Blob without buffering full PCM wavParts
     expect(result.blob.size).toBe(44);
     expect(result.peakWorkingRamBytes).toBeLessThan(150 * 1024 * 1024);
+  });
+});
+
+describe('9. v5.7.4 Tier 1 SF3 Orchestral Audio, Live Stability & Transport Tier Badge Regressions', () => {
+  it('9.1 instantiates AudioContext with { latencyHint: "playback" } in both AudioContextManager and StudioAudioEngine', async () => {
+    const { AudioContextManager } = await import('../src/audio/AudioContextManager');
+    const capturedOpts: unknown[] = [];
+
+    class SpyAudioContext {
+      public sampleRate = 48000;
+      public currentTime = 0;
+      public state = 'running';
+      public destination = { connect: () => {}, disconnect: () => {} };
+      public audioWorklet = { addModule: async () => {} };
+      constructor(opts?: unknown) {
+        capturedOpts.push(opts);
+      }
+      public createGain() {
+        return {
+          gain: { value: 1, setValueAtTime: () => {}, linearRampToValueAtTime: () => {} },
+          connect: () => {},
+          disconnect: () => {},
+        };
+      }
+      public createBuffer() {
+        return { getChannelData: () => new Float32Array(1) };
+      }
+      public createBufferSource() {
+        return { buffer: null, connect: () => {}, start: () => {}, stop: () => {}, disconnect: () => {} };
+      }
+      public resume() {
+        return Promise.resolve();
+      }
+      public close() {
+        return Promise.resolve();
+      }
+    }
+
+    const origAudioCtx = (globalThis as any).AudioContext;
+    const origWinAudioCtx = typeof window !== 'undefined' ? (window as any).AudioContext : undefined;
+    const origWorkletNode = (globalThis as any).AudioWorkletNode;
+    try {
+      (globalThis as any).AudioContext = SpyAudioContext;
+      if (typeof window !== 'undefined') (window as any).AudioContext = SpyAudioContext;
+      (globalThis as any).AudioWorkletNode = class {
+        public port = { postMessage: () => {} };
+      };
+
+      const mgr = new AudioContextManager();
+      await mgr.initialize();
+
+      const engine = new StudioAudioEngine();
+      engine.unlockAudioContext();
+      engine.dispose();
+
+      expect(capturedOpts.length).toBeGreaterThanOrEqual(2);
+      for (const opt of capturedOpts) {
+        expect(opt).toEqual(expect.objectContaining({ latencyHint: 'playback' }));
+      }
+    } finally {
+      (globalThis as any).AudioContext = origAudioCtx;
+      if (typeof window !== 'undefined') (window as any).AudioContext = origWinAudioCtx;
+      (globalThis as any).AudioWorkletNode = origWorkletNode;
+    }
+  });
+
+  it('9.2 bypasses pure-JS OLA FFT convolution by default on realtimeThread while retaining it for offline WAV export', () => {
+    const liveCore = new OrchestralEngineCore({
+      sampleRate: 48000,
+      maxVoices: 32,
+      realtimeThread: true,
+    });
+    expect(liveCore.isTrueStereoOlaActive()).toBe(false);
+
+    const offlineCore = new OrchestralEngineCore({
+      sampleRate: 48000,
+      maxVoices: 32,
+      realtimeThread: false,
+    });
+    expect(offlineCore.isTrueStereoOlaActive()).toBe(true);
+  });
+
+  it('9.3 procedural placeholder zones never override Tier 1 SpessaSynth SF3, and AudioTierStatus transitions cleanly', async () => {
+    // Verify procedural zones report isProceduralOnly() === true and hasRealRecordedSamples() === false
+    const core = new OrchestralEngineCore({ sampleRate: 44100, maxVoices: 32 });
+    core.ensureBuiltinInstrument('violin', [60, 64, 67]);
+    expect(core.hasRealRecordedSamples()).toBe(false);
+    expect(core.isProceduralOnly()).toBe(true);
+
+    // Registering a real recorded sample flips hasRealRecordedSamples() to true
+    const vlnManifest = createBuiltinOrchestraManifest('violin');
+    core.registerZone('violin', vlnManifest.regions[0].id, {
+      sampleRate: 44100,
+      channels: 1,
+      frameCount: 256,
+      left: new Int16Array(256).fill(1000),
+      right: null,
+      loopStart: -1,
+      loopEnd: -1,
+      preSkipTrimmed: true,
+      dithered: true,
+      isProcedural: false,
+      byteLength: 512,
+    });
+    expect(core.hasRealRecordedSamples()).toBe(true);
+    expect(core.isProceduralOnly()).toBe(false);
+
+    // Verify StudioAudioEngine transitions loading_sf3 -> tier1_sf3 using a local mock fetch returning a valid synthetic SF2
+    const engine = new StudioAudioEngine();
+    const transitions: string[] = [];
+    const unsub = engine.subscribeAudioTierStatus((s) => transitions.push(s));
+    expect(engine.getAudioTierStatus()).toBe('fallback_procedural');
+
+    const sf2Buf = buildMinimalValidSf2Buffer();
+    const mockFetch = (async () =>
+      ({
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => sf2Buf.slice(0),
+      }) as unknown as Response) as unknown as typeof fetch;
+
+    await engine.loadBuiltinSoundfontBank('ms_basic', {
+      urls: ['https://offline.test/MS_Basic.sf3'],
+      fetchImpl: mockFetch,
+      minRemoteBytes: 24,
+    });
+
+    expect(transitions).toEqual(['loading_sf3', 'tier1_sf3']);
+    expect(engine.getAudioTierStatus()).toBe('tier1_sf3');
+    expect(engine.getResolvedOrchestralTier()).toBe('spessasynth');
+    expect(TIER1_SF3_MIRRORS.length).toBeGreaterThanOrEqual(4);
+    expect(TIER1_SF3_MIRRORS.some((u) => u.includes('jsdelivr'))).toBe(false);
+
+    unsub();
+    engine.dispose();
+  });
+
+  it('9.4 renders an 80-measure dense multi-track orchestral passage with zero dropped events and continuous finite audio', () => {
+    const sr = 24000;
+    const core = new OrchestralEngineCore({
+      sampleRate: sr,
+      maxVoices: 96,
+      realtimeThread: true,
+    });
+    core.ensureBuiltinInstrument('violin', [60, 62, 64, 65, 67, 69, 71, 72]);
+    core.ensureBuiltinInstrument('cello', [48, 50, 52, 53, 55, 57]);
+    core.ensureBuiltinInstrument('french_horn', [55, 57, 60, 62, 64]);
+
+    // Schedule 80 measures x 6 dense notes/measure across 3 orchestral sections (480 events)
+    const barSec = 0.25;
+    const barSamples = Math.round(sr * barSec);
+    const totalMeasures = 80;
+    let scheduled = 0;
+    for (let m = 0; m < totalMeasures; m++) {
+      const base = m * barSamples;
+      const vlnNotes = [60 + (m % 8), 64 + (m % 5), 67 + (m % 4), 72 - (m % 5)];
+      for (let b = 0; b < 4; b++) {
+        const ok1 = core.enqueueNoteOn({
+          targetSample: base + Math.floor((b * barSamples) / 4),
+          instrumentId: 'violin',
+          trackSlot: 0,
+          sectionId: 'violin_1',
+          midiNote: vlnNotes[b],
+          velocity: 92,
+          durationSec: barSec / 2,
+          family: 'strings',
+          dynamicsD: 0.72,
+          expressionE: 0.9,
+        });
+        expect(ok1).toBe(true);
+        scheduled++;
+      }
+      const ok2 = core.enqueueNoteOn({
+        targetSample: base,
+        instrumentId: 'cello',
+        trackSlot: 1,
+        sectionId: 'cello',
+        midiNote: 48 + (m % 6),
+        velocity: 88,
+        durationSec: barSec,
+        family: 'strings',
+        dynamicsD: 0.68,
+        expressionE: 0.88,
+      });
+      const ok3 = core.enqueueNoteOn({
+        targetSample: base + Math.floor(barSamples / 2),
+        instrumentId: 'french_horn',
+        trackSlot: 2,
+        sectionId: 'french_horn',
+        midiNote: 55 + (m % 5),
+        velocity: 95,
+        durationSec: barSec * 0.75,
+        family: 'brass',
+        dynamicsD: 0.74,
+        expressionE: 0.9,
+      });
+      expect(ok2).toBe(true);
+      expect(ok3).toBe(true);
+      scheduled += 2;
+    }
+    expect(scheduled).toBe(480);
+
+    const outL = new Float32Array(ENGINE_QUANTUM_FRAMES);
+    const outR = new Float32Array(ENGINE_QUANTUM_FRAMES);
+    const totalBlocks = Math.ceil((totalMeasures * barSamples) / ENGINE_QUANTUM_FRAMES);
+    let nonZeroBlocks = 0;
+    let nonFiniteCount = 0;
+    for (let blk = 0; blk < totalBlocks; blk++) {
+      core.renderBlock(outL, outR, ENGINE_QUANTUM_FRAMES, 0);
+      let peak = 0;
+      for (let i = 0; i < ENGINE_QUANTUM_FRAMES; i++) {
+        const l = outL[i];
+        const r = outR[i];
+        if (!Number.isFinite(l) || !Number.isFinite(r)) {
+          nonFiniteCount++;
+        } else {
+          const a = Math.abs(l) > Math.abs(r) ? Math.abs(l) : Math.abs(r);
+          if (a > peak) peak = a;
+        }
+      }
+      if (peak > 1e-4) nonZeroBlocks++;
+    }
+    expect(nonFiniteCount).toBe(0);
+    expect(nonZeroBlocks).toBeGreaterThan(Math.floor(totalBlocks * 0.85));
+  });
+
+  it('9.5 Transport renders data-testid="audio-tier-badge" with the active tier label', async () => {
+    const React = await import('react');
+    const { renderToStaticMarkup } = await import('react-dom/server');
+    const { default: Transport } = await import('../src/components/Transport');
+
+    const cases: Array<{ status: 'tier2_sfz' | 'tier1_sf3' | 'loading_sf3' | 'fallback_procedural'; expected: string }> = [
+      { status: 'tier1_sf3', expected: 'Tier 1: SF3' },
+      { status: 'loading_sf3', expected: 'Loading SF3...' },
+      { status: 'tier2_sfz', expected: 'Tier 2: SFZ' },
+      { status: 'fallback_procedural', expected: 'Fallback: Procedural' },
+    ];
+
+    for (const c of cases) {
+      const html = renderToStaticMarkup(
+        React.createElement(Transport, {
+          isPlaying: false,
+          onTogglePlay: () => {},
+          audioTierStatus: c.status,
+        })
+      );
+      expect(html).toContain('data-testid="audio-tier-badge"');
+      expect(html).toContain(c.expected);
+    }
   });
 });

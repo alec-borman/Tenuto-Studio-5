@@ -41,6 +41,8 @@ export class TenutoProcessor extends AudioWorkletProcessor {
     zoneMissCount: 0,
   };
   private epochAudioFrame: number = 0;
+  private maxQuantumMs: number = 0;
+  private blocksSinceStats: number = 0;
 
   constructor() {
     super();
@@ -79,12 +81,14 @@ export class TenutoProcessor extends AudioWorkletProcessor {
           sampleRate: sr,
           maxVoices: data.maxVoices,
           seatingPreset: data.seatingPreset,
-          enableTrueStereoIr: data.enableTrueStereoIr,
+          enableTrueStereoIr: data.enableTrueStereoIr ?? false,
           irDurationSec: data.irDurationSec,
           hallParams: data.hallParams,
           realtimeThread: true,
         });
         this.mode = 'orchestra';
+        this.maxQuantumMs = 0;
+        this.blocksSinceStats = 0;
         this.epochAudioFrame =
           typeof (globalThis as any).currentFrame === 'number'
             ? (globalThis as any).currentFrame
@@ -223,6 +227,7 @@ export class TenutoProcessor extends AudioWorkletProcessor {
           this.port.postMessage({
             type: ORCHESTRA_MSG_TYPES.STATS,
             stats: this.orchestraCore.getStats(this.statsScratch),
+            maxQuantumMs: this.maxQuantumMs,
           });
         }
         return;
@@ -230,6 +235,8 @@ export class TenutoProcessor extends AudioWorkletProcessor {
 
       if (data.type === ORCHESTRA_MSG_TYPES.RESET) {
         this.orchestraCore?.reset(Boolean(data.clearZones));
+        this.maxQuantumMs = 0;
+        this.blocksSinceStats = 0;
         this.epochAudioFrame =
           typeof (globalThis as any).currentFrame === 'number'
             ? (globalThis as any).currentFrame
@@ -252,14 +259,30 @@ export class TenutoProcessor extends AudioWorkletProcessor {
     const output = outputs[0];
     if (!output || !output[0]) return true;
 
-    // v5.7.2 Orchestral Mode: 100% zero-allocation 128-frame slicer [MGC-01, V7]
+    // v5.7.4 Orchestral Mode: 100% zero-allocation 128-frame slicer [MGC-01, V7]
     if (this.mode === 'orchestra' && this.orchestraCore) {
       const outL = output[0];
       const numFrames = outL.length;
+      const t0 = typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : 0;
       if (output.length >= 2 && output[1]) {
         this.orchestraCore.renderBlock(outL, output[1], numFrames, 0);
       } else {
         this.orchestraCore.renderBlock(outL, null, numFrames, 0);
+      }
+      if (t0 > 0) {
+        const dt = performance.now() - t0;
+        if (dt > this.maxQuantumMs) this.maxQuantumMs = dt;
+      }
+      this.blocksSinceStats++;
+      if (this.blocksSinceStats >= 375 && this.port.postMessage) {
+        this.blocksSinceStats = 0;
+        this.port.postMessage({
+          type: ORCHESTRA_MSG_TYPES.STATS,
+          stats: this.orchestraCore.getStats(this.statsScratch),
+          maxQuantumMs: this.maxQuantumMs,
+        });
       }
       return true;
     }

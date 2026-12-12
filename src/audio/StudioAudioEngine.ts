@@ -42,6 +42,7 @@ import {
   normalizeMuteType,
   normalizeOrchestralTier,
   normalizeSeatingPreset,
+  type AudioTierStatus,
   type BowTechnique,
   type DynamicCurveType,
   type DynamicsControlState,
@@ -530,9 +531,16 @@ export class StudioAudioEngine {
   private spessaLiveAttachedCtx: BaseAudioContext | null = null;
   private spessaLiveTrackChannels: Map<string, number> = new Map();
   private spessaLiveTimers: Set<ReturnType<typeof setTimeout>> = new Set();
+  private spessaActiveNoteCounts: Map<string, number> = new Map();
   private static orchestralWorkletContexts = new WeakSet<BaseAudioContext>();
   private static orchestralWorkletBlobUrl: string | null = null;
   private readonly workletCmdScratch = new Float64Array(ORCHESTRA_CMD_STRIDE);
+  private workletBatchBuffer = new Float64Array(ORCHESTRA_CMD_STRIDE * 64);
+  private workletBatchCount: number = 0;
+  private inSchedulerTickBatch: boolean = false;
+  private audioTierStatus: AudioTierStatus = 'fallback_procedural';
+  private audioTierListeners: Set<(status: AudioTierStatus) => void> = new Set();
+  private workletMaxQuantumMs: number = 0;
 
   private timelineHasContinuousSynth: boolean = false;
   private timelineHasOrchestralTracks: boolean = false;
@@ -615,25 +623,65 @@ export class StudioAudioEngine {
     this.orchestralTier = normalizeOrchestralTier(tier);
     this.cachedMasterMixBuffer = null;
     this.cachedMasterMixSignature = null;
+    this.setAudioTierStatus(this.computeCurrentAudioTierStatus());
   }
 
   public getOrchestralTier(): OrchestralTier {
     return this.orchestralTier;
   }
 
+  public getAudioTierStatus(): AudioTierStatus {
+    return this.audioTierStatus;
+  }
+
+  public subscribeAudioTierStatus(listener: (status: AudioTierStatus) => void): () => void {
+    this.audioTierListeners.add(listener);
+    return () => {
+      this.audioTierListeners.delete(listener);
+    };
+  }
+
+  private setAudioTierStatus(next: AudioTierStatus): void {
+    if (next === this.audioTierStatus) return;
+    this.audioTierStatus = next;
+    for (const listener of this.audioTierListeners) {
+      try {
+        listener(next);
+      } catch {
+        // Isolate subscriber errors from audio transport
+      }
+    }
+  }
+
+  private computeCurrentAudioTierStatus(): AudioTierStatus {
+    const requested = this.activeScoreSoundfontTier ?? this.orchestralTier;
+    if (requested === 'procedural') {
+      return 'fallback_procedural';
+    }
+    if (requested !== 'spessasynth' && this.orchestralCore?.hasRealRecordedSamples()) {
+      return 'tier2_sfz';
+    }
+    if (this.spessaAdapter?.getLoadedBankInfo()) {
+      return 'tier1_sf3';
+    }
+    return 'fallback_procedural';
+  }
+
   public getResolvedOrchestralTier(trackDef?: TrackDefinition): ResolvedOrchestralTier {
     const requested = trackDef?.soundfontTier
       ? normalizeOrchestralTier(trackDef.soundfontTier)
-      : this.orchestralTier;
+      : this.activeScoreSoundfontTier ?? this.orchestralTier;
+    const hasRealTier2 = Boolean(this.orchestralCore?.hasRealRecordedSamples());
     const hasSpessaBank = Boolean(this.spessaAdapter?.getLoadedBankInfo());
-    if (requested === 'spessasynth') {
-      return hasSpessaBank ? 'spessasynth' : 'sfz';
-    }
     if (requested === 'procedural') {
       return 'procedural';
     }
-    if (requested === 'auto' && hasSpessaBank) {
-      return 'spessasynth';
+    if (requested === 'spessasynth') {
+      return hasSpessaBank ? 'spessasynth' : 'sfz';
+    }
+    if (requested === 'auto') {
+      if (hasRealTier2) return 'sfz';
+      if (hasSpessaBank) return 'spessasynth';
     }
     return 'sfz';
   }
@@ -654,6 +702,7 @@ export class StudioAudioEngine {
     });
     this.cachedMasterMixBuffer = null;
     this.cachedMasterMixSignature = null;
+    this.setAudioTierStatus(this.computeCurrentAudioTierStatus());
     return info;
   }
 
@@ -673,6 +722,9 @@ export class StudioAudioEngine {
     options?: {
       onProgress?: (loadedBytes: number, totalBytes: number) => void;
       signal?: AbortSignal;
+      fetchImpl?: typeof fetch;
+      urls?: readonly string[];
+      minRemoteBytes?: number;
     }
   ): Promise<LoadedSoundBankInfo> {
     if (!this.spessaAdapter) {
@@ -681,10 +733,17 @@ export class StudioAudioEngine {
         dryOnly: true,
       });
     }
-    const info = await this.spessaAdapter.loadBuiltinSoundBank(bankId, options);
-    this.cachedMasterMixBuffer = null;
-    this.cachedMasterMixSignature = null;
-    return info;
+    this.setAudioTierStatus('loading_sf3');
+    try {
+      const info = await this.spessaAdapter.loadBuiltinSoundBank(bankId, options);
+      this.cachedMasterMixBuffer = null;
+      this.cachedMasterMixSignature = null;
+      this.setAudioTierStatus(this.computeCurrentAudioTierStatus());
+      return info;
+    } catch (err) {
+      this.setAudioTierStatus(this.computeCurrentAudioTierStatus());
+      throw err;
+    }
   }
 
   private clearSpessaLiveTimers(): void {
@@ -692,6 +751,7 @@ export class StudioAudioEngine {
       clearTimeout(timerId);
     }
     this.spessaLiveTimers.clear();
+    this.spessaActiveNoteCounts.clear();
   }
 
   public clearUserSoundFont(): void {
@@ -710,6 +770,7 @@ export class StudioAudioEngine {
     this.spessaLiveTrackChannels.clear();
     this.cachedMasterMixBuffer = null;
     this.cachedMasterMixSignature = null;
+    this.setAudioTierStatus(this.computeCurrentAudioTierStatus());
   }
 
   public getOrchestralTelemetry(): OrchestralTelemetrySnapshot {
@@ -763,6 +824,54 @@ export class StudioAudioEngine {
     this.bakePool?.dispose();
     this.bakePool = undefined;
     this.playheadListeners.clear();
+    this.audioTierListeners.clear();
+    this.audioTierStatus = 'fallback_procedural';
+  }
+
+  private connectOrchestralBusToMasterAndHall(bus: GainNode | null): void {
+    if (!bus) return;
+    try {
+      bus.disconnect();
+    } catch {
+      // Ignore
+    }
+    if (this.masterGain) {
+      try {
+        bus.connect(this.masterGain);
+      } catch {
+        // Ignore if bus belongs to a closed context
+      }
+    }
+    if (this.reverbSendBus) {
+      try {
+        bus.connect(this.reverbSendBus);
+      } catch {
+        // Ignore if reverbSendBus belongs to a closed context
+      }
+    }
+  }
+
+  private flushOrchestralWorkletBatch(): void {
+    if (this.workletBatchCount <= 0 || !this.orchestralWorkletReady || !this.orchestralWorkletNode) {
+      this.workletBatchCount = 0;
+      return;
+    }
+    const count = this.workletBatchCount;
+    this.workletBatchCount = 0;
+    try {
+      const payload = this.workletBatchBuffer.slice(0, count * ORCHESTRA_CMD_STRIDE);
+      this.orchestralWorkletNode.port.postMessage(
+        {
+          type: ORCHESTRA_MSG_TYPES.CMD,
+          flatBuffer: payload.buffer,
+          count,
+          useAbsoluteFrame: true,
+        },
+        [payload.buffer]
+      );
+    } catch {
+      // Ignore worklet port errors
+    }
   }
 
   private async ensureSpessaLiveAttached(ctx: AudioContext): Promise<boolean> {
@@ -781,25 +890,12 @@ export class StudioAudioEngine {
         }
         this.spessaOutputBus = ctx.createGain();
         this.spessaOutputBus.gain.value = 1.0;
-        if (this.masterGain) {
-          this.spessaOutputBus.connect(this.masterGain);
-        }
+        this.connectOrchestralBusToMasterAndHall(this.spessaOutputBus);
         const mode = await this.spessaAdapter.attachAudioContext(ctx, this.spessaOutputBus);
         this.spessaLiveAttachedCtx = ctx;
         return mode === 'worklet';
       }
-      if (this.masterGain) {
-        try {
-          this.spessaOutputBus.disconnect();
-        } catch {
-          // Ignore
-        }
-        try {
-          this.spessaOutputBus.connect(this.masterGain);
-        } catch {
-          // Ignore
-        }
-      }
+      this.connectOrchestralBusToMasterAndHall(this.spessaOutputBus);
       return this.spessaAdapter.getMode() === 'worklet';
     } catch {
       return false;
@@ -975,19 +1071,8 @@ export class StudioAudioEngine {
       this.orchestralWorkletNode &&
       this.orchestralWorkletCtx === ctx
     ) {
-      // Ensure orchestralOutputBus is connected to the current masterGain on Play #2+ [Repro P0-3]
-      if (this.orchestralOutputBus && this.masterGain) {
-        try {
-          this.orchestralOutputBus.disconnect();
-        } catch {
-          // Ignore
-        }
-        try {
-          this.orchestralOutputBus.connect(this.masterGain);
-        } catch {
-          // Ignore
-        }
-      }
+      // Ensure orchestralOutputBus is connected to current masterGain + native hall send on Play #2+ [Repro P0-3]
+      this.connectOrchestralBusToMasterAndHall(this.orchestralOutputBus);
       return true;
     }
     if (this.soundfontLoader.isTestEnvironment()) {
@@ -1039,14 +1124,7 @@ export class StudioAudioEngine {
         this.orchestralOutputBus.gain.value = 1.0;
       }
       node.connect(this.orchestralOutputBus);
-      if (this.masterGain) {
-        try {
-          this.orchestralOutputBus.disconnect();
-        } catch {
-          // Ignore
-        }
-        this.orchestralOutputBus.connect(this.masterGain);
-      }
+      this.connectOrchestralBusToMasterAndHall(this.orchestralOutputBus);
       node.port.onmessage = (ev: MessageEvent) => {
         const msg = ev?.data;
         if (!msg) return;
@@ -1056,6 +1134,13 @@ export class StudioAudioEngine {
             this.workletZoneAckResolvers.delete(msg.requestId);
             resolve();
           }
+        } else if (msg.type === ORCHESTRA_MSG_TYPES.STATS) {
+          if (typeof msg.stats?.lastQuantumMs === 'number') {
+            this.lastQuantumMs = msg.stats.lastQuantumMs;
+          }
+          if (typeof msg.maxQuantumMs === 'number' && msg.maxQuantumMs > this.workletMaxQuantumMs) {
+            this.workletMaxQuantumMs = msg.maxQuantumMs;
+          }
         }
       };
       node.port.postMessage({
@@ -1063,13 +1148,14 @@ export class StudioAudioEngine {
         sampleRate: ctx.sampleRate || 48000,
         maxVoices: detectDefaultMaxVoices(),
         seatingPreset: this.seatingPreset,
-        enableTrueStereoIr: true,
+        enableTrueStereoIr: false,
         useAbsoluteFrame: true,
         epochAudioFrame: Math.floor((ctx.currentTime || 0) * (ctx.sampleRate || 48000)),
       });
       this.orchestralWorkletNode = node;
       this.orchestralWorkletCtx = ctx;
       this.orchestralWorkletReady = true;
+      this.workletMaxQuantumMs = 0;
       this.workletHydratedInstruments.clear();
       this.workletHydratedRegions.clear();
       for (const resolve of this.workletZoneAckResolvers.values()) {
@@ -1081,6 +1167,8 @@ export class StudioAudioEngine {
         sampleRate: ctx.sampleRate || 48000,
         maxVoices: detectDefaultMaxVoices(),
         seatingPreset: this.seatingPreset,
+        realtimeThread: true,
+        enableTrueStereoIr: false,
       });
       return true;
     } catch {
@@ -1168,7 +1256,7 @@ export class StudioAudioEngine {
   private ensureContext(): AudioContext {
     if (!this.ctx || (this.ctx.state as string) === 'closed') {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      this.ctx = new AudioCtx();
+      this.ctx = new AudioCtx({ latencyHint: 'playback' });
       this.rebuildMasterChain(this.ctx);
     } else if (!this.masterGain || !this.dryBus || !this.drumBus) {
       this.rebuildMasterChain(this.ctx);
@@ -1236,32 +1324,6 @@ export class StudioAudioEngine {
 
     this.masterGain = ctx.createGain();
     this.masterGain.gain.value = 0.48 * this.masterVolumeScalar;
-
-    // Reconnect persistent orchestral & SpessaSynth worklet output buses on Play #2+ [Repro P0-3]
-    if (this.orchestralOutputBus && this.orchestralWorkletCtx === ctx) {
-      try {
-        this.orchestralOutputBus.disconnect();
-      } catch {
-        // Ignore
-      }
-      try {
-        this.orchestralOutputBus.connect(this.masterGain);
-      } catch {
-        // Ignore if bus belongs to a closed context
-      }
-    }
-    if (this.spessaOutputBus && this.spessaLiveAttachedCtx === ctx) {
-      try {
-        this.spessaOutputBus.disconnect();
-      } catch {
-        // Ignore
-      }
-      try {
-        this.spessaOutputBus.connect(this.masterGain);
-      } catch {
-        // Ignore
-      }
-    }
 
     let masterOutputNode: AudioNode = this.masterGain;
     if (typeof ctx.createBiquadFilter === 'function') {
@@ -1346,6 +1408,14 @@ export class StudioAudioEngine {
     } else {
       this.reverbNode = null;
       this.reverbWetGain = null;
+    }
+
+    // Reconnect persistent orchestral & SpessaSynth worklet output buses to master + native hall send
+    if (this.orchestralOutputBus && this.orchestralWorkletCtx === ctx) {
+      this.connectOrchestralBusToMasterAndHall(this.orchestralOutputBus);
+    }
+    if (this.spessaOutputBus && this.spessaLiveAttachedCtx === ctx) {
+      this.connectOrchestralBusToMasterAndHall(this.spessaOutputBus);
     }
   }
 
@@ -3505,7 +3575,9 @@ export class StudioAudioEngine {
     const isDrumTrack = item.style === 'grid' || Boolean(item.gridKey);
     const targetBus: AudioNode = isDrumTrack ? this.drumBus : this.dryBus;
 
-    // 0. Live Tier 1 SpessaSynth WorkletSynthesizer Dispatch when SoundFont bank is active [Repro P1-3, B7, T7]
+    // 0. Live Tier 1 SpessaSynth WorkletSynthesizer Dispatch (strict single-engine priority:
+    //    Tier 2 real recorded SFZ > Tier 1 SpessaSynth SF3 > Procedural fallback)
+    const hasRealTier2Samples = Boolean(this.orchestralCore?.hasRealRecordedSamples());
     if (
       item.enginePath === 'orchestra' &&
       !item.bypassOrchestraCore &&
@@ -3518,7 +3590,9 @@ export class StudioAudioEngine {
         item.def?.soundfontTier && item.def.soundfontTier !== 'auto'
           ? normalizeOrchestralTier(item.def.soundfontTier)
           : globalTier;
-      if (effTier === 'spessasynth' || effTier === 'auto') {
+      const shouldUseSpessa =
+        effTier === 'spessasynth' || (effTier === 'auto' && !hasRealTier2Samples);
+      if (shouldUseSpessa) {
         const tId = item.event.trackId || 'orch';
         let ch = this.spessaLiveTrackChannels.get(tId);
         if (ch === undefined) {
@@ -3539,12 +3613,21 @@ export class StudioAudioEngine {
         );
         const cc1Val = Math.max(0, Math.min(127, Math.round((item.startDynD ?? 0.6) * 127)));
         const cc11Val = Math.max(0, Math.min(127, Math.round((item.startExprE ?? 1.0) * 127)));
+        const cc10Pan = Math.max(0, Math.min(127, Math.round(((item.pan ?? 0) + 1) * 63.5)));
+        const cc7Vol = Math.max(
+          1,
+          Math.min(127, Math.round(Math.min(1.0, Math.max(0.05, item.amp ?? 0.85)) * 118))
+        );
         const midi = Math.max(0, Math.min(127, Math.round(item.midi)));
+        const noteKey = `${ch}:${midi}`;
         const onDelayMs = Math.max(0, Math.round((safeStart - ctx.currentTime) * 1000));
         const offDelayMs = Math.max(onDelayMs + 20, Math.round((safeStart + orchDurSec - ctx.currentTime) * 1000));
 
         const triggerOn = () => {
           if (!this.isPlaying || this.playbackSessionId !== activeSession) return;
+          this.spessaActiveNoteCounts.set(noteKey, (this.spessaActiveNoteCounts.get(noteKey) ?? 0) + 1);
+          spessa.controlChange(ch!, 7, cc7Vol);
+          spessa.controlChange(ch!, 10, cc10Pan);
           spessa.controlChange(ch!, 1, cc1Val);
           spessa.controlChange(ch!, 11, cc11Val);
           spessa.noteOn(ch!, midi, vel);
@@ -3562,7 +3645,13 @@ export class StudioAudioEngine {
         const offTimer = setTimeout(() => {
           this.spessaLiveTimers.delete(offTimer);
           if (this.playbackSessionId !== activeSession) return;
-          spessa.noteOff(ch!, midi);
+          const prevCount = this.spessaActiveNoteCounts.get(noteKey) ?? 0;
+          if (prevCount <= 1) {
+            this.spessaActiveNoteCounts.delete(noteKey);
+            spessa.noteOff(ch!, midi);
+          } else {
+            this.spessaActiveNoteCounts.set(noteKey, prevCount - 1);
+          }
         }, offDelayMs);
         this.spessaLiveTimers.add(offTimer);
         return;
@@ -3610,6 +3699,39 @@ export class StudioAudioEngine {
         CURVE_CODE[item.curveType ?? 'linear'] ?? 0,
         Boolean(phys?.fp || phys?.dynamicAccent === 'subp')
       );
+
+      // Batch scheduler-tick worklet commands into a single postMessage per tick when no custom vibCurve is attached
+      if (this.inSchedulerTickBatch && !artPlan?.vibratoCc21Points) {
+        const neededLen = (this.workletBatchCount + 1) * ORCHESTRA_CMD_STRIDE;
+        if (neededLen > this.workletBatchBuffer.length) {
+          const grown = new Float64Array(this.workletBatchBuffer.length * 2);
+          grown.set(this.workletBatchBuffer);
+          this.workletBatchBuffer = grown;
+        }
+        encodeNoteOnToFlatBuffer(
+          this.workletBatchBuffer,
+          this.workletBatchCount,
+          targetSample,
+          item.trackSlot ?? 0,
+          getSectionIndex(secId),
+          instIdx,
+          item.midi,
+          Math.round((item.normalizedVelocity ?? 0.7) * 127),
+          orchDurSec,
+          flags,
+          item.startDynD ?? 0.6,
+          item.endDynD ?? item.startDynD ?? 0.6,
+          item.startExprE ?? 1.0,
+          item.endExprE ?? item.startExprE ?? 1.0,
+          item.dynamicsState?.vibrato ?? 0.45,
+          item.pan,
+          item.amp,
+          artPlan
+        );
+        this.workletBatchCount++;
+        return;
+      }
+
       encodeNoteOnToFlatBuffer(
         this.workletCmdScratch,
         0,
@@ -5739,23 +5861,35 @@ export class StudioAudioEngine {
       ? normalizeOrchestralTier(score.meta.soundfontTier)
       : null;
     this.spessaLiveTrackChannels.clear();
+    this.spessaActiveNoteCounts.clear();
+    let spessaLiveActive = false;
     if (this.timelineHasOrchestralTracks) {
-      await this.initOrchestralWorklet(ctx);
-      if (!this.isPlaying || this.playbackSessionId !== sessionId) return;
-      if (this.orchestralWorkletReady && this.orchestralWorkletNode) {
-        // Pre-synthesize & transfer compact Int16 zones per-instrument, awaiting ZONE_READY BEFORE epoch [B3]
-        await this.hydrateOrchestralWorkletTimeline(ctx, this.scheduledTimeline, sessionId);
-        if (!this.isPlaying || this.playbackSessionId !== sessionId) return;
-      }
-      if (this.spessaAdapter?.getLoadedBankInfo()) {
-        const scoreTier = this.activeScoreSoundfontTier ?? this.orchestralTier;
-        const wantsSpessa =
-          scoreTier === 'spessasynth' ||
-          scoreTier === 'auto' ||
-          score.defs.some((d) => d.soundfontTier === 'spessasynth');
-        if (wantsSpessa) {
+      const scoreTier = this.activeScoreSoundfontTier ?? this.orchestralTier;
+      const hasRealTier2 = Boolean(this.orchestralCore?.hasRealRecordedSamples());
+      const wantsSpessa =
+        (!hasRealTier2 && (scoreTier === 'auto' || scoreTier === 'spessasynth')) ||
+        score.defs.some((d) => d.soundfontTier === 'spessasynth');
+
+      if (wantsSpessa && scoreTier !== 'procedural') {
+        if (!this.spessaAdapter) {
+          this.spessaAdapter = new SpessaSynthAdapter({
+            sampleRate: ctx.sampleRate || 48000,
+            dryOnly: true,
+          });
+        }
+        if (!this.spessaAdapter.getLoadedBankInfo()) {
+          this.setAudioTierStatus('loading_sf3');
+          await this.spessaAdapter.ensureTier1Sf3Loaded();
+          if (!this.isPlaying || this.playbackSessionId !== sessionId) {
+            this.setAudioTierStatus(this.computeCurrentAudioTierStatus());
+            return;
+          }
+        }
+        if (this.spessaAdapter.getLoadedBankInfo()) {
           const spessaLiveOk = await this.ensureSpessaLiveAttached(ctx);
+          if (!this.isPlaying || this.playbackSessionId !== sessionId) return;
           if (spessaLiveOk) {
+            spessaLiveActive = true;
             for (let i = 0; i < this.scheduledTimeline.length; i++) {
               const it = this.scheduledTimeline[i];
               if (it.enginePath !== 'orchestra' || it.bypassOrchestraCore) continue;
@@ -5768,14 +5902,47 @@ export class StudioAudioEngine {
                 it.sfInstrument || it.patch || 'violin'
               );
               this.spessaAdapter.setChannelProgram(ch, prog.program, prog.bank);
+              const initPan = Math.max(0, Math.min(127, Math.round(((it.pan ?? 0) + 1) * 63.5)));
+              const initVol = Math.max(
+                1,
+                Math.min(127, Math.round(Math.min(1.0, Math.max(0.05, it.amp ?? 0.85)) * 118))
+              );
+              this.spessaAdapter.controlChange(ch, 10, initPan);
+              this.spessaAdapter.controlChange(ch, 7, initVol);
             }
           }
         }
       }
+
+      const needsWorkletFallback =
+        hasRealTier2 ||
+        !spessaLiveActive ||
+        scoreTier === 'sfz' ||
+        scoreTier === 'procedural' ||
+        score.defs.some((d) => d.soundfontTier === 'sfz' || d.soundfontTier === 'procedural');
+
+      if (needsWorkletFallback) {
+        await this.initOrchestralWorklet(ctx);
+        if (!this.isPlaying || this.playbackSessionId !== sessionId) return;
+        if (this.orchestralWorkletReady && this.orchestralWorkletNode) {
+          // Pre-synthesize & transfer compact Int16 zones per-instrument, awaiting ZONE_READY BEFORE epoch [B3]
+          await this.hydrateOrchestralWorkletTimeline(ctx, this.scheduledTimeline, sessionId);
+          if (!this.isPlaying || this.playbackSessionId !== sessionId) return;
+        }
+      }
+
+      if (hasRealTier2 && scoreTier !== 'spessasynth' && scoreTier !== 'procedural') {
+        this.setAudioTierStatus('tier2_sfz');
+      } else if (spessaLiveActive || (this.spessaAdapter?.getLoadedBankInfo() && scoreTier !== 'procedural')) {
+        this.setAudioTierStatus('tier1_sf3');
+      } else {
+        this.setAudioTierStatus('fallback_procedural');
+      }
     }
 
-    // Skip legacy MP3 prewarmScoreSamples when ALL tracks route to orchestral AudioWorklet [Audio-Dropouts P1]
-    let hasLegacySoundfontTrack = !this.orchestralWorkletReady || !this.timelineHasOrchestralTracks;
+    // Skip legacy MP3 prewarmScoreSamples when ALL orchestral tracks route to SpessaSynth or AudioWorklet [Audio-Dropouts P1]
+    let hasLegacySoundfontTrack =
+      (!this.orchestralWorkletReady && !spessaLiveActive) || !this.timelineHasOrchestralTracks;
     if (!hasLegacySoundfontTrack) {
       for (let i = 0; i < this.scheduledTimeline.length; i++) {
         const it = this.scheduledTimeline[i];
@@ -6051,8 +6218,15 @@ export class StudioAudioEngine {
       }
     }
 
-    // 0.35s schedule lookahead provides ample buffer against minor frame drops or GC pauses
-    const DEFAULT_LOOKAHEAD_SEC = 0.35;
+    if (!this.soundfontLoader.isTestEnvironment()) {
+      const baseLat = Number((ctx as unknown as { baseLatency?: number }).baseLatency) || 0;
+      console.info(
+        `[Tenuto Audio] tier=${this.audioTierStatus} sr=${ctx.sampleRate}Hz baseLatency=${baseLat.toFixed(4)}s maxWorkletMs=${this.workletMaxQuantumMs.toFixed(2)}`
+      );
+    }
+
+    // 0.45s (>= 400ms) schedule lookahead buffers Chrome/Windows GC pauses and timer jitter cleanly
+    const DEFAULT_LOOKAHEAD_SEC = 0.45;
     let schedulerSubTick = 0;
     let nextWrapIndex = 0;
 
@@ -6150,35 +6324,42 @@ export class StudioAudioEngine {
         nextMetronomeIdx++;
       }
 
-      while (
-        this.nextScheduleIndex < this.scheduledTimeline.length &&
-        this.scheduledTimeline[this.nextScheduleIndex].startSec <= elapsed + lookaheadSec
-      ) {
-        const item = this.scheduledTimeline[this.nextScheduleIndex];
-        const latenessSec = elapsed - item.startSec;
-        dispatchTimelineItem(this.ctx, item, this.startContextTime + item.startSec, latenessSec, now);
-        this.nextScheduleIndex++;
-      }
-
-      // Sample-accurate loop-wrap lookahead: pre-schedule Loop 2+ downbeat events inside the SAME tick [B9]
       const musicalLoopSec = Math.max(0.1, this.scoreDurationSec - countInSec);
-      if (this.isLooping && elapsed + lookaheadSec >= this.scoreDurationSec) {
-        const nextLoopStartCtx = this.startContextTime + musicalLoopSec;
+      this.inSchedulerTickBatch = true;
+      this.workletBatchCount = 0;
+      try {
         while (
-          nextWrapIndex < this.scheduledTimeline.length &&
-          musicalLoopSec + this.scheduledTimeline[nextWrapIndex].startSec <= elapsed + lookaheadSec
+          this.nextScheduleIndex < this.scheduledTimeline.length &&
+          this.scheduledTimeline[this.nextScheduleIndex].startSec <= elapsed + lookaheadSec
         ) {
-          const wrapItem = this.scheduledTimeline[nextWrapIndex];
-          const wrapLatenessSec = elapsed - (musicalLoopSec + wrapItem.startSec);
-          dispatchTimelineItem(
-            this.ctx,
-            wrapItem,
-            nextLoopStartCtx + wrapItem.startSec,
-            wrapLatenessSec,
-            now
-          );
-          nextWrapIndex++;
+          const item = this.scheduledTimeline[this.nextScheduleIndex];
+          const latenessSec = elapsed - item.startSec;
+          dispatchTimelineItem(this.ctx, item, this.startContextTime + item.startSec, latenessSec, now);
+          this.nextScheduleIndex++;
         }
+
+        // Sample-accurate loop-wrap lookahead: pre-schedule Loop 2+ downbeat events inside the SAME tick [B9]
+        if (this.isLooping && elapsed + lookaheadSec >= this.scoreDurationSec) {
+          const nextLoopStartCtx = this.startContextTime + musicalLoopSec;
+          while (
+            nextWrapIndex < this.scheduledTimeline.length &&
+            musicalLoopSec + this.scheduledTimeline[nextWrapIndex].startSec <= elapsed + lookaheadSec
+          ) {
+            const wrapItem = this.scheduledTimeline[nextWrapIndex];
+            const wrapLatenessSec = elapsed - (musicalLoopSec + wrapItem.startSec);
+            dispatchTimelineItem(
+              this.ctx,
+              wrapItem,
+              nextLoopStartCtx + wrapItem.startSec,
+              wrapLatenessSec,
+              now
+            );
+            nextWrapIndex++;
+          }
+        }
+      } finally {
+        this.inSchedulerTickBatch = false;
+        this.flushOrchestralWorkletBatch();
       }
 
       const tickDurationMs =

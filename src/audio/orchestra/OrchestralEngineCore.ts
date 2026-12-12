@@ -76,7 +76,7 @@ export const DECLICK_SHADOW_SLOTS = 16;
 export const MAX_TOTAL_POOL_SLOTS = HARD_MAX_LOGICAL_VOICES + DECLICK_SHADOW_SLOTS; // 144
 export const MAX_SFZ_LAYERS_PER_VOICE = 4;
 export const MAX_SECTION_STRIPS = 32;
-export const MAX_SCHEDULED_EVENTS = 2048;
+export const MAX_SCHEDULED_EVENTS = 8192;
 export const STEAL_DECLICK_SEC = 0.005;
 export const STEAL_ATTACK_GUARD_SEC = 0.03;
 export const STEAL_FADE_LUT_SIZE = 256;
@@ -1652,6 +1652,11 @@ export class OrchestralEngineCore {
 
     this.seatingPreset = normalizeSeatingPreset(options.seatingPreset ?? 'american');
     this.realtimeThread = Boolean(options.realtimeThread);
+    // Live AudioWorklet playback defaults enableTrueStereoIr to false to bypass pure-JS OLA FFT
+    // on the audio thread; offline WAV export (realtimeThread === false) defaults to true.
+    const defaultOla = !this.realtimeThread;
+    const requestedOla =
+      options.enableTrueStereoIr ?? options.hallParams?.enableTrueStereoIr ?? defaultOla;
     this.hallParams = {
       dryGain: options.hallParams?.dryGain ?? 0.88,
       erGain: options.hallParams?.erGain ?? 0.42,
@@ -1659,7 +1664,7 @@ export class OrchestralEngineCore {
       decaySec: options.hallParams?.decaySec ?? 2.8,
       dampHz: options.hallParams?.dampHz ?? 5400,
       modDepth: options.hallParams?.modDepth ?? 0.3,
-      enableTrueStereoIr: options.enableTrueStereoIr ?? options.hallParams?.enableTrueStereoIr ?? true,
+      enableTrueStereoIr: Boolean(requestedOla),
     };
 
     // Sub-engines: SfzSampleEngine strictly constructed with totalSlots * 4 [V-11] & 96 MiB zone budget [B1]
@@ -1996,8 +2001,20 @@ export class OrchestralEngineCore {
     if (params.dampHz !== undefined) this.hallParams.dampHz = params.dampHz;
     if (params.modDepth !== undefined) this.hallParams.modDepth = params.modDepth;
     if (params.enableTrueStereoIr !== undefined) {
-      this.hallParams.enableTrueStereoIr = params.enableTrueStereoIr;
+      this.hallParams.enableTrueStereoIr = Boolean(params.enableTrueStereoIr);
     }
+  }
+
+  public isTrueStereoOlaActive(): boolean {
+    return Boolean(this.hallParams.enableTrueStereoIr);
+  }
+
+  public hasRealRecordedSamples(): boolean {
+    return this.sfzEngine.hasRealRecordedSamples();
+  }
+
+  public isProceduralOnly(): boolean {
+    return this.sfzEngine.isProceduralOnly();
   }
 
   private reconfigureStageStrips(): void {
@@ -2860,10 +2877,37 @@ export class OrchestralEngineCore {
 
   private executeNoteOff(trackSlot: number, midiNote: number, noteToken: number = 0): void {
     const total = this.totalSlots;
+    if (noteToken === 0) {
+      // Manual release without a specific noteToken: release only the oldest matching playing voice
+      // so same-pitch legato overlaps never prematurely cut off a newer incoming voice.
+      let oldestVoice = -1;
+      let oldestBirth = Infinity;
+      for (let v = 0; v < total; v++) {
+        if (this.vState[v] !== CoreVoiceState.Playing) continue;
+        if (this.vTrackSlot[v] !== trackSlot || this.vMidiNote[v] !== midiNote) continue;
+        if (this.vBirthSample[v] < oldestBirth) {
+          oldestBirth = this.vBirthSample[v];
+          oldestVoice = v;
+        }
+      }
+      if (oldestVoice >= 0) {
+        this.vState[oldestVoice] = CoreVoiceState.Releasing;
+        const count = this.vSfzLayerCount[oldestVoice];
+        if (count > 0) {
+          this.sfzEngine.noteOffByVoiceIds(
+            this.vSfzVoiceIds,
+            oldestVoice * MAX_SFZ_LAYERS_PER_VOICE,
+            count
+          );
+        }
+      }
+      return;
+    }
+
     for (let v = 0; v < total; v++) {
       if (this.vState[v] !== CoreVoiceState.Playing) continue;
       if (this.vTrackSlot[v] !== trackSlot || this.vMidiNote[v] !== midiNote) continue;
-      if (noteToken !== 0 && this.vNoteToken[v] !== noteToken) continue;
+      if (this.vNoteToken[v] !== noteToken) continue;
       this.vState[v] = CoreVoiceState.Releasing;
       const count = this.vSfzLayerCount[v];
       if (count > 0) {
@@ -3412,22 +3456,24 @@ export class OrchestralEngineCore {
     let y1R = this.dcY1R;
 
     for (let i = 0; i < numFrames; i++) {
-      const rawL = hallOutL[i];
+      const inRawL = hallOutL[i];
+      const rawL = Number.isFinite(inRawL) ? inRawL : 0.0;
       const dcL = rawL - x1L + R_DC * y1L;
       x1L = rawL;
-      y1L = dcL;
+      y1L = Number.isFinite(dcL) ? dcL : 0.0;
 
-      const rawR = hallOutR[i];
+      const inRawR = hallOutR[i];
+      const rawR = Number.isFinite(inRawR) ? inRawR : 0.0;
       const dcR = rawR - x1R + R_DC * y1R;
       x1R = rawR;
-      y1R = dcR;
+      y1R = Number.isFinite(dcR) ? dcR : 0.0;
 
       // Transparent linear below 0.92 (-0.72 dBFS), smooth bounded [-1, +1] above
-      let finL = dcL;
+      let finL = y1L;
       if (finL > 0.92) finL = 0.92 + 0.08 * fastTanh((finL - 0.92) / 0.08);
       else if (finL < -0.92) finL = -0.92 + 0.08 * fastTanh((finL + 0.92) / 0.08);
 
-      let finR = dcR;
+      let finR = y1R;
       if (finR > 0.92) finR = 0.92 + 0.08 * fastTanh((finR - 0.92) / 0.08);
       else if (finR < -0.92) finR = -0.92 + 0.08 * fastTanh((finR + 0.92) / 0.08);
 
@@ -3437,10 +3483,10 @@ export class OrchestralEngineCore {
       }
     }
 
-    this.dcX1L = x1L;
-    this.dcY1L = Math.abs(y1L) < 1e-25 ? 0.0 : y1L;
-    this.dcX1R = x1R;
-    this.dcY1R = Math.abs(y1R) < 1e-25 ? 0.0 : y1R;
+    this.dcX1L = Number.isFinite(x1L) ? x1L : 0.0;
+    this.dcY1L = !Number.isFinite(y1L) || Math.abs(y1L) < 1e-25 ? 0.0 : y1L;
+    this.dcX1R = Number.isFinite(x1R) ? x1R : 0.0;
+    this.dcY1R = !Number.isFinite(y1R) || Math.abs(y1R) < 1e-25 ? 0.0 : y1R;
     this.currentSample += numFrames;
   }
 

@@ -33,6 +33,15 @@ export interface SoundBankDescriptor {
   isDefault?: boolean;
 }
 
+export const TIER1_SF3_MIRRORS: readonly string[] = [
+  '/orchestra-pack/MS_Basic.sf3',
+  '/orchestra-pack/MuseScore_General.sf3',
+  'https://huggingface.co/MuScriptor/assets/resolve/main/MuseScore_General.sf3',
+  'https://raw.githubusercontent.com/musescore/MuseScore/master/share/sound/MS%20Basic.sf3',
+];
+
+export const MIN_REMOTE_SF3_BYTES = 1_000_000;
+
 export const BUILTIN_SOUNDBANKS: Record<BuiltinSoundBankId, SoundBankDescriptor> = {
   ms_basic: {
     id: 'ms_basic',
@@ -42,10 +51,7 @@ export const BUILTIN_SOUNDBANKS: Record<BuiltinSoundBankId, SoundBankDescriptor>
     license: 'MIT',
     approxBytes: 51_500_000,
     isDefault: true,
-    urls: [
-      'https://cdn.jsdelivr.net/gh/musescore/MuseScore@v4.4.4/share/sound/MS%20Basic.sf3',
-      'https://raw.githubusercontent.com/musescore/MuseScore/v4.4.4/share/sound/MS%20Basic.sf3',
-    ],
+    urls: TIER1_SF3_MIRRORS,
   },
   generaluser_gs: {
     id: 'generaluser_gs',
@@ -55,7 +61,6 @@ export const BUILTIN_SOUNDBANKS: Record<BuiltinSoundBankId, SoundBankDescriptor>
     license: 'GeneralUser GS License v2.0 (Permissive)',
     approxBytes: 31_400_000,
     urls: [
-      'https://cdn.jsdelivr.net/gh/mrbumpy409/GeneralUser-GS@main/GeneralUser-GS.sf2',
       'https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2',
     ],
   },
@@ -169,6 +174,16 @@ export const GM_PROGRAM_BY_INSTRUMENT: Readonly<Record<string, number>> = {
   steel_drums: 114,
   taiko_drum: 116,
   melodic_tom: 117,
+  // Common Tenuto orchestral & piano patch aliases
+  salamander_grand: 0,
+  grand_piano: 0,
+  piano: 0,
+  double_bass: 43,
+  harp: 46,
+  strings: 48,
+  choir: 52,
+  voice: 52,
+  horn: 60,
 };
 
 export interface SoundBankValidationResult {
@@ -345,7 +360,7 @@ export function validateSoundBankBuffer(
  */
 class SoundBankVault {
   private static readonly OPFS_DIR = 'tenuto-soundbanks-v1';
-  private static readonly CACHE_NAME = 'tenuto-sf2-vault-v1';
+  private static readonly CACHE_NAME = 'tenuto-soundbanks-v1';
   private static readonly CACHE_ORIGIN = 'https://tenuto.local/soundbanks/';
   private static readonly IDB_NAME = 'tenuto-sf2-idb-v1';
   private static readonly IDB_STORE = 'banks';
@@ -671,6 +686,7 @@ export class SpessaSynthAdapter {
   private channelPrograms = new Map<number, { bank: number; program: number }>();
   private bankIdCounter = 0;
   private currentBankKey: string | null = null;
+  private tier1LoadPromise: Promise<LoadedSoundBankInfo | null> | null = null;
 
   constructor(options: SpessaAdapterOptions = {}) {
     this.sampleRate = options.sampleRate && options.sampleRate > 0 ? options.sampleRate : 48000;
@@ -751,12 +767,31 @@ export class SpessaSynthAdapter {
 
     try {
       if (!SpessaSynthAdapter.registeredContexts.has(ctx)) {
-        const moduleUrl = await this.resolveWorkletModuleUrl();
-        if (!moduleUrl) {
-          this.mode = 'core-offline';
-          return 'core-offline';
+        const audioWorklet = (ctx as AudioContext).audioWorklet;
+        let loaded = false;
+        const primaryUrl =
+          this.options.workletModuleUrl ??
+          (typeof window !== 'undefined' && window.location?.protocol !== 'file:'
+            ? '/spessasynth_processor.min.js'
+            : null);
+
+        if (primaryUrl) {
+          try {
+            await audioWorklet.addModule(primaryUrl);
+            loaded = true;
+          } catch {
+            loaded = false;
+          }
         }
-        await (ctx as AudioContext).audioWorklet.addModule(moduleUrl);
+
+        if (!loaded) {
+          const fallbackUrl = await this.resolveWorkletModuleUrl();
+          if (!fallbackUrl) {
+            this.mode = 'core-offline';
+            return 'core-offline';
+          }
+          await audioWorklet.addModule(fallbackUrl);
+        }
         SpessaSynthAdapter.registeredContexts.add(ctx);
       }
 
@@ -771,13 +806,15 @@ export class SpessaSynthAdapter {
       this.workletSynth = synth;
       this.connectedDestination = dest;
 
-      // Upload pending raw bank buffer and release raw buffer only after successful worklet handoff [MGC-10]
+      // Upload a cloned copy of the raw bank buffer so transfer never detaches active buffers [MGC-10]
       if (this.pendingWorkletRawBuffer && this.currentBankKey) {
-        const raw = this.pendingWorkletRawBuffer;
-        await synth.soundBankManager.addSoundBank(raw, this.currentBankKey);
+        const rawCopy = this.pendingWorkletRawBuffer.slice(0);
+        await synth.soundBankManager.addSoundBank(rawCopy, this.currentBankKey);
         await synth.isReady;
         this.pendingWorkletRawBuffer = null;
         this.reapplyChannelPrograms();
+      } else {
+        await synth.isReady;
       }
 
       this.mode = 'worklet';
@@ -945,6 +982,8 @@ export class SpessaSynthAdapter {
       signal?: AbortSignal;
       onProgress?: (loadedBytes: number, totalBytes: number) => void;
       bypassCache?: boolean;
+      fetchImpl?: typeof fetch;
+      minRemoteBytes?: number;
     }
   ): Promise<LoadedSoundBankInfo> {
     const desc = BUILTIN_SOUNDBANKS[bankId];
@@ -952,17 +991,38 @@ export class SpessaSynthAdapter {
       throw new Error(`Unknown builtin soundbank: ${String(bankId)}`);
     }
 
+    const usingDefaultMirrors = !(options?.urls && options.urls.length > 0);
+    const minBytesRequired =
+      options?.minRemoteBytes ??
+      (usingDefaultMirrors && !options?.fetchImpl && desc.format === 'sf3'
+        ? MIN_REMOTE_SF3_BYTES
+        : 24);
+
     if (!options?.bypassCache) {
       const cached = await this.vault.get(desc.id);
       if (cached) {
-        options?.onProgress?.(cached.byteLength, cached.byteLength);
-        return this.loadSoundBankFromArrayBuffer(cached, {
-          id: desc.id,
-          name: desc.name,
-          source: 'builtin',
-          license: desc.license,
-        });
+        const cachedCheck = validateSoundBankBuffer(cached, this.options.maxBankBytes, `${desc.id}.${desc.format}`);
+        if (cachedCheck.valid && cached.byteLength >= minBytesRequired) {
+          options?.onProgress?.(cached.byteLength, cached.byteLength);
+          return this.loadSoundBankFromArrayBuffer(cached, {
+            id: desc.id,
+            name: desc.name,
+            source: 'builtin',
+            license: desc.license,
+          });
+        }
       }
+    }
+
+    if (isHeadlessTestEnv() && usingDefaultMirrors && !options?.fetchImpl) {
+      throw new Error(
+        `Skipping external SoundBank fetch for '${desc.name}' in headless test environment.`
+      );
+    }
+
+    const fetcher = options?.fetchImpl ?? (typeof fetch === 'function' ? fetch : null);
+    if (!fetcher) {
+      throw new Error(`No fetch implementation available to load '${desc.name}'.`);
     }
 
     const urls = options?.urls && options.urls.length > 0 ? options.urls : desc.urls;
@@ -975,7 +1035,7 @@ export class SpessaSynthAdapter {
       options?.signal?.addEventListener('abort', onExternalAbort, { once: true });
 
       try {
-        const resp = await fetch(url, {
+        const resp = await fetcher(url, {
           mode: 'cors',
           credentials: 'omit',
           signal: controller.signal,
@@ -985,6 +1045,17 @@ export class SpessaSynthAdapter {
           continue;
         }
         const buf = await resp.arrayBuffer();
+        const check = validateSoundBankBuffer(buf, this.options.maxBankBytes, url);
+        if (!check.valid) {
+          lastErr = new Error(check.error ?? `Invalid RIFF/sfbk payload from ${url}`);
+          continue;
+        }
+        if (buf.byteLength < minBytesRequired) {
+          lastErr = new Error(
+            `SoundBank payload from ${url} too small (${buf.byteLength} bytes < ${minBytesRequired} bytes)`
+          );
+          continue;
+        }
         options?.onProgress?.(buf.byteLength, buf.byteLength);
         await this.vault.put(desc.id, buf);
         return await this.loadSoundBankFromArrayBuffer(buf, {
@@ -1007,6 +1078,50 @@ export class SpessaSynthAdapter {
         lastErr instanceof Error ? lastErr.message : String(lastErr)
       }`
     );
+  }
+
+  /**
+   * Ensures the default MIT Tier 1 `.sf3` SoundBank is loaded (Memory -> OPFS/CacheStorage -> remote mirrors).
+   * Never performs external network fetches in headless Vitest/jsdom environments unless a custom `fetchImpl` is provided.
+   */
+  public async ensureTier1Sf3Loaded(options?: {
+    urls?: readonly string[];
+    signal?: AbortSignal;
+    onProgress?: (loadedBytes: number, totalBytes: number) => void;
+    fetchImpl?: typeof fetch;
+    minRemoteBytes?: number;
+  }): Promise<LoadedSoundBankInfo | null> {
+    if (this.activeBankInfo) {
+      return this.activeBankInfo;
+    }
+    if (this.tier1LoadPromise) {
+      return this.tier1LoadPromise;
+    }
+
+    const loadTask = (async (): Promise<LoadedSoundBankInfo | null> => {
+      try {
+        if (isHeadlessTestEnv() && !options?.fetchImpl && !(options?.urls && options.urls.length > 0)) {
+          const cached = await this.vault.get('ms_basic');
+          if (cached && validateSoundBankBuffer(cached, this.options.maxBankBytes, 'MS_Basic.sf3').valid) {
+            return await this.loadSoundBankFromArrayBuffer(cached, {
+              id: BUILTIN_SOUNDBANKS.ms_basic.id,
+              name: BUILTIN_SOUNDBANKS.ms_basic.name,
+              source: 'builtin',
+              license: BUILTIN_SOUNDBANKS.ms_basic.license,
+            });
+          }
+          return null;
+        }
+        return await this.loadBuiltinSoundBank('ms_basic', options);
+      } catch {
+        return null;
+      } finally {
+        this.tier1LoadPromise = null;
+      }
+    })();
+
+    this.tier1LoadPromise = loadTask;
+    return loadTask;
   }
 
   // --- Real-time MIDI control surface ---

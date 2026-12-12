@@ -40,6 +40,7 @@ import { PlayheadBus, PlayheadSnapshot } from '../utils/IntervalTimeIndex';
 import {
   normalizeOrchestralTier,
   normalizeSeatingPreset,
+  type AudioTierStatus,
   type OrchestralTelemetrySnapshot,
 } from '../audio/orchestra/types';
 
@@ -146,15 +147,17 @@ type TransportPropType = Parameters<typeof Transport>[0];
 
 type PlayheadBoundTransportProps = Omit<
   TransportPropType,
-  'currentBeat' | 'displayRefreshRateHz'
+  'currentBeat' | 'displayRefreshRateHz' | 'audioTierStatus'
 > & {
   playheadBus: PlayheadBus;
   idleRefreshRateHz: number;
+  studioAudio: StudioAudioEngine;
 };
 
 const PlayheadBoundTransport = React.memo(function PlayheadBoundTransport({
   playheadBus,
   idleRefreshRateHz,
+  studioAudio,
   ...rest
 }: PlayheadBoundTransportProps) {
   const [clock, setClock] = useState<{ beat: number; hz: number }>(() => {
@@ -164,6 +167,16 @@ const PlayheadBoundTransport = React.memo(function PlayheadBoundTransport({
       hz: snap.isPlaying && snap.refreshRateHz > 0 ? snap.refreshRateHz : idleRefreshRateHz,
     };
   });
+  const [audioTierStatus, setAudioTierStatus] = useState<AudioTierStatus>(() =>
+    studioAudio.getAudioTierStatus()
+  );
+
+  useEffect(() => {
+    setAudioTierStatus(studioAudio.getAudioTierStatus());
+    return studioAudio.subscribeAudioTierStatus((nextStatus) => {
+      setAudioTierStatus((prev) => (prev === nextStatus ? prev : nextStatus));
+    });
+  }, [studioAudio]);
 
   useEffect(() => {
     const sync = (snap: Readonly<PlayheadSnapshot>) => {
@@ -183,7 +196,14 @@ const PlayheadBoundTransport = React.memo(function PlayheadBoundTransport({
     };
   }, [playheadBus, idleRefreshRateHz]);
 
-  return <Transport {...rest} currentBeat={clock.beat} displayRefreshRateHz={clock.hz} />;
+  return (
+    <Transport
+      {...rest}
+      currentBeat={clock.beat}
+      displayRefreshRateHz={clock.hz}
+      audioTierStatus={audioTierStatus}
+    />
+  );
 });
 
 interface PlayheadBoundMixerProps {
@@ -1912,6 +1932,7 @@ export default function SplitWorkspace() {
             <PlayheadBoundTransport
               playheadBus={playheadBus}
               idleRefreshRateHz={displayRefreshTelemetry.snappedHz}
+              studioAudio={studioAudio}
               isPlaying={isPlaying}
               onTogglePlay={handleTogglePlay}
               onStop={handleStop}

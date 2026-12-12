@@ -1,8 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useRef, useEffect, useCallback } from 'react';
 import { CompiledScore, TrackDefinition, LocatorDefinition, GroupDefinition } from '../parser/DocumentParser';
 import { AtomicEvent } from '../parser/ASTSerializer';
 import AutomationLaneEditor from './AutomationLaneEditor';
 import { AutomationCurveType } from '../audio/AutomationEngine';
+import { playbackClockBus } from '../utils/PlaybackClockBus';
+
+const ARR_WINDOW_MEASURES = 24;
+const ARR_STEP_MEASURES = 6;
 
 export interface ArrangementViewProps {
   score: CompiledScore | null;
@@ -54,10 +58,13 @@ export default function ArrangementView({
   onOpenTrackInPianoRoll,
   onCommitAutomation,
 }: ArrangementViewProps) {
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const playheadRef = useRef<HTMLDivElement>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [collapsedTracks, setCollapsedTracks] = useState<Record<string, boolean>>({});
   const [expandedAutomationTracks, setExpandedAutomationTracks] = useState<Record<string, boolean>>({});
   const [newLocatorMeasure, setNewLocatorMeasure] = useState<number>(1);
+  const [visStartMeasure, setVisStartMeasure] = useState<number>(1);
 
   const tracks: TrackDefinition[] = useMemo(() => {
     const defs = score?.defs || [];
@@ -113,9 +120,89 @@ export default function ArrangementView({
     return map;
   }, [score]);
 
+  const locatorsByMeasure = useMemo(() => {
+    const m = new Map<number, LocatorDefinition>();
+    for (const loc of locators) {
+      if (!m.has(loc.measureNumber)) m.set(loc.measureNumber, loc);
+    }
+    return m;
+  }, [locators]);
+
   const measureWidthPx = 128;
   const headerWidthPx = 220;
+  const isVirtualized = totalMeasures > 48;
+  const effectiveStartM = isVirtualized ? Math.max(1, Math.min(totalMeasures, visStartMeasure)) : 1;
+  const effectiveEndM = isVirtualized
+    ? Math.min(totalMeasures, effectiveStartM + ARR_WINDOW_MEASURES - 1)
+    : totalMeasures;
+  const visibleMeasureCount = Math.max(0, effectiveEndM - effectiveStartM + 1);
+  const leftSpacerPx = (effectiveStartM - 1) * measureWidthPx;
   const playheadLeftPx = headerWidthPx + (playheadBeat / 4) * measureWidthPx;
+
+  const syncPlayheadImperatively = useCallback(
+    (quarterBeat: number, playing: boolean) => {
+      const wholeTime = Math.max(0, quarterBeat / 4);
+      const px = headerWidthPx + wholeTime * measureWidthPx;
+
+      if (playheadRef.current) {
+        const show = playing || quarterBeat > 0;
+        playheadRef.current.style.display = show ? '' : 'none';
+        playheadRef.current.style.left = `${px}px`;
+      }
+
+      const container = scrollContainerRef.current;
+      if (container) {
+        if (!playing && quarterBeat === 0) {
+          container.scrollLeft = 0;
+        } else if (playing) {
+          const availW = Math.max(320, (container.clientWidth || 800) - headerWidthPx);
+          const targetScroll = Math.max(0, wholeTime * measureWidthPx - availW * 0.35);
+          container.scrollLeft = targetScroll;
+        }
+      }
+
+      if (isVirtualized) {
+        const curMeasure = Math.floor(wholeTime) + 1;
+        setVisStartMeasure((prev) => {
+          const prevEnd = prev + ARR_WINDOW_MEASURES - 1;
+          if (curMeasure < prev + 2 || curMeasure > prevEnd - 4) {
+            return Math.max(
+              1,
+              Math.floor(Math.max(0, curMeasure - 4) / ARR_STEP_MEASURES) * ARR_STEP_MEASURES + 1
+            );
+          }
+          return prev;
+        });
+      }
+    },
+    [isVirtualized]
+  );
+
+  useEffect(() => {
+    syncPlayheadImperatively(playheadBeat, Boolean(isPlaying));
+  }, [playheadBeat, isPlaying, syncPlayheadImperatively]);
+
+  useEffect(() => {
+    return playbackClockBus.subscribe((frame) => {
+      syncPlayheadImperatively(frame.currentQuarterBeat, frame.isPlaying);
+    });
+  }, [syncPlayheadImperatively]);
+
+  const handleTimelineScroll = useCallback(() => {
+    if (!isVirtualized || !scrollContainerRef.current) return;
+    const scrollLeft = scrollContainerRef.current.scrollLeft;
+    const approxMeasure = Math.max(1, Math.floor(scrollLeft / measureWidthPx) + 1);
+    setVisStartMeasure((prev) => {
+      const prevEnd = prev + ARR_WINDOW_MEASURES - 1;
+      if (approxMeasure < prev + 2 || approxMeasure > prevEnd - 5) {
+        return Math.max(
+          1,
+          Math.floor(Math.max(0, approxMeasure - 4) / ARR_STEP_MEASURES) * ARR_STEP_MEASURES + 1
+        );
+      }
+      return prev;
+    });
+  }, [isVirtualized]);
 
   const toggleGroupFold = (groupId: string) => {
     setCollapsedGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
@@ -230,7 +317,11 @@ export default function ArrangementView({
       </div>
 
       {/* Main Scrollable Multi-Track Timeline */}
-      <div className="flex-1 overflow-auto relative">
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleTimelineScroll}
+        className="flex-1 overflow-auto relative"
+      >
         <div
           className="relative min-w-full"
           style={{ width: `${headerWidthPx + totalMeasures * measureWidthPx + 40}px` }}
@@ -238,7 +329,7 @@ export default function ArrangementView({
           {/* Measure Ruler Row */}
           <div className="flex sticky top-0 z-10 bg-slate-900 border-b border-slate-800 h-8 items-center">
             <div
-              className="shrink-0 px-3 font-semibold text-slate-400 text-[10px] uppercase tracking-wider border-r border-slate-800 h-full flex items-center justify-between"
+              className="sticky left-0 z-20 bg-slate-900 shrink-0 px-3 font-semibold text-slate-400 text-[10px] uppercase tracking-wider border-r border-slate-800 h-full flex items-center justify-between"
               style={{ width: `${headerWidthPx}px` }}
             >
               <span>Tracks / Groups</span>
@@ -246,14 +337,17 @@ export default function ArrangementView({
             </div>
 
             <div className="flex relative h-full items-center">
-              {Array.from({ length: totalMeasures }).map((_, idx) => {
-                const mNum = idx + 1;
+              {leftSpacerPx > 0 && (
+                <div style={{ width: `${leftSpacerPx}px` }} className="shrink-0 h-full" />
+              )}
+              {Array.from({ length: visibleMeasureCount }).map((_, offsetIdx) => {
+                const mNum = effectiveStartM + offsetIdx;
                 const isInsideLoop =
                   loopStartMeasure !== null &&
                   loopEndMeasure !== null &&
                   mNum >= loopStartMeasure &&
                   mNum <= loopEndMeasure;
-                const locAtMeasure = locators.find((l) => l.measureNumber === mNum);
+                const locAtMeasure = locatorsByMeasure.get(mNum);
 
                 return (
                   <button
@@ -340,7 +434,7 @@ export default function ArrangementView({
               >
                 {/* Left Track Header */}
                 <div
-                  className="shrink-0 px-3 py-1.5 bg-slate-900 border-r border-slate-800 flex flex-col justify-between"
+                  className="sticky left-0 z-10 shrink-0 px-3 py-1.5 bg-slate-900 border-r border-slate-800 flex flex-col justify-between"
                   style={{ width: `${headerWidthPx}px`, borderLeft: `3px solid ${color}` }}
                 >
                   <div className="flex items-center justify-between gap-1">
@@ -422,10 +516,13 @@ export default function ArrangementView({
                   )}
                 </div>
 
-                {/* Horizontal Measure Cells with Mini Note Previews */}
+                {/* Windowed Horizontal Measure Cells with Mini Note Previews */}
                 <div className="flex relative h-full">
-                  {Array.from({ length: totalMeasures }).map((_, mIdx) => {
-                    const mNum = mIdx + 1;
+                  {leftSpacerPx > 0 && (
+                    <div style={{ width: `${leftSpacerPx}px` }} className="shrink-0 h-full" />
+                  )}
+                  {Array.from({ length: visibleMeasureCount }).map((_, offsetIdx) => {
+                    const mNum = effectiveStartM + offsetIdx;
                     const cellEvents = trackMeasureMap?.get(mNum) || [];
 
                     return (
@@ -505,14 +602,16 @@ export default function ArrangementView({
             );
           })}
 
-          {/* Synchronized Vertical Playhead Line */}
-          {(isPlaying || playheadBeat > 0) && (
-            <div
-              data-testid="arrangement-playhead"
-              style={{ left: `${playheadLeftPx}px` }}
-              className="absolute top-0 bottom-0 w-0.5 bg-emerald-400 pointer-events-none z-20 shadow-[0_0_8px_#10b981]"
-            />
-          )}
+          {/* Synchronized Vertical Playhead Line — Imperatively Moved at 60–120 FPS */}
+          <div
+            ref={playheadRef}
+            data-testid="arrangement-playhead"
+            style={{
+              left: `${playheadLeftPx}px`,
+              display: isPlaying || playheadBeat > 0 ? '' : 'none',
+            }}
+            className="absolute top-0 bottom-0 w-0.5 bg-emerald-400 pointer-events-none z-20 shadow-[0_0_8px_#10b981]"
+          />
         </div>
       </div>
     </div>

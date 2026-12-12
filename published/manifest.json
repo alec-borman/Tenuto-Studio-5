@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "songs": [
+    {
+      "id": "symphony-no-1-in-d-minor",
+      "title": "Symphony No. 1 in D Minor",
+      "version": "2.0.0",
+      "file": "published/symphony-no-1-in-d-minor.txt",
+      "genre": "Symphonic Orchestra (4 Movements)",
+      "measures": 816,
+      "createdAt": "2026-12-03",
+      "updatedAt": "2026-12-04",
+      "revisions": [
+        {
+          "version": "1.0.0",
+          "file": "published/revisions/symphony-no-1-in-d-minor/v1.0.0.txt",
+          "updatedAt": "2026-12-03",
+          "notes": "Initial publication — complete 4-movement Symphony No. 1 in D Minor (1,042 measures, verbatim .txt)."
+        },
+        {
+          "version": "2.0.0",
+          "file": "published/revisions/symphony-no-1-in-d-minor/v2.0.0.txt",
+          "updatedAt": "2026-12-04",
+          "notes": "Symphony v2 — complete 816-measure through-composed score across all 4 movements."
+        }
+      ]
+    }
+  ]
+}

@@ -17,7 +17,7 @@ import { AbletonAudioFxEngine } from '../src/audio/fx/AbletonAudioFxEngine';
 import { DocumentParser } from '../src/parser/DocumentParser';
 import { PRESET_SCORES } from '../src/presets/presetScores';
 
-describe('TDB-607 through TDB-760: Final Release Documentation, Bloat Purge & v5.7.2 Integrity', () => {
+describe('TDB-607 through TDB-760: Final Release Documentation, Bloat Purge & v5.7.4 Integrity', () => {
   it('accurately detects 60Hz, 120Hz, 144Hz, 165Hz, and 240Hz monitor refresh rates from VSync frame deltas', () => {
     expect(snapToStandardRefreshRate(59.94)).toBe(60);
     expect(snapToStandardRefreshRate(119.88)).toBe(120);
@@ -79,13 +79,13 @@ describe('TDB-607 through TDB-760: Final Release Documentation, Bloat Purge & v5
     expect(content).toContain('Copy-Paste Prompt for Gemini');
   });
 
-  it('provides the synchronized v5.7.2 README.md, package.json, electron-builder.json, and THIRD_PARTY_NOTICES.md free of third-party hardware/platform trademarks and copyleft dependencies', () => {
+  it('provides the synchronized v5.7.4 README.md, package.json, electron-builder.json, and THIRD_PARTY_NOTICES.md free of third-party hardware/platform trademarks and copyleft dependencies', () => {
     const readmePath = path.resolve(__dirname, '../README.md');
     expect(fs.existsSync(readmePath)).toBe(true);
 
     const content = fs.readFileSync(readmePath, 'utf-8');
     expect(content).toContain('TENUTO STUDIO 5');
-    expect(content).toContain('v5.7.2');
+    expect(content).toContain('v5.7.4');
     expect(content).toContain('TENUTO_GRAMMAR.md');
     expect(content).toContain('repomix.config.json');
     expect(content).toContain('npm run electron:build:mac');
@@ -98,7 +98,7 @@ describe('TDB-607 through TDB-760: Final Release Documentation, Bloat Purge & v5
     );
     expect(fs.existsSync(guidePath)).toBe(true);
     const guideContent = fs.readFileSync(guidePath, 'utf-8');
-    expect(guideContent).toContain('v5.7.2');
+    expect(guideContent).toContain('v5.7.4');
     expect(guideContent).toContain('Blueprint 1:');
     expect(guideContent).toContain('Blueprint 6:');
     expect(guideContent).toContain('Blueprint 7:');
@@ -191,7 +191,7 @@ describe('TDB-607 through TDB-760: Final Release Documentation, Bloat Purge & v5
     const pkgRaw = fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf-8');
     expect(pkgRaw).not.toMatch(/MusyngKite|Philharmonia|EchoThief|\bL?GPL\b/i);
     const pkgJson = JSON.parse(pkgRaw);
-    expect(pkgJson.version).toBe('5.7.2');
+    expect(pkgJson.version).toBe('5.7.4');
     expect(pkgJson.scripts['clean:bloat']).toBeDefined();
     expect(pkgJson.scripts['electron:build:mac']).toContain('--mac pkg');
     expect(pkgJson.scripts['electron:build:win']).toContain('--win nsis');
@@ -199,7 +199,7 @@ describe('TDB-607 through TDB-760: Final Release Documentation, Bloat Purge & v5
     const builderJson = JSON.parse(
       fs.readFileSync(path.resolve(__dirname, '../electron-builder.json'), 'utf-8')
     );
-    expect(builderJson.extraMetadata.version).toBe('5.7.2');
+    expect(builderJson.extraMetadata.version).toBe('5.7.4');
   });
 
   it('compiles every entry in PRESET_SCORES with zero parser warnings or errors and parses mid-token ties cleanly', () => {

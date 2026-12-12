@@ -1,0 +1,1928 @@
+tenuto
+tenuto "6.0" {
+  meta @{
+    title: "Symphony No. 1 in D Minor",
+    tempo: 64,
+    time: "4/4",
+    key: "D",
+    scale: "minor",
+    scale_lock: false
+  }
+
+  groove orch_breath "Orchestral Ensemble Feel" @{ base: "1/16", quantize: 0%, timing: 0%, random: 22%, velocity: 0% }
+
+  return hall_bus "Concert Hall"
+    .fx(true_stereo_hall_reverb, @{ decay: 2.9, predelay: 24, rolloff_hz: 6000, mix: 1.0 })
+
+  %% Strings — front of stage
+  def vln1 "First Violins"       style=standard patch="violin"            groove="orch_breath" vol=90 pan=-0.56 sends=@{ hall_bus: 0.30 }
+  def vln2 "Second Violins"      style=standard patch="string_ensemble_1" groove="orch_breath" vol=84 pan=-0.26 sends=@{ hall_bus: 0.32 }
+  def vla  "Violas"              style=standard patch="viola"             groove="orch_breath" vol=86 pan=0.14  sends=@{ hall_bus: 0.32 }
+  def vc   "Cellos"              style=standard patch="cello"             groove="orch_breath" vol=90 pan=0.44  sends=@{ hall_bus: 0.30 }
+  def cb   "Contrabasses"        style=standard patch="contrabass"        groove="orch_breath" vol=86 pan=0.60  sends=@{ hall_bus: 0.28 }
+
+  %% Woodwinds — center stage
+  def fl   "Flute"               style=standard patch="flute"             groove="orch_breath" vol=82 pan=-0.16 sends=@{ hall_bus: 0.40 }
+  def ob   "Oboe"                style=standard patch="oboe"              groove="orch_breath" vol=80 pan=0.10  sends=@{ hall_bus: 0.40 }
+  def cl   "Clarinet"            style=standard patch="clarinet"          groove="orch_breath" vol=78 pan=-0.22 sends=@{ hall_bus: 0.42 }
+  def bsn  "Bassoon"             style=standard patch="bassoon"           groove="orch_breath" vol=78 pan=0.22  sends=@{ hall_bus: 0.42 }
+
+  %% Brass, Harp, and Timpani — back of the hall
+  def hn   "French Horns"        style=standard patch="french_horn"       groove="orch_breath" vol=84 pan=-0.38 sends=@{ hall_bus: 0.46 }
+  def tpt  "Orchestral Trumpets" style=standard patch="trumpet"           groove="orch_breath" vol=78 pan=-0.18 sends=@{ hall_bus: 0.48 }
+  def tbn  "Trombones"           style=standard patch="trombone"          groove="orch_breath" vol=80 pan=0.38  sends=@{ hall_bus: 0.48 }
+  def tba  "Tuba"                style=standard patch="tuba"              groove="orch_breath" vol=78 pan=0.50  sends=@{ hall_bus: 0.48 }
+  def harp "Concert Harp"        style=standard patch="orchestral_harp"   groove="orch_breath" vol=76 pan=-0.48 sends=@{ hall_bus: 0.36 }
+  def timp "Timpani"             style=grid     patch="timpani"           groove="orch_breath" vol=84 pan=0.04  sends=@{ hall_bus: 0.48 }
+
+  locator "I. Maestoso — Allegro con fuoco (D Minor)" at measure 1
+  locator "I. Exposition — Allegro con fuoco" at measure 21
+  locator "I. Second Theme — Cantabile (F Major)" at measure 61
+  locator "I. Exposition Repeat" at measure 101
+  locator "I. Development — Agitato" at measure 149
+  locator "I. Recapitulation — Grandioso" at measure 205
+  locator "I. Coda — Piu mosso" at measure 253
+
+  locator "II. Nocturne and Dawn — Adagio ma non troppo (G Minor)" at measure 283
+  locator "II. Andante espressivo (Bb Major)" at measure 319
+  locator "II. Allegro appassionato" at measure 351
+  locator "II. Largamente — Dawn (G Major)" at measure 391
+  locator "II. Adagio, morendo" at measure 419
+
+  locator "III. Scherzo — Molto vivace (D Minor)" at measure 449
+  locator "III. Trio I — Grazioso (Bb Major)" at measure 553
+  locator "III. Scherzo da capo" at measure 617
+  locator "III. Trio II — Pastoral Echo (F Major)" at measure 665
+  locator "III. Coda — Presto" at measure 713
+
+  locator "IV. Finale — Largo misterioso" at measure 751
+  locator "IV. Allegro maestoso e con brio (D Major)" at measure 775
+  locator "IV. Second Theme — Cantabile (A Major)" at measure 823
+  locator "IV. Development — Fugato & Cyclic Synthesis" at measure 863
+  locator "IV. Recapitulation — Triumphal Return" at measure 927
+  locator "IV. Coda — Presto gioioso & Apotheosis" at measure 991
+
+  %% Rest helpers for clean multi-bar alignment
+  macro r2 = { r:1 r:1 }
+  macro r4 = { r:1 r:1 r:1 r:1 }
+  macro r8 = { $r4 $r4 }
+
+  %% =========================================================================
+  %% MOVEMENT I MATERIAL (4-bar thematic cells)
+  %% =========================================================================
+
+  %% Maestoso Introduction cells
+  macro m1_in_vln1 = { r:2 a4:4.p.cresc(46, 86).legato f5:4.mf.legato.vib e5:2.f.legato.vib.pull(8ms) d5:4.mf.legato c#5:4.mf.dim(86, 54) r:4 d5:4.mp.cresc(66, 98).legato bb5:4..f.legato.vib a5:8.f.legato g5:4.f.legato f5:4.f.legato e5:2.ff.trem.cresc(96, 122) }
+  macro m1_in_vln2 = { r:2 a4:4.p.cresc(44, 82).legato d5:4.mf.legato c#5:2.mf.legato a4:4.mp.legato g4:4.mp.dim(74, 46) r:4 d5:4.mp.cresc(62, 92).legato g5:2.f.legato e5:4.f.legato d5:4.f.legato c#5:2.ff.trem.cresc(94, 120) }
+  macro m1_in_vla  = { d4:1.p.trem.cresc(40, 82) g4:2.mf.trem e4:2.mp.trem.dim(74, 44) g4:1.mp.trem.cresc(60, 96) bb4:2.f.trem a4:2.ff.trem.cresc(94, 120) }
+  macro m1_in_vc   = { d2:1.p.cresc(42, 86).legato d2:2.mf.legato a1:2.mp.dim(78, 46) g2:2.mp.cresc(64, 96).legato bb2:2.f.legato a2:4.f.marc g2:4.f.marc a2:2.ff.trem.cresc(96, 122) }
+  macro m1_in_cb   = { d1:1.pp.cresc(36, 82).legato d1:2.mf.legato a1:2.mp.dim(72, 42) g1:1.mp.cresc(60, 96).legato a1:1.f.cresc(90, 122) }
+  macro m1_in_hn   = { [d3 a3]:2.pp.cresc(36, 74).legato [d3 a3]:2.mf.legato [a3 e4]:2.mf.legato [a3 e4]:2.mp.dim(80, 42) [g3 d4]:2.mp.cresc(60, 96) [g3 d4]:2.f.legato [a3 e4]:1.f.cresc(90, 122) }
+  macro m1_in_timp = { k:1.pp.roll(8).cresc(32, 82) r:1 k:1.p.roll(8).cresc(46, 94) k:1.f.roll(16).cresc(84, 124) }
+
+  macro m1_in2_vln1 = { a4:2.mp.legato.vib f5:4..mf.legato.vib e5:8.mp.legato d5:2.mp.dim(76, 48).vib c#5:2.p.legato d5:2.mp.legato.vib bb5:4..mf.legato.vib a5:8.mp.legato g5:2.mp.legato e5:2.p.dim(68, 40) }
+  macro m1_in2_ob   = { r:2 f5:4..mp.legato.vib e5:8.p.legato d5:2.p.legato.vib c#5:2.pp.dim(54, 34) r:2 bb4:4..mp.legato.vib a4:8.p.legato g4:2.p.legato e4:2.pp.dim(52, 30) }
+  macro m1_in2_cl   = { d4:2.p.legato a4:2.p.legato g4:2.p.legato e4:2.pp.legato g4:2.p.legato d4:2.p.legato bb3:2.p.legato a3:2.pp.legato }
+  macro m1_in2_bsn  = { d2:1.p.legato a2:1.p.dim(60, 38) g2:1.p.legato a2:1.p.dim(58, 36) }
+  macro m1_in2_tbn  = { [d2 a2 d3]:1.pp.legato [a2 e3 a3]:1.pp.dim(48, 30) [g2 d3 bb3]:1.pp.legato [a2 e3 a3]:1.pp.dim(50, 32) }
+
+  %% First Theme Group cells (Allegro con fuoco)
+  macro m1_t1a_vln1 = { d5:4.ff.marc a4:8.f.stacc d5:8.f.stacc f5:4..ff.legato.vib e5:8.f.legato d5:4.f.legato a5:4..ff.legato.vib g5:8.f.legato f5:4.f.legato g5:4.ff.marc bb5:4..ff.legato.vib a5:8.f.legato g5:4.f.legato f5:4.f.legato e5:4.f.legato (d5:8.f e5:8 f5:8):3/2 e5:4.ff.marc }
+  macro m1_t1a_vln2 = { d4:4.ff.marc r:8 a4:8.f.marc f4:4.f.stacc a4:4.f.stacc d4:4.f.marc f4:4.f.stacc a4:2.f.trem bb4:2.f.trem d5:2.f.trem d5:4.f.legato c#5:4.f.legato a4:4.f.stacc c#5:4.ff.marc }
+  macro m1_t1a_vla  = { r:8 d4:8.f.marc a3:4.f.stacc r:8 d4:8.f.marc f4:4.f.stacc r:8 d4:8.f.marc f4:4.f.stacc r:8 d4:8.f.marc a4:4.f.stacc g4:4.f.marc d4:4.f.stacc g4:4.f.marc bb4:4.f.stacc a4:2.f.trem a4:4.f.stacc g4:4.f.marc }
+  macro m1_t1a_vc   = { d2:4.ff.marc a2:4.f.stacc d3:4.f.stacc a2:4.f.stacc f2:4.f.marc d2:4.f.stacc a2:4.f.stacc f2:4.f.stacc g2:4.f.marc d3:4.f.stacc bb2:4.f.stacc g2:4.f.stacc a2:4.ff.marc e2:4.f.stacc a2:4.f.marc g2:4.f.stacc }
+  macro m1_t1a_cb   = { d1:4.ff.marc r:4 d1:4.f.marc a1:4.f.stacc f1:4.f.marc r:4 a1:4.f.marc f1:4.f.stacc g1:4.f.marc r:4 bb1:4.f.marc g1:4.f.stacc a1:4.ff.marc r:4 a1:4.f.marc g1:4.f.stacc }
+  macro m1_t1a_fl   = { d6:4.ff.marc r:4 f6:4..ff.legato.vib e6:8.f.legato d6:4.f.legato a6:4..ff.legato.vib g6:8.f.legato f6:4.f.legato g5:4.f.marc bb5:4..ff.legato.vib a5:8.f.legato g5:4.f.legato f5:4.f.legato e5:4.f.legato d5:4.f.legato c#5:4.f.marc }
+  macro m1_t1a_ob   = { d5:4.ff.marc r:4 f5:4..f.legato e5:8.f.legato d5:4.f.legato f5:2.f.legato d5:4.f.legato g5:2.f.legato bb5:2.f.legato f5:4.f.legato e5:4.f.legato d5:4.f.legato c#5:4.f.marc }
+  macro m1_t1a_cl   = { a4:4.f.marc r:4 a4:2.f.legato f4:2.f.legato a4:2.f.legato d5:2.f.legato g5:2.f.legato f4:2.f.legato e4:2.f.marc }
+  macro m1_t1a_hn   = { [d3 a3 d4]:4.ff.marc r:4 [d3 a3 f4]:4.f.marc r:4 [f3 d4]:2.f.legato [a3 d4]:2.f.marc [g3 d4]:2.f.marc [g3 bb3]:2.f.legato [a3 e4]:2.f.marc [a3 e4]:4.f.stacc r:4 }
+  macro m1_t1a_tpt  = { d5:4.ff.marc r:4 r:2 r:1 r:1 e5:4.f.marc r:4 a4:4.f.marc r:4 }
+  macro m1_t1a_tbn  = { [d2 a2 d3]:4.ff.marc r:4 r:2 r:1 [g2 d3 bb3]:2.f.marc r:2 [a2 e3 c#4]:2.f.marc r:2 }
+  macro m1_t1a_timp = { k:4.ff.marc r:4 k:4.f.marc mt:4.f.marc r:1 k:4.f.marc r:4 r:4 k:4.mp mt:4.ff.marc r:4 k:4.f.marc r:4 }
+
+  macro m1_t1b_vln1 = { d5:4.ff.marc a4:8.f.stacc d5:8.f.stacc f5:4..ff.legato.vib g5:8.ff.legato a5:4.ff.legato c6:4..ff.legato.vib bb5:8.ff.legato a5:4.ff.legato g5:4.ff.marc a5:8.f.legato bb5:8.f.legato c6:4.ff.marc g5:4.f.legato a5:4.ff.marc g5:4.f.legato f5:4.f.legato e5:4.f.marc }
+  macro m1_t1b_vln2 = { f4:4.ff.marc a4:4.f.stacc d5:2.ff.trem f5:2.ff.trem f5:2.f.trem e5:2.ff.trem g5:2.ff.trem f5:2.f.legato e5:2.f.marc }
+  macro m1_t1b_vla  = { r:8 d4:8.ff.marc a3:4.f.stacc r:8 d4:8.ff.marc a4:4.f.stacc c5:2.f.trem d5:2.f.trem c5:2.f.trem bb4:2.f.trem c5:2.f.legato g4:2.f.marc }
+  macro m1_t1b_vc   = { f2:4.ff.marc d2:4.f.stacc a2:4.f.stacc d3:4.ff.marc f2:4.ff.marc c3:4.f.stacc d3:4.f.marc bb2:4.f.stacc c2:4.ff.marc g2:4.f.stacc c3:4.ff.marc bb2:4.f.stacc a2:4.ff.marc g2:4.f.stacc f2:4.f.marc e2:4.f.stacc }
+  macro m1_t1b_cb   = { f1:4.ff.marc r:4 d1:4.ff.marc r:4 f1:2.ff.marc bb1:2.ff.marc c2:2.ff.marc c2:2.f.marc a1:2.ff.marc e1:2.f.marc }
+  macro m1_t1b_hn   = { [d3 a3 d4]:2.ff.marc [d3 a3 f4]:2.ff.legato [c4 f4]:2.ff.marc [d4 f4]:2.ff.marc [c4 g4]:1.ff.legato [c4 e4]:2.f.marc [a3 e4]:2.f.marc }
+  macro m1_t1b_tpt  = { [d5 f5]:4.ff.marc r:4 [d5 f5]:4.f.marc r:4 r:1 [c5 g5]:2.ff.marc [c5 e5]:2.f.marc [c5 e5]:4.ff.marc r:4 r:2 }
+  macro m1_t1b_tbn  = { [d2 a2 d3]:2.ff.marc r:2 [f2 c3 a3]:2.f.marc [bb2 d3 f3]:2.f.marc [c3 g3 c4]:2.ff.marc [c3 g3 bb3]:2.f.marc [a2 e3 c#4]:2.f.marc r:2 }
+  macro m1_t1b_timp = { k:4.ff.marc mt:8.f k:8.f k:4.ff.marc r:4 r:1 ht:4.ff.marc r:4 ht:4.f.marc mt:4.f.marc k:4.ff.marc r:4 r:2 }
+
+  %% Transition & Wind Clearing cells
+  macro m1_tr_vln1 = { a5:4.ff.marc g5:4.f.legato f5:4.mf.dim(92, 68) e5:4.mp.legato d5:2.mp.dim(72, 46).vib c5:2.p.legato r:1 r:2 c5:4.p.cresc(40, 68).legato.pull(8ms) d5:4.mp.legato }
+  macro m1_tr_vln2 = { c5:2.f.dim(100, 72) c5:2.mp.dim(72, 48) c4:2.p.legato c4:2.p.dim(58, 40) a4:2.pp.legato g4:2.pp.dim(48, 32) a4:2.pp.legato g4:2.p.legato }
+  macro m1_tr_vla  = { g4:2.f.dim(96, 68) g4:2.mp.dim(68, 46) g3:2.p.legato bb3:2.p.legato f4:2.pp.legato e4:2.pp.dim(48, 32) f4:2.pp.legato e4:2.p.legato }
+  macro m1_tr_vc   = { c3:2.f.dim(98, 66) g2:2.mp.dim(66, 46) c2:1.p.legato.dim(62, 42) c2:1.pp.dim(50, 34) c2:1.p.legato }
+  macro m1_tr_cl   = { r:1 g4:4.mp.legato f4:4.p.legato e4:4.p.legato g4:4.p.legato f4:2.p.legato e4:2.pp.dim(46, 30) r:1 }
+  macro m1_tr_ob   = { c5:2.mf.dim(84, 52) r:2 r:1 r:1 r:2 c5:4.pp.cresc(36, 66).legato.pull(8ms) d5:4.p.legato }
+  macro m1_tr_harp = { r:1 r:2 c3:8.pp.ped g3:8 bb3:8 e4:8 f2:8.pp.ped c3:8 f3:8 a3:8 c3:8 g3:8 bb3:8 e4:8 c2:8.pp.ped g2:8 c3:8 e3:8 g3:8 e3:8 c3:8 g2:8 }
+
+  %% Second Theme Group cells (Cantabile, F Major)
+  macro m1_t2a_ob   = { c5:4.mp.legato a5:4..mf.legato.vib g5:8.mp.legato f5:4.mp.legato e5:2.mp.legato.vib d5:4.p.legato c5:4.p.legato d5:4.mp.legato f5:4.mp.legato bb5:4..mf.legato.vib a5:8.mp.legato g5:2.mp.dim(74, 48).vib f5:4.p.legato e5:4.p.dim(58, 38) }
+  macro m1_t2a_fl   = { r:1 r:1 r:2 d6:4..mp.legato.vib c6:8.p.legato bb5:2.mp.dim(72, 46).vib g5:2.p.dim(58, 36) }
+  macro m1_t2a_vln1 = { r:1 r:1 r:1 r:2 c5:4.p.cresc(46, 78).legato.pull(8ms) d5:4.mp.legato }
+  macro m1_t2a_vln2 = { c4:2.pp.legato f4:2.pp.legato g4:2.pp.legato e4:2.pp.legato f4:2.p.legato d4:2.p.legato e4:2.p.legato g4:2.p.cresc(52, 74) }
+  macro m1_t2a_vla  = { a3:2.pp.legato c4:2.pp.legato c4:2.pp.legato bb3:2.pp.legato d4:2.p.legato f4:2.p.legato c4:2.p.legato bb3:2.p.cresc(52, 74) }
+  macro m1_t2a_vc   = { f2:2.p.legato c3:2.p.legato g2:2.p.legato c2:2.p.legato d2:2.p.legato bb1:2.p.legato c2:2.p.legato g2:2.mp.cresc(60, 82) }
+  macro m1_t2a_cb   = { f1:2.pp.pizz c2:2.pp.pizz g1:2.pp.pizz c2:2.pp.pizz d1:2.pp.pizz bb1:2.pp.pizz c2:1.p.legato }
+  macro m1_t2a_harp = { f2:8.p.ped c3:8 f3:8 a3:8 c4:8 a3:8 f3:8 c3:8 g2:8.p.ped d3:8 g3:8 bb3:8 c2:8 g2:8 bb2:8 e3:8 d2:8.p.ped a2:8 d3:8 f3:8 bb2:8 f3:8 bb3:8 d4:8 c2:8.p.ped g2:8 c3:8 e3:8 g3:8 e3:8 c3:8 g2:8 }
+
+  macro m1_t2b_vln1 = { c5:4.mf.legato a5:4..f.legato.vib g5:8.mf.legato f5:4.mf.legato e5:2.f.legato.vib d5:4.mf.legato g5:4.f.legato c6:4..f.legato.vib b5:8.f.legato a5:4.f.legato g5:4.mf.legato f5:2.mf.legato.vib eb5:4.mf.legato db5:4.f.legato }
+  macro m1_t2b_vln2 = { a4:2.mf.legato.vib c5:2.mf.legato c5:2.mf.legato b4:2.mf.legato e5:2.f.legato c5:2.mf.legato c5:2.mf.legato bb4:2.f.legato }
+  macro m1_t2b_vla  = { f4:2.mp.legato a4:2.mf.legato g4:2.mf.legato f4:2.mf.legato g4:2.mf.legato e4:2.mf.legato f4:2.mf.legato g4:2.f.legato }
+  macro m1_t2b_vc   = { f2:4.mf.legato c3:4.mf.legato a3:2.mf.legato.vib d2:4.mf.legato a2:4.mf.legato g2:2.mf.legato.vib c2:4.f.legato g2:4.f.legato e3:2.f.legato.vib f2:2.mf.legato eb2:2.f.legato }
+  macro m1_t2b_cb   = { f1:2.mf.legato c2:2.mf.legato d1:2.mf.legato g1:2.mf.legato c2:2.f.legato e2:2.mf.legato f1:2.mf.legato eb2:2.f.legato }
+  macro m1_t2b_fl   = { r:2 a5:4..mf.legato.vib g5:8.mf.legato f5:2.mf.legato g5:2.f.legato.vib c6:4..f.legato.vib b5:8.f.legato a5:4.f.legato g5:4.mf.legato f5:2.mf.legato eb5:2.f.legato }
+  macro m1_t2b_hn   = { [f3 c4]:1.mp.legato.cresc(60, 88) [d3 a3]:2.mf.legato [g3 d4]:2.mf.legato [c4 g4]:2.f.legato.vib [c4 e4]:2.mf.legato [f3 c4]:2.mf.legato [eb3 bb3]:2.f.cresc(86, 108) }
+  macro m1_t2b_harp = { f2:8.mf.ped c3:8 f3:8 a3:8 c4:8 f4:8 a4:8 c5:8 d2:8.mf.ped a2:8 d3:8 f3:8 g2:8 d3:8 g3:8 b3:8 c2:8.f.ped g2:8 c3:8 e3:8 g3:8 c4:8 e4:8 g4:8 f2:8.mf.ped c3:8 f3:8 a3:8 eb2:8 bb2:8 eb3:8 g3:8 }
+
+  %% Closing / Bridge cells
+  macro m1_cl_vln1 = { c5:4.f.marc eb5:4.f.marc ab5:4..ff.legato.vib g5:8.f.legato f#5:4.ff.marc a5:4.ff.marc d6:2.ff.trem.cresc(100, 122) c6:4.ff.marc bb5:4.f.legato a5:4.f.legato g5:4.f.legato f5:4.f.legato e5:4.f.legato c#5:4.ff.marc e5:4.ff.marc }
+  macro m1_cl_vln2 = { ab4:2.f.trem c5:2.f.trem d5:2.f.trem c5:2.ff.trem eb5:2.f.trem d5:2.f.trem a4:2.f.trem c#5:2.ff.trem }
+  macro m1_cl_vla  = { eb4:2.f.trem ab4:2.f.trem a4:2.f.trem f#4:2.ff.trem g4:2.f.trem bb4:2.f.trem a4:2.f.trem g4:2.ff.trem }
+  macro m1_cl_vc   = { ab2:4.f.marc eb2:4.f.stacc c2:4.f.marc ab1:4.f.stacc d2:4.ff.marc a2:4.f.marc d3:4.ff.marc c3:4.f.marc bb2:4.f.marc g2:4.f.stacc d2:4.f.marc bb1:4.f.stacc a1:4.ff.marc e2:4.f.marc a2:2.ff.trem }
+  macro m1_cl_cb   = { ab1:2.f.marc c2:2.f.marc d2:1.ff.cresc(98, 122) g1:2.f.marc bb1:2.f.marc a1:1.ff.cresc(96, 124) }
+  macro m1_cl_hn   = { [ab3 eb4]:1.f.cresc(92, 114) [d3 a3 d4]:1.ff.cresc(96, 122) [g3 d4]:2.f.marc [bb3 d4]:2.f.marc [a3 e4 a4]:1.ff.cresc(98, 124) }
+  macro m1_cl_tbn  = { r:1 [d2 a2 f#3]:1.f.cresc(88, 116) [g2 d3 bb3]:1.f.legato [a2 e3 c#4]:1.ff.cresc(96, 124) }
+  macro m1_cl_timp = { k:4.f.marc r:4 r:4 mt:4.f.marc k:1.f.roll(8).cresc(84, 120) k:4.f.marc r:4 k:4.f.marc r:4 k:1.ff.roll(16).cresc(92, 124) }
+
+  %% Development cells (Agitato fugato & sequences)
+  macro m1_dv1_vln1 = { g5:4.ff.marc d5:8.f.stacc g5:8.f.stacc bb5:4..ff.legato.vib a5:8.f.legato a5:4.ff.marc e5:8.f.stacc a5:8.f.stacc c6:4..ff.legato.vib b5:8.f.legato bb5:4.ff.marc f5:4.f.stacc db6:4..ff.legato.vib c6:8.ff.legato b5:4.ff.marc g#5:4.f.stacc d6:4..ff.legato.vib c6:8.ff.legato }
+  macro m1_dv1_vln2 = { r:8 bb4:8.f.marc d5:4.f.stacc r:8 bb4:8.f.marc d5:4.f.stacc r:8 c5:8.f.marc e5:4.f.stacc r:8 c5:8.f.marc e5:4.f.stacc f5:2.ff.trem bb4:2.ff.trem e5:4.ff.marc b4:4.f.stacc g#5:2.ff.trem }
+  macro m1_dv1_vla  = { g4:2.f.trem d4:2.f.trem a4:2.f.trem e4:2.f.trem db4:4.f.marc f4:4.f.stacc bb4:4.ff.marc f4:4.f.stacc e4:2.ff.trem b4:2.ff.trem }
+  macro m1_dv1_vc   = { d2:4.ff.marc bb2:4..ff.legato.vib a2:8.f.legato g2:4.f.legato e2:4.ff.marc c3:4..ff.legato.vib b2:8.f.legato a2:4.f.legato bb1:4.ff.marc f2:4.f.stacc db2:4.ff.marc bb1:4.f.stacc e2:4.ff.marc b2:4.f.stacc g#2:4.ff.marc e2:4.f.stacc }
+  macro m1_dv1_cb   = { g1:2.ff.marc d2:2.f.marc a1:2.ff.marc e2:2.f.marc bb1:2.ff.marc f1:2.ff.marc e1:2.ff.marc e2:2.ff.marc }
+  macro m1_dv1_tbn  = { d3:4.ff.marc bb3:4..ff.legato a3:8.f.legato g3:4.f.legato e3:4.ff.marc c4:4..ff.legato b3:8.f.legato a3:4.f.legato [bb2 f3 db4]:1.ff.legato [e2 b2 e3]:1.ff.legato }
+  macro m1_dv1_hn   = { [g3 d4]:2.ff.marc [g3 bb3]:2.f.marc [a3 e4]:2.ff.marc [a3 c4]:2.f.marc [bb3 f4]:2.ff.marc [bb3 db4]:2.ff.marc [e3 b3 e4]:2.ff.marc [e3 b3 g#4]:2.ff.marc }
+  macro m1_dv1_tpt  = { r:1 r:1 bb4:4.ff.marc r:4 f5:4.ff.marc r:4 e5:4.ff.marc r:4 b5:4.ff.marc r:4 }
+  macro m1_dv1_timp = { k:4.ff.marc r:4 mt:4.f.marc r:4 k:4.ff.marc r:4 ht:4.f.marc r:4 k:4.ff.marc r:4 k:4.ff.marc r:4 k:4.ff.marc r:4 k:4.ff.marc mt:4.ff.marc }
+
+  %% Retransition / Dominant A pedal cells
+  macro m1_ret1_vln1 = { a5:2.pp.trem.cresc(36, 60) g5:2.p.trem f5:2.p.trem.cresc(54, 78) e5:2.mp.trem d5:4.mf.marc f5:4.mf.marc a5:4.f.marc g5:4.f.marc f5:4.f.marc a5:4.f.marc bb5:4.ff.marc a5:4.ff.marc }
+  macro m1_ret1_vln2 = { e5:2.pp.trem c5:2.p.trem d5:2.p.trem c#5:2.mp.trem a4:4.mf.marc d5:4.mf.marc f5:4.f.marc e5:4.f.marc d5:4.f.marc f5:4.f.marc g5:4.ff.marc e5:4.ff.marc }
+  macro m1_ret1_vla  = { a3:4.p.stacc e4:4.p.stacc a3:4.p.stacc c4:4.p.stacc a3:4.p.stacc f4:4.mp.stacc e4:4.mp.stacc c#4:4.mp.stacc f4:2.mf.trem.cresc(78, 102) a4:2.f.trem d5:2.f.trem e5:2.ff.trem }
+  macro m1_ret1_vc   = { a2:1.pp.legato a2:1.p.cresc(50, 78).legato a2:4.mf.marc d3:4.f.marc f3:4.f.marc e3:4.f.marc d3:4.f.marc f3:4.f.marc g3:4.ff.marc e3:4.ff.marc }
+  macro m1_ret1_cb   = { a1:1.pp.legato a1:1.p.cresc(48, 74).legato a1:1.mf.cresc(76, 106).legato a1:1.ff.legato }
+  macro m1_ret1_hn   = { r:1 r:2 a3:2.p.cresc(46, 76).legato [a3 e4]:2.mf.cresc(76, 104) [a3 f4]:2.f.marc [a3 e4 a4]:1.ff.cresc(98, 118) }
+  macro m1_ret1_timp = { k:1.pp.roll(8) k:1.p.roll(8).cresc(46, 76) k:1.mf.roll(8).cresc(74, 106) k:1.f.roll(16).cresc(96, 118) }
+
+  macro m1_ret2_vln1 = { g5:4.ff.marc f5:4.ff.marc e5:4.ff.marc d5:4.ff.marc c#5:4.ff.marc e5:4.ff.marc a5:2.ff.trem.cresc(108, 124) g5:4.ff.marc e5:4.ff.marc c#5:4.ff.marc a4:4.ff.marc e5:4.ff.marc g5:4.ff.marc a5:2.ff.trem.cresc(110, 126) }
+  macro m1_ret2_vln2 = { e5:2.ff.trem c#5:2.ff.trem a4:4.ff.marc c#5:4.ff.marc e5:2.ff.trem.cresc(106, 124) e5:2.ff.trem g5:2.ff.trem c#5:4.ff.marc e5:4.ff.marc g5:2.ff.trem.cresc(108, 126) }
+  macro m1_ret2_vla  = { bb4:2.ff.trem a4:2.ff.trem g4:2.ff.trem a4:2.ff.trem.cresc(106, 124) bb4:2.ff.trem a4:2.ff.trem g4:2.ff.trem a4:2.ff.trem.cresc(108, 126) }
+  macro m1_ret2_vc   = { a2:8.ff.stacc g2:8.ff f2:8.ff e2:8.ff a2:4.ff.marc e2:4.ff.marc a2:1.ff.trem.cresc(106, 124) a2:4.ff.marc e2:4.ff.marc a2:4.ff.marc g2:4.ff.marc a2:1.ff.trem.cresc(108, 126) }
+  macro m1_ret2_cb   = { a1:2.ff.marc e1:2.ff.marc a1:1.ff.cresc(104, 124) a1:2.ff.marc e1:2.ff.marc a1:1.ff.cresc(106, 126) }
+  macro m1_ret2_hn   = { [a3 e4 a4]:2.ff.marc [a3 g4]:2.ff.marc [a3 c#4 e4 a4]:1.ff.cresc(106, 124) [a3 e4 a4]:2.ff.marc [a3 g4]:2.ff.marc [a3 c#4 e4 a4]:1.ff.cresc(108, 126) }
+  macro m1_ret2_tpt  = { [a4 e5]:2.ff.marc [a4 g5]:2.ff.marc [a4 c#5 e5]:2.ff.marc [a4 e5 a5]:2.ff.cresc(108, 124) [a4 e5]:2.ff.marc [a4 g5]:2.ff.marc [a4 c#5 e5]:2.ff.marc [a4 e5 a5]:2.ff.cresc(110, 126) }
+  macro m1_ret2_tbn  = { [a2 e3 c#4]:1.ff.legato [a2 e3 a3]:1.ff.cresc(104, 124) [a2 e3 c#4]:1.ff.legato [a2 e3 a3]:1.ff.cresc(108, 126) }
+  macro m1_ret2_timp = { k:4.ff.marc mt:4.ff.marc k:2.ff.roll(8) k:1.ff.roll(16).cresc(104, 124) k:4.ff.marc mt:4.ff.marc k:2.ff.roll(8) k:1.ff.roll(16).cresc(106, 126) }
+
+  %% D Major Recapitulation Second Theme cells
+  macro m1_dmaj_vln1 = { a4:4.mf.legato f#5:4..f.legato.vib e5:8.mf.legato d5:4.mf.legato c#5:2.mf.legato.vib b4:4.mp.legato d5:4.mf.legato f#5:2.f.legato.vib f5:2.f.cresc(92, 110).vib g5:4.ff.marc eb5:4.f.legato c#5:4.ff.marc e5:4.ff.marc }
+  macro m1_dmaj_vln2 = { f#4:2.mp.legato.vib a4:2.mp.legato f#4:2.mp.legato g4:2.mp.legato a4:2.mf.legato bb4:2.f.trem bb4:2.ff.trem a4:2.ff.trem }
+  macro m1_dmaj_vla  = { d4:2.mp.legato f#4:2.mp.legato d4:2.mp.legato d4:2.mp.legato d4:2.mf.legato d4:2.f.trem eb4:2.ff.trem e4:2.ff.trem }
+  macro m1_dmaj_vc   = { d2:4.mf.legato a2:4.mf.legato f#3:2.mf.legato.vib b1:4.mp.legato f#2:4.mp.legato g2:2.mp.legato.vib a2:2.mf.legato bb2:2.f.cresc(90, 110) eb2:2.ff.marc a2:2.ff.marc }
+  macro m1_dmaj_cb   = { d1:2.mp.legato a1:2.mp.legato b1:2.mp.legato g1:2.mp.legato a1:2.mf.legato bb1:2.f.cresc(90, 110) eb2:2.ff.marc a1:2.ff.marc }
+  macro m1_dmaj_hn   = { [d3 a3]:1.mp.legato.vib [b3 f#4]:2.mp.legato [g3 d4]:2.mp.legato [d3 a3]:2.mf.legato [bb3 f4]:2.f.cresc(92, 112) [eb3 bb3 g4]:2.ff.marc [a3 e4 a4]:2.ff.marc }
+  macro m1_dmaj_harp = { d2:8.mp.ped a2:8 d3:8 f#3:8 a3:8 d4:8 f#4:8 a4:8 b2:8.mp.ped f#3:8 b3:8 d4:8 g2:8 d3:8 g3:8 b3:8 d2:8.mf.ped a2:8 d3:8 f#3:8 bb2:8 f3:8 bb3:8 d4:8 r:1 }
+
+  %% Coda cells (Movement I)
+  macro m1_coda_vln1 = { d5:4.ff.marc f5:4.ff.marc a5:4.ff.marc d6:4.ff.marc a5:4.ff.marc f6:4..ff.legato.vib e6:8.ff.legato d6:4.ff.marc bb5:2.ff.marc g5:4.ff.marc e5:4.ff.marc.pull(8ms) d6:2.ff.legato.vib a5:2.ff.marc }
+  macro m1_coda_vln2 = { d5:2.ff.trem f5:2.ff.trem f5:2.ff.trem d5:2.ff.trem d5:2.ff.marc bb4:4.ff.marc c#5:4.ff.marc f5:2.ff.legato d5:2.ff.marc }
+  macro m1_coda_vla  = { a4:2.ff.trem d5:2.ff.trem d5:2.ff.trem a4:2.ff.trem f4:2.ff.marc g4:4.ff.marc a4:4.ff.marc a4:2.ff.legato f4:2.ff.marc }
+  macro m1_coda_vc   = { d2:8.ff.stacc a2:8.ff d3:8.ff f3:8.ff a3:4.ff.marc d3:4.ff.marc d2:4.ff.marc f2:4.ff.marc g2:4.ff.marc a2:4.ff.marc bb1:2.ff.marc g2:4.ff.marc a2:4.ff.marc d2:4.ff.marc a2:4.ff.marc d3:2.ff.marc }
+  macro m1_coda_cb   = { d1:4.ff.marc a1:4.ff.marc d2:4.ff.marc a1:4.ff.marc d1:4.ff.marc f1:4.ff.marc g1:4.ff.marc a1:4.ff.marc bb1:2.ff.marc g1:4.ff.marc a1:4.ff.marc d1:2.ff.marc a1:2.ff.marc }
+  macro m1_coda_hn   = { [d3 a3 d4]:2.ff.marc [d3 a3 f4]:2.ff.marc a3:4.ff.marc f4:4..ff.legato.vib e4:8.ff.legato d4:4.ff.marc [bb3 f4]:2.ff.marc [g3 d4]:4.ff.marc [a3 e4]:4.ff.marc [d3 a3 d4]:2.ff.marc [d3 a3 f4]:2.ff.marc }
+  macro m1_coda_tpt  = { [d5 a5]:2.ff.marc [f5 a5]:2.ff.marc a4:4.ff.marc f5:4..ff.legato e5:8.ff.legato d5:4.ff.marc [bb4 f5]:2.ff.marc [g4 d5]:4.ff.marc [a4 e5]:4.ff.marc [d5 a5]:2.ff.marc [d5 f5]:2.ff.marc }
+  macro m1_coda_tbn  = { [d2 a2 d3]:2.ff.marc [d2 a2 f3]:2.ff.marc [d2 a2 f3]:2.ff.marc [g2 d3 bb3]:4.ff.marc [a2 e3 a3]:4.ff.marc [bb2 f3 d4]:2.ff.marc [g2 d3 bb3]:4.ff.marc [a2 e3 c#4]:4.ff.marc [d2 a2 d3]:2.ff.marc [d2 a2 f3]:2.ff.marc }
+  macro m1_coda_timp = { k:4.ff.marc mt:4.ff.marc k:4.ff.marc mt:4.ff.marc k:4.ff.marc r:4 mt:4.ff.marc ht:4.ff.marc k:2.ff.marc mt:4.ff.marc ht:4.ff.marc k:4.ff.marc mt:4.ff.marc k:2.ff.roll(8) }
+
+  %% =========================================================================
+  %% MOVEMENT I: MAESTOSO — ALLEGRO CON FUOCO (Measures 1-280, ~10m 40s)
+  %% =========================================================================
+
+  %% Dark and heavy; let the low D pedal settle before the violins rise.
+  measure 1 {
+    meta @{ tempo: 64 }
+    vln1: $m1_in_vln1 |
+    vln2: $m1_in_vln2 |
+    vla:  $m1_in_vla |
+    vc:   $m1_in_vc |
+    cb:   $m1_in_cb |
+    bsn:  d2:1.p.cresc(42, 84).legato a2:1.mp.dim(78, 42) g2:1.mp.cresc(60, 94) a2:1.f.cresc(88, 120) |
+    hn:   $m1_in_hn |
+    timp: $m1_in_timp |
+  }
+
+  %% Winds answer with the falling half-step sigh; hold back slightly.
+  measure 5 {
+    meta @{ tempo: 62 }
+    vln1: $m1_in2_vln1 |
+    vln2: f4:2.p.legato d4:2.p.legato e4:2.p.legato c#4:2.pp.legato g4:2.p.legato d4:2.p.legato bb4:2.p.legato a4:2.pp.dim(50, 30) |
+    vla:  d4:1.p.legato a3:1.p.dim(60, 36) bb3:1.p.legato a3:1.p.dim(56, 32) |
+    vc:   d2:1.p.legato a1:1.p.dim(58, 36) g2:1.p.legato a1:1.p.dim(56, 34) |
+    cb:   d1:1.pp.legato a1:1.pp.legato g1:1.pp.legato a1:1.pp.legato |
+    ob:   $m1_in2_ob |
+    cl:   $m1_in2_cl |
+    bsn:  $m1_in2_bsn |
+    tbn:  $m1_in2_tbn |
+  }
+
+  %% Broaden into G minor; horns and strings swell together.
+  measure 9 {
+    meta @{ tempo: 66 }
+    vln1: $m1_in_vln1 |
+    vln2: $m1_in_vln2 |
+    vla:  $m1_in_vla |
+    vc:   $m1_in_vc |
+    cb:   $m1_in_cb |
+    fl:   r:1 e5:2.mf.legato.vib c#5:2.mp.dim(74, 42) r:2 bb5:4..f.legato.vib a5:8.f.legato g5:4.f.legato f5:4.f.legato e5:2.ff.cresc(96, 122) |
+    ob:   r:1 e5:2.mf.legato.vib c#5:2.mp.dim(74, 42) r:1 e5:2.f.legato e5:2.ff.cresc(96, 120) |
+    hn:   $m1_in_hn |
+    tbn:  [d2 a2 d3]:1.p.cresc(46, 86) [a2 e3]:1.mp.dim(72, 42) [g2 d3 bb3]:1.mp.cresc(60, 96) [a2 e3 a3]:1.f.cresc(88, 120) |
+    timp: $m1_in_timp |
+  }
+
+  %% Dominant pedal gathers beneath hushed woodwind chords.
+  measure 13 {
+    meta @{ tempo: 68 }
+    vln1: r:2 a4:4.p.legato f5:4.mp.legato.vib e5:2.mp.legato d5:4.p.legato c#5:4.p.legato d5:2.mp.cresc(64, 96).legato f5:2.f.legato.vib e5:2.f.trem.cresc(92, 114) g5:2.ff.trem |
+    vln2: d4:1.p.trem e4:1.p.trem f4:1.mp.trem.cresc(60, 96) g4:1.f.trem.cresc(90, 114) |
+    vla:  a3:1.p.trem a3:1.p.trem a3:1.mp.trem.cresc(60, 96) a3:1.f.trem.cresc(90, 114) |
+    vc:   a1:1.pp.legato a1:1.p.legato a1:1.mp.cresc(60, 96) a1:1.f.cresc(90, 116) |
+    cb:   a1:1.pp.legato a1:1.p.legato a1:1.mp.cresc(60, 96) a1:1.f.cresc(90, 116) |
+    cl:   $m1_in2_cl |
+    bsn:  a2:1.p.legato a2:1.p.legato a2:1.mp.cresc(60, 96) a2:1.f.cresc(90, 116) |
+    hn:   [a3 e4]:1.pp.legato [a3 e4]:1.p.legato [a3 e4]:1.mp.cresc(60, 96) [a3 e4 a4]:1.f.cresc(90, 118) |
+    timp: k:1.pp.roll(8) k:1.p.roll(8) k:1.mp.roll(8).cresc(56, 94) k:1.f.roll(16).cresc(90, 118) |
+  }
+
+  %% Press straight through the roll into the Allegro con fuoco.
+  measure 17 {
+    meta @{ tempo: 72 }
+    vln1: $m1_in_vln1 |
+    vln2: $m1_in_vln2 |
+    vla:  $m1_in_vla |
+    vc:   $m1_in_vc |
+    cb:   $m1_in_cb |
+    fl:   r:1 r:1 r:2 bb5:4..f.legato.vib a5:8.f.legato g5:4.f.legato f5:4.f.legato e5:2.ff.cresc(96, 124) |
+    ob:   r:1 e5:2.mf.legato c#5:2.mp.legato r:1 e5:2.f.legato e5:2.ff.cresc(96, 122) |
+    hn:   $m1_in_hn |
+    tpt:  $r2 r:1 r:2 [a4 c#5 e5]:2.f.cresc(88, 122) |
+    tbn:  [d2 a2 d3]:1.mp.cresc(58, 92) [a2 e3]:1.mp.legato [g2 d3 bb3]:1.f.legato [a2 e3 a3]:1.f.cresc(90, 122) |
+    tba:  d1:1.mp.legato a1:1.mp.legato g1:1.f.legato a1:1.f.cresc(90, 122) |
+    timp: $m1_in_timp |
+  }
+
+  %% Exposition — Allegro con fuoco
+  %% Biting string attacks; keep the eighth notes crisp on the string.
+  measure 21 {
+    meta @{ tempo: 118 }
+    vln1: $m1_t1a_vln1 $m1_t1b_vln1 |
+    vln2: $m1_t1a_vln2 $m1_t1b_vln2 |
+    vla:  $m1_t1a_vla  $m1_t1b_vla |
+    vc:   $m1_t1a_vc   $m1_t1b_vc |
+    cb:   $m1_t1a_cb   $m1_t1b_cb |
+    fl:   $m1_t1a_fl   $m1_t1b_vln1 |
+    ob:   $m1_t1a_ob   $m1_t1a_ob |
+    cl:   $m1_t1a_cl   $m1_t1a_cl |
+    bsn:  $m1_t1a_vc   $m1_t1b_vc |
+    hn:   $m1_t1a_hn   $m1_t1b_hn |
+    tpt:  $m1_t1a_tpt  $m1_t1b_tpt |
+    tbn:  $m1_t1a_tbn  $m1_t1b_tbn |
+    timp: $m1_t1a_timp $m1_t1b_timp |
+  }
+
+  %% Restate Theme 1A with fuller brass weight and tuba anchor.
+  measure 29 {
+    meta @{ tempo: 120 }
+    vln1: $m1_t1a_vln1 $m1_t1a_vln1 |
+    vln2: $m1_t1a_vln2 $m1_t1b_vln2 |
+    vla:  $m1_t1a_vla  $m1_t1a_vla |
+    vc:   $m1_t1a_vc   $m1_t1b_vc |
+    cb:   $m1_t1a_cb   $m1_t1b_cb |
+    fl:   $m1_t1a_fl   $m1_t1a_fl |
+    ob:   $m1_t1a_ob   $m1_t1a_ob |
+    cl:   $m1_t1a_cl   $m1_t1a_cl |
+    bsn:  $m1_t1a_vc   $m1_t1a_vc |
+    hn:   $m1_t1a_hn   $m1_t1b_hn |
+    tpt:  $m1_t1b_tpt  $m1_t1a_tpt |
+    tbn:  $m1_t1a_tbn  $m1_t1b_tbn |
+    tba:  d1:2.ff.marc r:2 f1:2.f.marc r:2 g1:2.f.marc r:2 a1:2.ff.marc r:2 f1:2.ff.marc d1:2.f.marc f1:2.ff.marc bb1:2.f.marc c2:1.ff.legato a1:2.ff.marc r:2 |
+    timp: $m1_t1a_timp $m1_t1b_timp |
+  }
+
+  %% Driving Theme 1B episode; push forward through the syncopations.
+  measure 37 {
+    meta @{ tempo: 122 }
+    vln1: $m1_t1b_vln1 $m1_dv1_vln1 |
+    vln2: $m1_t1b_vln2 $m1_dv1_vln2 |
+    vla:  $m1_t1b_vla  $m1_dv1_vla |
+    vc:   $m1_t1b_vc   $m1_dv1_vc |
+    cb:   $m1_t1b_cb   $m1_dv1_cb |
+    fl:   $m1_t1b_vln1 $m1_dv1_vln1 |
+    ob:   $m1_t1a_ob   $m1_t1a_ob |
+    hn:   $m1_t1b_hn   $m1_dv1_hn |
+    tpt:  $m1_t1b_tpt  $m1_dv1_tpt |
+    tbn:  $m1_t1b_tbn  $m1_dv1_tbn |
+    timp: $m1_t1b_timp $m1_dv1_timp |
+  }
+
+  %% Transition modulating toward C7 and F major.
+  measure 45 {
+    meta @{ tempo: 118 }
+    vln1: $m1_t1b_vln1 $m1_t1b_vln1 |
+    vln2: $m1_t1b_vln2 $m1_t1b_vln2 |
+    vla:  $m1_t1b_vla  $m1_t1b_vla |
+    vc:   $m1_t1b_vc   $m1_t1b_vc |
+    cb:   $m1_t1b_cb   $m1_t1b_cb |
+    fl:   $m1_t1b_vln1 $m1_t1a_fl |
+    cl:   $m1_t1a_cl   $m1_t1a_cl |
+    bsn:  $m1_t1b_vc   $m1_t1b_vc |
+    hn:   $m1_t1b_hn   $m1_t1b_hn |
+    tpt:  $m1_t1b_tpt  $r4 |
+    tbn:  $m1_t1b_tbn  $r4 |
+    timp: $m1_t1b_timp $r4 |
+  }
+
+  %% Ease the tension smoothly; let clarinet and harp clear the air for F major.
+  measure 53 {
+    meta @{ tempo: 110 }
+    vln1: $m1_tr_vln1 $m1_tr_vln1 |
+    vln2: $m1_tr_vln2 $m1_tr_vln2 |
+    vla:  $m1_tr_vla  $m1_tr_vla |
+    vc:   $m1_tr_vc   $m1_tr_vc |
+    cb:   c2:2.f.dim(94, 60) r:2 r:1 r:1 r:1 c2:1.p.dim(60, 34) r:1 r:1 r:1 |
+    ob:   $m1_tr_ob   $m1_tr_ob |
+    cl:   $m1_tr_cl   $m1_tr_cl |
+    bsn:  c3:2.p.legato bb2:2.p.legato a2:2.pp.legato g2:2.pp.dim(46, 30) c3:2.p.legato bb2:2.p.legato a2:2.pp.legato g2:2.pp.dim(46, 30) c3:2.p.legato bb2:2.p.legato a2:2.pp.legato g2:2.pp.dim(46, 30) c3:2.p.legato bb2:2.p.legato a2:2.pp.legato g2:2.pp.dim(46, 30) |
+    harp: $m1_tr_harp $m1_tr_harp |
+  }
+
+  %% Second Theme — Poco piu tranquillo, cantabile (F Major)
+  %% Solo oboe sings warmly over harp and pizzicato basses.
+  measure 61 {
+    meta @{ tempo: 104 }
+    ob:   $m1_t2a_ob   $m1_t2a_ob |
+    fl:   $m1_t2a_fl   $m1_t2a_fl |
+    cl:   a4:2.pp.legato c5:2.pp.legato r:2 g4:4.p.legato bb4:4.p.legato a4:2.p.legato d5:2.p.legato c5:2.p.dim(60, 36) r:2 a4:2.pp.legato c5:2.pp.legato r:2 g4:4.p.legato bb4:4.p.legato a4:2.p.legato d5:2.p.legato c5:2.p.dim(60, 36) r:2 |
+    vln1: $m1_t2a_vln1 $m1_t2a_vln1 |
+    vln2: $m1_t2a_vln2 $m1_t2a_vln2 |
+    vla:  $m1_t2a_vla  $m1_t2a_vla |
+    vc:   $m1_t2a_vc   $m1_t2a_vc |
+    cb:   $m1_t2a_cb   $m1_t2a_cb |
+    harp: $m1_t2a_harp $m1_t2a_harp |
+  }
+
+  %% Strings take the theme with full, glowing tone.
+  measure 69 {
+    meta @{ tempo: 108 }
+    vln1: $m1_t2b_vln1 $m1_t2b_vln1 |
+    vln2: $m1_t2b_vln2 $m1_t2b_vln2 |
+    vla:  $m1_t2b_vla  $m1_t2b_vla |
+    vc:   $m1_t2b_vc   $m1_t2b_vc |
+    cb:   $m1_t2b_cb   $m1_t2b_cb |
+    fl:   $m1_t2b_fl   $m1_t2b_fl |
+    ob:   $r4          $m1_t2a_ob |
+    hn:   $m1_t2b_hn   $m1_t2b_hn |
+    bsn:  f2:2.mp.legato c3:2.mf.legato d2:2.mp.legato g2:2.mf.legato c2:2.f.legato e2:2.mf.legato f2:2.mf.legato eb2:2.f.legato f2:2.mp.legato c3:2.mf.legato d2:2.mp.legato g2:2.mf.legato c2:2.f.legato e2:2.mf.legato f2:2.mf.legato eb2:2.f.legato |
+    harp: $m1_t2b_harp $m1_t2b_harp |
+  }
+
+  %% Intimate woodwind and horn echo before the closing surge.
+  measure 77 {
+    meta @{ tempo: 106 }
+    ob:   $m1_t2a_ob   $r4 |
+    fl:   $m1_t2a_fl   $m1_t2b_fl |
+    vln1: $m1_t2a_vln1 $m1_t2b_vln1 |
+    vln2: $m1_t2a_vln2 $m1_t2b_vln2 |
+    vla:  $m1_t2a_vla  $m1_t2b_vla |
+    vc:   $m1_t2a_vc   $m1_t2b_vc |
+    cb:   $m1_t2a_cb   $m1_t2b_cb |
+    hn:   $m1_t2b_hn   $m1_t2b_hn |
+    harp: $m1_t2a_harp $m1_t2b_harp |
+  }
+
+  %% A dark shadow crosses the harmony; closing theme surges forward.
+  measure 85 {
+    meta @{ tempo: 112 }
+    vln1: $m1_cl_vln1  $m1_cl_vln1 |
+    vln2: $m1_cl_vln2  $m1_cl_vln2 |
+    vla:  $m1_cl_vla   $m1_cl_vla |
+    vc:   $m1_cl_vc    $m1_cl_vc |
+    cb:   $m1_cl_cb    $m1_cl_cb |
+    fl:   $m1_cl_vln1  $m1_cl_vln1 |
+    hn:   $m1_cl_hn    $m1_cl_hn |
+    tbn:  $m1_cl_tbn   $m1_cl_tbn |
+    timp: $m1_cl_timp  $m1_cl_timp |
+  }
+
+  %% Dominant preparation turning back for the Exposition Repeat.
+  measure 93 {
+    meta @{ tempo: 116 }
+    vln1: $m1_ret1_vln1 $m1_ret2_vln1 |
+    vln2: $m1_ret1_vln2 $m1_ret2_vln2 |
+    vla:  $m1_ret1_vla  $m1_ret2_vla |
+    vc:   $m1_ret1_vc   $m1_ret2_vc |
+    cb:   $m1_ret1_cb   $m1_ret2_cb |
+    hn:   $m1_ret1_hn   $m1_ret2_hn |
+    tpt:  $r4           $m1_ret2_tpt |
+    tbn:  $r4           $m1_ret2_tbn |
+    timp: $m1_ret1_timp $m1_ret2_timp |
+  }
+
+  %% Exposition Repeat — fuller brass counterpoint and sharper woodwind accents.
+  measure 101 {
+    meta @{ tempo: 118 }
+    vln1: $m1_t1a_vln1 $m1_t1b_vln1 |
+    vln2: $m1_t1a_vln2 $m1_t1b_vln2 |
+    vla:  $m1_t1a_vla  $m1_t1b_vla |
+    vc:   $m1_t1a_vc   $m1_t1b_vc |
+    cb:   $m1_t1a_cb   $m1_t1b_cb |
+    fl:   $m1_t1a_fl   $m1_t1b_vln1 |
+    ob:   $m1_t1a_ob   $m1_t1a_ob |
+    cl:   $m1_t1a_cl   $m1_t1a_cl |
+    bsn:  $m1_t1a_vc   $m1_t1b_vc |
+    hn:   $m1_t1a_hn   $m1_t1b_hn |
+    tpt:  $m1_t1a_tpt  $m1_t1b_tpt |
+    tbn:  $m1_t1a_tbn  $m1_t1b_tbn |
+    tba:  d1:2.ff.marc r:2 f1:2.f.marc r:2 g1:2.f.marc r:2 a1:2.ff.marc r:2 f1:2.ff.marc d1:2.f.marc f1:2.ff.marc bb1:2.f.marc c2:1.ff.legato a1:2.ff.marc r:2 |
+    timp: $m1_t1a_timp $m1_t1b_timp |
+  }
+
+  measure 109 {
+    meta @{ tempo: 122 }
+    vln1: $m1_t1b_vln1 $m1_t1a_vln1 |
+    vln2: $m1_t1b_vln2 $m1_t1a_vln2 |
+    vla:  $m1_t1b_vla  $m1_t1a_vla |
+    vc:   $m1_t1b_vc   $m1_t1a_vc |
+    cb:   $m1_t1b_cb   $m1_t1a_cb |
+    fl:   $m1_t1b_vln1 $m1_t1a_fl |
+    hn:   $m1_t1b_hn   $m1_t1a_hn |
+    tpt:  $m1_t1b_tpt  $m1_t1a_tpt |
+    tbn:  $m1_t1b_tbn  $m1_t1a_tbn |
+    timp: $m1_t1b_timp $m1_t1a_timp |
+  }
+
+  measure 117 {
+    meta @{ tempo: 116 }
+    vln1: $m1_tr_vln1 $m1_tr_vln1 |
+    vln2: $m1_tr_vln2 $m1_tr_vln2 |
+    vla:  $m1_tr_vla  $m1_tr_vla |
+    vc:   $m1_tr_vc   $m1_tr_vc |
+    ob:   $m1_tr_ob   $m1_tr_ob |
+    cl:   $m1_tr_cl   $m1_tr_cl |
+    harp: $m1_tr_harp $m1_tr_harp |
+  }
+
+  measure 125 {
+    meta @{ tempo: 106 }
+    ob:   $m1_t2a_ob   $r4 |
+    fl:   $m1_t2a_fl   $m1_t2b_fl |
+    vln1: $m1_t2a_vln1 $m1_t2b_vln1 |
+    vln2: $m1_t2a_vln2 $m1_t2b_vln2 |
+    vla:  $m1_t2a_vla  $m1_t2b_vla |
+    vc:   $m1_t2a_vc   $m1_t2b_vc |
+    cb:   $m1_t2a_cb   $m1_t2b_cb |
+    hn:   $r4          $m1_t2b_hn |
+    harp: $m1_t2a_harp $m1_t2b_harp |
+  }
+
+  measure 133 {
+    meta @{ tempo: 108 }
+    vln1: $m1_t2b_vln1 $m1_t2b_vln1 |
+    vln2: $m1_t2b_vln2 $m1_t2b_vln2 |
+    vla:  $m1_t2b_vla  $m1_t2b_vla |
+    vc:   $m1_t2b_vc   $m1_t2b_vc |
+    cb:   $m1_t2b_cb   $m1_t2b_cb |
+    fl:   $m1_t2b_fl   $m1_t2b_fl |
+    hn:   $m1_t2b_hn   $m1_t2b_hn |
+    harp: $m1_t2b_harp $m1_t2b_harp |
+  }
+
+  measure 141 {
+    meta @{ tempo: 114 }
+    vln1: $m1_cl_vln1  $m1_cl_vln1 |
+    vln2: $m1_cl_vln2  $m1_cl_vln2 |
+    vla:  $m1_cl_vla   $m1_cl_vla |
+    vc:   $m1_cl_vc    $m1_cl_vc |
+    cb:   $m1_cl_cb    $m1_cl_cb |
+    hn:   $m1_cl_hn    $m1_cl_hn |
+    tbn:  $m1_cl_tbn   $m1_cl_tbn |
+    timp: $m1_cl_timp  $m1_cl_timp |
+  }
+
+  %% Development — Agitato
+  %% Low strings, bassoons, and trombones storm in with the G minor sixth.
+  measure 149 {
+    meta @{ tempo: 120 }
+    vln1: $m1_dv1_vln1 $m1_dv1_vln1 |
+    vln2: $m1_dv1_vln2 $m1_dv1_vln2 |
+    vla:  $m1_dv1_vla  $m1_dv1_vla |
+    vc:   $m1_dv1_vc   $m1_dv1_vc |
+    cb:   $m1_dv1_cb   $m1_dv1_cb |
+    fl:   $m1_dv1_vln1 $m1_dv1_vln1 |
+    bsn:  $m1_dv1_vc   $m1_dv1_vc |
+    hn:   $m1_dv1_hn   $m1_dv1_hn |
+    tpt:  $m1_dv1_tpt  $m1_dv1_tpt |
+    tbn:  $m1_dv1_tbn  $m1_dv1_tbn |
+    tba:  g1:2.ff.marc d2:2.f.marc a1:2.ff.marc e2:2.f.marc bb1:2.ff.marc f1:2.f.marc e1:1.ff.marc g1:2.ff.marc d2:2.f.marc a1:2.ff.marc e2:2.f.marc bb1:2.ff.marc f1:2.f.marc e1:1.ff.marc |
+    timp: $m1_dv1_timp $m1_dv1_timp |
+  }
+
+  %% Sequential climb through A minor, Bb minor, and E minor.
+  measure 157 {
+    meta @{ tempo: 124 }
+    vln1: $m1_t1b_vln1 $m1_dv1_vln1 |
+    vln2: $m1_t1b_vln2 $m1_dv1_vln2 |
+    vla:  $m1_t1b_vla  $m1_dv1_vla |
+    vc:   $m1_t1b_vc   $m1_dv1_vc |
+    cb:   $m1_t1b_cb   $m1_dv1_cb |
+    fl:   $m1_t1b_vln1 $m1_dv1_vln1 |
+    ob:   $m1_t1a_ob   $m1_t1a_ob |
+    hn:   $m1_t1b_hn   $m1_dv1_hn |
+    tpt:  $m1_t1b_tpt  $m1_dv1_tpt |
+    tbn:  $m1_t1b_tbn  $m1_dv1_tbn |
+    timp: $m1_t1b_timp $m1_dv1_timp |
+  }
+
+  measure 165 {
+    meta @{ tempo: 126 }
+    vln1: $m1_dv1_vln1 $m1_cl_vln1 |
+    vln2: $m1_dv1_vln2 $m1_cl_vln2 |
+    vla:  $m1_dv1_vla  $m1_cl_vla |
+    vc:   $m1_dv1_vc   $m1_cl_vc |
+    cb:   $m1_dv1_cb   $m1_cl_cb |
+    fl:   $m1_dv1_vln1 $m1_cl_vln1 |
+    hn:   $m1_dv1_hn   $m1_cl_hn |
+    tpt:  $m1_dv1_tpt  $m1_t1b_tpt |
+    tbn:  $m1_dv1_tbn  $m1_cl_tbn |
+    timp: $m1_dv1_timp $m1_cl_timp |
+  }
+
+  %% Subito pianissimo — hushed and taut over a low A pedal.
+  measure 173 {
+    meta @{ tempo: 120 }
+    vln1: $m1_ret1_vln1 $m1_ret1_vln1 |
+    vln2: $m1_ret1_vln2 $m1_ret1_vln2 |
+    vla:  $m1_ret1_vla  $m1_ret1_vla |
+    vc:   $m1_ret1_vc   $m1_ret1_vc |
+    cb:   $m1_ret1_cb   $m1_ret1_cb |
+    cl:   r:2 a4:4.p.legato f5:4.mp.legato.vib e5:2.mp.legato d5:4.p.legato c#5:4.p.legato d5:4.mf.marc f5:4.mf.marc a5:2.f.legato d5:2.f.legato e5:2.ff.legato r:2 a4:4.p.legato f5:4.mp.legato.vib e5:2.mp.legato d5:4.p.legato c#5:4.p.legato d5:4.mf.marc f5:4.mf.marc a5:2.f.legato d5:2.f.legato e5:2.ff.legato |
+    hn:   $m1_ret1_hn   $m1_ret1_hn |
+    timp: $m1_ret1_timp $m1_ret1_timp |
+  }
+
+  %% Central Mirage — suddenly calm, foreshadowing Movement II's G minor Nocturne.
+  measure 181 {
+    meta @{ tempo: 74 }
+    vla:  d4:4.p.legato.cresc(42, 68) bb4:4..mp.legato.vib a4:8.p.legato g4:4.p.legato f#4:2.mp.legato.vib g4:4.p.legato a4:4.p.legato bb4:2.mp.legato.vib a4:4.p.legato g4:4.p.legato g4:2.p.legato.vib g4:4.p.legato f#4:4.p.dim(58, 38) d4:2.p.legato.vib g4:4.mp.legato d4:4.p.legato g4:2.mp.legato.vib eb4:4.p.legato g4:4.mp.legato d4:4.mp.legato a4:4.mp.legato f#4:4.mp.legato d4:4.p.legato d4:2..p.dim(60, 38) d4:4.pp.legato bb3:2.pp.legato c4:2.pp.legato c4:2.p.legato eb4:4.p.legato c4:4.p.legato d4:1.pp.legato d4:1.pp.dim(44, 24) |
+    vln1: $r4 bb5:4..mp.legato.vib a5:8.mp.legato g5:4.mp.legato.vib f5:4.mp.legato eb5:2.mp.legato.vib (d5:8.mp eb5:8 f5:8):3/2 g5:4.mf.legato.vib f#5:4..mf.legato.vib g5:8.mp.legato a5:4.mf.legato.vib c5:4.mp.legato bb4:2..mp.dim(74, 42).vib a4:4.p.legato g4:2.p.dim(48, 28).vib r:2 r:2 c5:4.p.legato d5:4.mp.legato bb4:1.p.dim(54, 30) a4:1.pp.dim(42, 22) |
+    vln2: r:1 r:2 a4:4.pp.legato d5:4.p.legato.vib c5:4..mp.legato.vib bb4:8.p.legato a4:4.p.legato g4:4.p.legato f4:4..p.legato eb4:8.p.legato d4:2.p.dim(62, 38) g4:4.p.legato d5:4.mp.legato c5:4.mp.legato bb4:4.p.legato bb4:2.mp.legato.vib g4:4.mp.legato bb4:4.mp.legato a4:2.mp.legato.vib c5:4.mp.legato a4:4.p.legato g4:2.p.legato f#4:4.p.legato g4:4.p.legato d4:2.pp.legato f4:2.pp.legato f4:2.p.legato a4:4.p.legato f4:4.p.legato g4:1.pp.legato f#4:1.pp.dim(40, 20) |
+    vc:   r:2 g2:4.pp.legato d3:4.p.legato c3:2.p.legato.vib bb2:4.p.legato a2:4.p.legato g2:2.p.legato.vib f2:2.p.legato.vib eb2:2.p.legato.vib d2:2.p.dim(60, 40) g2:4.p.legato d3:4.mp.legato bb2:4.p.legato g2:4.p.legato c2:4.mp.legato g2:4.mp.legato eb3:2.mp.legato.vib d2:2.mp.legato.vib c2:2.p.legato bb2:2.p.legato.vib g2:2.p.dim(58, 38) d3:4.mp.legato bb3:4..mf.legato.vib a3:8.mp.legato g3:4.mp.legato f3:2.mp.legato.vib a2:4.p.legato f2:4.p.legato g2:1.pp.legato d2:1.pp.dim(42, 22) |
+    cb:   g1:1.pp.legato g1:1.p.legato g1:2.p.legato f1:2.p.legato eb2:2.p.legato d2:2.pp.dim(52, 34) g1:2.p.legato bb1:2.p.legato c2:1.p.legato d2:2.p.legato c2:2.p.legato bb1:2.p.legato g1:2.pp.dim(52, 32) g1:2.pp.legato a1:2.pp.legato f1:1.pp.legato g1:1.pp.legato d1:1.pp.dim(38, 20) |
+    ob:   $r4 r:1 r:2 g4:4.p.legato bb4:4.mp.legato.vib a4:2.mp.legato.vib f#4:2.p.dim(68, 42) r:1 $r4 |
+    hn:   $r2 r:1 r:2 a3:2.pp.cresc(32, 56) d4:2.p.legato d4:2.p.dim(60, 44) g3:2.p.legato c4:2.p.legato d4:2.mp.legato d4:2.p.dim(68, 42) g3:1.pp.dim(50, 28) $r4 |
+  }
+
+  %% Retransition — building steadily back to D minor on a blazing dominant pedal.
+  measure 193 {
+    meta @{ tempo: 122 }
+    vln1: $m1_ret1_vln1 $m1_ret2_vln1 $m1_ret2_vln1 |
+    vln2: $m1_ret1_vln2 $m1_ret2_vln2 $m1_ret2_vln2 |
+    vla:  $m1_ret1_vla  $m1_ret2_vla  $m1_ret2_vla |
+    vc:   $m1_ret1_vc   $m1_ret2_vc   $m1_ret2_vc |
+    cb:   $m1_ret1_cb   $m1_ret2_cb   $m1_ret2_cb |
+    fl:   $r4           $m1_ret2_vln1 $m1_ret2_vln1 |
+    hn:   $m1_ret1_hn   $m1_ret2_hn   $m1_ret2_hn |
+    tpt:  $r4           $m1_ret2_tpt  $m1_ret2_tpt |
+    tbn:  $r4           $m1_ret2_tbn  $m1_ret2_tbn |
+    tba:  $r4           a1:1.ff.legato a1:1.ff.cresc(104, 124) a1:1.ff.legato a1:1.ff.cresc(106, 126) a1:1.ff.legato a1:1.ff.cresc(106, 126) a1:1.ff.legato a1:1.ff.cresc(108, 127) |
+    timp: $m1_ret1_timp $m1_ret2_timp $m1_ret2_timp |
+  }
+
+  %% Recapitulation — Tempo I, grandioso
+  %% Full orchestra; broad, fierce, and resolute.
+  measure 205 {
+    meta @{ tempo: 116 }
+    vln1: $m1_t1a_vln1 $m1_t1b_vln1 |
+    vln2: $m1_t1a_vln2 $m1_t1b_vln2 |
+    vla:  $m1_t1a_vla  $m1_t1b_vla |
+    vc:   $m1_t1a_vc   $m1_t1b_vc |
+    cb:   $m1_t1a_cb   $m1_t1b_cb |
+    fl:   $m1_t1a_fl   $m1_t1b_vln1 |
+    ob:   $m1_t1a_ob   $m1_t1a_ob |
+    cl:   $m1_t1a_cl   $m1_t1a_cl |
+    bsn:  $m1_t1a_vc   $m1_t1b_vc |
+    hn:   $m1_t1a_hn   $m1_t1b_hn |
+    tpt:  $m1_t1b_tpt  $m1_t1b_tpt |
+    tbn:  $m1_t1a_tbn  $m1_t1b_tbn |
+    tba:  d1:2.ff.marc r:2 f1:2.ff.marc r:2 g1:2.ff.marc r:2 a1:2.ff.marc r:2 f1:2.ff.marc d1:2.ff.marc f1:2.ff.marc bb1:2.ff.marc c2:1.ff.legato a1:2.ff.marc r:2 |
+    timp: $m1_t1a_timp $m1_t1b_timp |
+  }
+
+  measure 213 {
+    meta @{ tempo: 120 }
+    vln1: $m1_t1b_vln1 $m1_t1a_vln1 |
+    vln2: $m1_t1b_vln2 $m1_t1a_vln2 |
+    vla:  $m1_t1b_vla  $m1_t1a_vla |
+    vc:   $m1_t1b_vc   $m1_t1a_vc |
+    cb:   $m1_t1b_cb   $m1_t1a_cb |
+    fl:   $m1_t1b_vln1 $m1_t1a_fl |
+    hn:   $m1_t1b_hn   $m1_t1a_hn |
+    tpt:  $m1_t1b_tpt  $m1_t1a_tpt |
+    tbn:  $m1_t1b_tbn  $m1_t1a_tbn |
+    timp: $m1_t1b_timp $m1_t1a_timp |
+  }
+
+  measure 221 {
+    meta @{ tempo: 112 }
+    vln1: $m1_tr_vln1 $m1_tr_vln1 |
+    vln2: $m1_tr_vln2 $m1_tr_vln2 |
+    vla:  $m1_tr_vla  $m1_tr_vla |
+    vc:   $m1_tr_vc   $m1_tr_vc |
+    ob:   $m1_tr_ob   $m1_tr_ob |
+    cl:   $m1_tr_cl   $m1_tr_cl |
+    harp: $m1_tr_harp $m1_tr_harp |
+  }
+
+  %% A fleeting turn into D major — tender and clear before the storm returns.
+  measure 229 {
+    meta @{ tempo: 104 }
+    vln1: $m1_dmaj_vln1 $m1_dmaj_vln1 |
+    vln2: $m1_dmaj_vln2 $m1_dmaj_vln2 |
+    vla:  $m1_dmaj_vla  $m1_dmaj_vla |
+    vc:   $m1_dmaj_vc   $m1_dmaj_vc |
+    cb:   $m1_dmaj_cb   $m1_dmaj_cb |
+    fl:   r:2 f#5:4..mp.legato.vib e5:8.mp.legato c#5:2.mp.legato b4:2.mp.legato f#5:2.f.legato.vib f5:2.f.legato g5:4.ff.marc eb5:4.f.legato e5:2.ff.legato r:2 f#5:4..mp.legato.vib e5:8.mp.legato c#5:2.mp.legato b4:2.mp.legato f#5:2.f.legato.vib f5:2.f.legato g5:4.ff.marc eb5:4.f.legato e5:2.ff.legato |
+    hn:   $m1_dmaj_hn   $m1_dmaj_hn |
+    harp: $m1_dmaj_harp $m1_dmaj_harp |
+  }
+
+  measure 237 {
+    meta @{ tempo: 106 }
+    vln1: $m1_dmaj_vln1 $m1_t2b_vln1 |
+    vln2: $m1_dmaj_vln2 $m1_t2b_vln2 |
+    vla:  $m1_dmaj_vla  $m1_t2b_vla |
+    vc:   $m1_dmaj_vc   $m1_t2b_vc |
+    cb:   $m1_dmaj_cb   $m1_t2b_cb |
+    fl:   $m1_t2b_fl    $m1_t2b_fl |
+    hn:   $m1_dmaj_hn   $m1_t2b_hn |
+    harp: $m1_dmaj_harp $m1_t2b_harp |
+  }
+
+  measure 245 {
+    meta @{ tempo: 114 }
+    vln1: $m1_cl_vln1  $m1_ret2_vln1 |
+    vln2: $m1_cl_vln2  $m1_ret2_vln2 |
+    vla:  $m1_cl_vla   $m1_ret2_vla |
+    vc:   $m1_cl_vc    $m1_ret2_vc |
+    cb:   $m1_cl_cb    $m1_ret2_cb |
+    hn:   $m1_cl_hn    $m1_ret2_hn |
+    tpt:  $r4          $m1_ret2_tpt |
+    tbn:  $m1_cl_tbn   $m1_ret2_tbn |
+    timp: $m1_cl_timp  $m1_ret2_timp |
+  }
+
+  %% Coda — Piu mosso
+  %% Drive straight through to the end.
+  measure 253 {
+    meta @{ tempo: 124 }
+    vln1: $m1_coda_vln1 $m1_coda_vln1 |
+    vln2: $m1_coda_vln2 $m1_coda_vln2 |
+    vla:  $m1_coda_vla  $m1_coda_vla |
+    vc:   $m1_coda_vc   $m1_coda_vc |
+    cb:   $m1_coda_cb   $m1_coda_cb |
+    fl:   $m1_coda_vln1 $m1_coda_vln1 |
+    hn:   $m1_coda_hn   $m1_coda_hn |
+    tpt:  $m1_coda_tpt  $m1_coda_tpt |
+    tbn:  $m1_coda_tbn  $m1_coda_tbn |
+    timp: $m1_coda_timp $m1_coda_timp |
+  }
+
+  measure 261 {
+    meta @{ tempo: 126 }
+    vln1: $m1_t1a_vln1 $m1_coda_vln1 $m1_coda_vln1 |
+    vln2: $m1_t1a_vln2 $m1_coda_vln2 $m1_coda_vln2 |
+    vla:  $m1_t1a_vla  $m1_coda_vla  $m1_coda_vla |
+    vc:   $m1_t1a_vc   $m1_coda_vc   $m1_coda_vc |
+    cb:   $m1_t1a_cb   $m1_coda_cb   $m1_coda_cb |
+    fl:   $m1_t1a_fl   $m1_coda_vln1 $m1_coda_vln1 |
+    ob:   $m1_t1a_ob   $m1_t1a_ob    $m1_t1a_ob |
+    hn:   $m1_t1a_hn   $m1_coda_hn   $m1_coda_hn |
+    tpt:  $m1_t1b_tpt  $m1_coda_tpt  $m1_coda_tpt |
+    tbn:  $m1_t1a_tbn  $m1_coda_tbn  $m1_coda_tbn |
+    tba:  d1:2.ff.marc a1:2.ff.marc d1:2.ff.marc g1:2.ff.marc a1:1.ff.marc d1:2.ff.marc a1:2.ff.marc d1:2.ff.marc g1:4.ff.marc a1:4.ff.marc bb1:2.ff.marc g1:4.ff.marc a1:4.ff.marc d1:2.ff.marc a1:2.ff.marc d1:2.ff.marc g1:4.ff.marc a1:4.ff.marc bb1:2.ff.marc g1:4.ff.marc a1:4.ff.marc d1:2.ff.marc a1:2.ff.marc |
+    timp: $m1_t1a_timp $m1_coda_timp $m1_coda_timp |
+  }
+
+  %% Maestoso — heavy, unhurried final blows and sharp tutti cutoff.
+  measure 273 {
+    meta @{ tempo: 86 }
+    vln1: $m1_coda_vln1 d6:1.ff.legato.vib d6:1.ff.legato.vib d6:1.ff.legato.vib d6:4.ff.marc r:4 r:2 |
+    vln2: $m1_coda_vln2 [d5 f5]:1.ff.legato [d5 f5]:1.ff.legato [d5 f5]:1.ff.legato [d5 f5]:4.ff.marc r:4 r:2 |
+    vla:  $m1_coda_vla  [a4 d5]:1.ff.legato [a4 d5]:1.ff.legato [a4 d5]:1.ff.legato [a4 d5]:4.ff.marc r:4 r:2 |
+    vc:   $m1_coda_vc   [d2 a2 d3]:1.ff.legato [d2 a2 d3]:1.ff.legato [d2 a2 d3]:1.ff.legato [d2 a2 d3]:4.ff.marc r:4 r:2 |
+    cb:   $m1_coda_cb   d1:1.ff.legato d1:1.ff.legato d1:1.ff.legato d1:4.ff.marc r:4 r:2 |
+    fl:   $m1_coda_vln1 d6:1.ff.legato.vib d6:1.ff.legato.vib d6:1.ff.legato.vib d6:4.ff.marc r:4 r:2 |
+    ob:   $m1_t1a_ob    f5:1.ff.legato.vib f5:1.ff.legato.vib f5:1.ff.legato.vib f5:4.ff.marc r:4 r:2 |
+    cl:   $m1_t1a_cl    a4:1.ff.legato a4:1.ff.legato a4:1.ff.legato a4:4.ff.marc r:4 r:2 |
+    hn:   $m1_coda_hn   [d3 a3 d4]:1.ff.legato [d3 a3 d4]:1.ff.legato [d3 a3 d4]:1.ff.legato [d3 a3 d4]:4.ff.marc r:4 r:2 |
+    tpt:  $m1_coda_tpt  [d5 f5 a5]:1.ff.legato [d5 f5 a5]:1.ff.legato [d5 f5 a5]:1.ff.legato [d5 f5 a5]:4.ff.marc r:4 r:2 |
+    tbn:  $m1_coda_tbn  [d2 a2 d3]:1.ff.legato [d2 a2 d3]:1.ff.legato [d2 a2 d3]:1.ff.legato [d2 a2 d3]:4.ff.marc r:4 r:2 |
+    tba:  d1:2.ff.marc a1:2.ff.marc d1:2.ff.marc g1:4.ff.marc a1:4.ff.marc bb1:2.ff.marc g1:4.ff.marc a1:4.ff.marc d1:2.ff.marc a1:2.ff.marc d1:1.ff.legato d1:1.ff.legato d1:1.ff.legato d1:4.ff.marc r:4 r:2 |
+    harp: $r4 [d2 a2 d3 f3 a3 d4 f4 a4]:1.ff.arp.ped [d2 a2 d3 f3 a3 d4 f4 a4]:1.ff.arp.ped [d2 a2 d3 f3 a3 d4 f4 a4]:1.ff.arp.ped r:1 |
+    timp: $m1_coda_timp k:1.ff.roll(16).cresc(96, 124) k:1.ff.roll(16) k:1.ff.roll(16).cresc(104, 126) k:4.ff.marc r:4 r:2 |
+  }
+
+  %% Brief silence in the hall between Movement I and Movement II.
+  measure 281 {
+    meta @{ tempo: 60 }
+    vln1: $r2 |
+    vc:   $r2 |
+  }
+
+  %% =========================================================================
+  %% MOVEMENT II MATERIAL (Nocturne and Dawn — G Minor -> G Major)
+  %% =========================================================================
+
+  %% Section I: Imitative Nocturne cells
+  macro m2_s1a_vln1 = { r:1 r:1 r:1 r:2. d5:4.pp.cresc(32, 66).legato.pull(10ms) bb5:4..mp.legato.vib.pull(8ms) a5:8.mp.legato g5:4.mp.legato.vib f5:4.mp.legato eb5:2.mp.legato.vib (d5:8.mp eb5:8 f5:8):3/2 g5:4.mf.legato.vib f#5:4..mf.legato.vib.pull(8ms) g5:8.mp.legato a5:4.mf.legato.vib c5:4.mp.legato bb4:2..mp.dim(74, 42).vib a4:4.p.legato.pull(12ms) g4:2.p.dim(48, 28).vib r:2 r:2 c5:4.p.legato.cresc(40, 68) d5:4.mp.legato }
+  macro m2_s1a_vln2 = { r:1 r:2 a4:4.pp.legato.cresc(36, 62) d5:4.p.legato.vib c5:4..mp.legato.vib bb4:8.p.legato a4:4.p.legato g4:4.p.legato f4:4..p.legato eb4:8.p.legato d4:2.p.dim(62, 38) g4:4.p.legato d5:4.mp.legato c5:4.mp.legato bb4:4.p.legato bb4:2.mp.legato.vib g4:4.mp.legato bb4:4.mp.legato a4:2.mp.legato.vib c5:4.mp.legato a4:4.p.legato g4:2.p.legato f#4:4.p.legato g4:4.p.legato d4:2.pp.legato f4:2.pp.legato f4:2.p.legato a4:4.p.legato f4:4.p.legato }
+  macro m2_s1a_vla  = { d4:4.p.legato.cresc(42, 68) bb4:4..mp.legato.vib a4:8.p.legato g4:4.p.legato f#4:2.mp.legato.vib g4:4.p.legato a4:4.p.legato bb4:2.mp.legato.vib a4:4.p.legato g4:4.p.legato g4:2.p.legato.vib g4:4.p.legato f#4:4.p.dim(58, 38) d4:2.p.legato.vib g4:4.mp.legato d4:4.p.legato g4:2.mp.legato.vib eb4:4.p.legato g4:4.mp.legato d4:4.mp.legato a4:4.mp.legato f#4:4.mp.legato d4:4.p.legato d4:2..p.dim(60, 38) d4:4.pp.legato bb3:2.pp.legato c4:2.pp.legato c4:2.p.legato eb4:4.p.legato c4:4.p.legato }
+  macro m2_s1a_vc   = { r:2 g2:4.pp.legato.cresc(32, 58) d3:4.p.legato c3:2.p.legato.vib bb2:4.p.legato a2:4.p.legato g2:2.p.legato.vib f2:2.p.legato.vib eb2:2.p.legato.vib d2:2.p.dim(60, 40) g2:4.p.legato d3:4.mp.legato bb2:4.p.legato g2:4.p.legato c2:4.mp.legato g2:4.mp.legato eb3:2.mp.legato.vib d2:2.mp.legato.vib c2:2.p.legato bb2:2.p.legato.vib g2:2.p.dim(58, 38) d3:4.mp.legato bb3:4..mf.legato.vib a3:8.mp.legato g3:4.mp.legato f3:2.mp.legato.vib a2:4.p.legato f2:4.p.legato }
+  macro m2_s1a_cb   = { g1:1.pp.cresc(28, 56).legato g1:1.p.legato g1:2.p.legato f1:2.p.legato eb2:2.p.legato d2:2.pp.dim(52, 34) g1:2.p.legato bb1:2.p.legato c2:1.p.legato d2:2.p.legato c2:2.p.legato bb1:2.p.legato g1:2.pp.dim(52, 32) g1:2.pp.legato a1:2.pp.legato f1:1.pp.cresc(34, 58) }
+  macro m2_s1a_ob   = { $r4 r:1 r:2 g4:4.p.legato.cresc(46, 72) bb4:4.mp.legato.vib a4:2.mp.legato.vib f#4:2.p.dim(68, 42) r:1 $r2 }
+  macro m2_s1a_cl   = { $r2 r:2 c4:4.pp.legato bb3:4.pp.legato g3:2.pp.legato f#3:2.pp.dim(48, 30) r:1 eb4:2.pp.legato c4:2.p.legato r:1 d4:2.pp.legato c4:4.pp.legato bb3:4.pp.dim(46, 30) r:1 r:2 a4:2.pp.legato.cresc(36, 60) }
+  macro m2_s1a_hn   = { r:1 r:1 r:1 r:2 a3:2.pp.legato.cresc(32, 56) d4:2.p.legato.vib d4:2.p.dim(60, 44) g3:2.p.legato c4:2.p.legato d4:2.mp.legato.vib d4:2.p.dim(68, 42) g3:1.pp.dim(50, 28) $r2 }
+
+  %% Expanded Nocturne Elegy (4-bar cells in Eb major / C minor)
+  macro m2_el_vln1 = { eb5:4.mp.legato c6:4..mf.legato.vib bb5:8.mp.legato ab5:4.mp.legato g5:2.mp.legato.vib f5:4.p.legato eb5:4.p.legato d5:4.mp.legato g5:4.mp.legato f#5:4..mf.legato.vib g5:8.mp.legato a5:2.mp.dim(76, 44).vib d5:2.p.legato }
+  macro m2_el_vln2 = { g4:2.p.legato c5:2.p.legato bb4:2.p.legato g4:2.p.legato bb4:2.p.legato a4:2.p.legato c5:2.p.dim(62, 38) a4:2.pp.legato }
+  macro m2_el_vla  = { eb4:2.p.legato ab4:2.p.legato g4:2.p.legato eb4:2.p.legato d4:2.p.legato d4:2.p.legato f#4:2.p.dim(60, 36) d4:2.pp.legato }
+  macro m2_el_vc   = { c2:2.p.legato ab2:2.mp.legato.vib eb2:2.p.legato g2:2.p.legato g2:2.mp.legato d2:2.mp.legato d2:1.p.dim(60, 36) }
+  macro m2_el_cb   = { c2:2.pp.legato ab1:2.pp.legato eb1:2.pp.legato g1:2.pp.legato g1:2.p.legato d1:2.p.legato d1:1.pp.dim(48, 28) }
+  macro m2_el_ob   = { g4:4.p.legato eb5:4..mp.legato.vib d5:8.p.legato c5:4.p.legato bb4:2.p.legato.vib g4:2.pp.legato r:2 a4:4.p.legato bb4:4.mp.legato a4:2.p.dim(64, 34).vib r:2 }
+  macro m2_el_hn   = { [eb3 c4]:2.pp.legato [eb3 ab3]:2.p.legato [eb3 bb3]:1.p.dim(60, 38) [d3 g3]:2.p.legato [d3 f#3]:2.p.legato [d3 a3]:1.pp.dim(54, 30) }
+
+  %% Section II: Andante espressivo (Bb Major, 4-bar cells)
+  macro m2_s2a_vln1 = { f5:4..mp.legato.vib d5:8.mp.legato bb4:4.mp.legato c5:4.mp.legato d5:2.mp.legato.vib c5:4.p.legato bb4:4.p.legato g4:4.mp.legato bb4:4.mp.legato eb5:4..mf.legato.vib d5:8.mp.legato c5:2.mp.legato.vib (bb4:8.p c5:8 d5:8):3/2 c5:4.mp.legato }
+  macro m2_s2a_vln2 = { d5:4.p.legato bb4:4.p.legato f4:4.p.legato a4:4.p.legato bb4:4.p.legato g4:4.p.legato a4:4..mp.legato.vib g4:8.p.legato eb4:4.p.legato g4:4.mp.legato bb4:2.mp.legato.vib a4:4.mp.legato f4:4.p.legato g4:4.p.legato a4:4.mp.legato }
+  macro m2_s2a_vla  = { d4:4.p.legato f4:4.p.legato d4:4.p.legato f4:4.p.legato g3:2.p.legato f3:2.p.legato eb3:2.p.legato g3:2.p.legato c4:2.p.legato f4:2.p.legato }
+  macro m2_s2a_vc   = { bb2:4.p.pizz f2:4.p.pizz d2:4.p.pizz f2:4.p.pizz g2:4.p.pizz d2:4.p.pizz f2:4.p.pizz c2:4.p.pizz eb2:4.p.pizz bb2:4.p.pizz g2:4.p.pizz eb2:4.p.pizz f2:4.p.pizz c2:4.p.pizz a2:4.p.pizz f2:4.p.pizz }
+  macro m2_s2a_cb   = { bb1:2.p.pizz f1:2.p.pizz g1:2.p.pizz f1:2.p.pizz eb2:2.p.pizz bb1:2.p.pizz f1:2.p.pizz c2:2.p.pizz }
+  macro m2_s2a_ob   = { r:2 d5:4.p.legato.vib c5:4.p.legato bb4:2.p.legato.vib a4:2.p.dim(62, 38) r:1 r:1 }
+  macro m2_s2a_fl   = { r:1 r:1 r:2 g5:4..mp.legato.vib f5:8.p.legato f5:2.mp.legato.vib g5:4.p.legato f5:4.p.dim(64, 44) }
+  macro m2_s2a_harp = { bb2:8.p.ped f3:8 bb3:8 d4:8 f2:8 c3:8 f3:8 a3:8 g2:8.p.ped d3:8 g3:8 bb3:8 f2:8 c3:8 f3:8 a3:8 eb2:8.p.ped bb2:8 eb3:8 g3:8 bb3:8 g3:8 eb3:8 bb2:8 f2:8.p.ped c3:8 f3:8 a3:8 c4:8 a3:8 f3:8 c3:8 }
+
+  macro m2_s2b_vln1 = { d5:4.mf.legato f5:4.mf.legato bb5:4..f.legato.vib a5:8.mf.legato g5:2.mf.legato.vib f5:4.mf.legato eb5:4.mf.legato d5:4.mf.legato g5:4.f.legato f#5:4..f.legato.vib g5:8.mf.legato a5:2.f.cresc(86, 114).vib (g5:8.f f#5:8 g5:8):3/2 a5:4.ff.legato }
+  macro m2_s2b_vln2 = { bb4:4.mp.legato d5:4.mp.legato f5:2.mf.legato.vib eb5:2.mp.legato.vib c5:2.mp.legato bb4:2.mp.legato.cresc(68, 92) a4:4.mf.legato c5:4.mf.legato d5:2.mf.trem.cresc(78, 108) c5:2.f.trem }
+  macro m2_s2b_vla  = { f3:4.mp.legato bb3:4.mp.legato d4:2.mp.legato.vib eb4:2.mp.legato.vib c4:2.mp.legato.vib d4:4.mp.legato g4:4.mf.legato d4:4.mf.legato c4:4.mf.legato f#4:2.mf.trem.cresc(78, 108) a4:2.f.trem }
+  macro m2_s2b_vc   = { bb2:4.mp.legato d3:4.mf.legato f3:4..mf.legato.vib eb3:8.mp.legato d3:4.mf.legato bb2:4.mp.legato c3:4.mf.legato g2:4.mp.legato g2:4.mf.legato bb2:4.mf.legato a2:4.mf.legato d2:4.mf.legato d2:4.mf.cresc(80, 110) a2:4.f d3:4.f c3:4.f }
+  macro m2_s2b_cb   = { bb1:2.mp.legato d2:2.mp.legato eb2:2.mp.legato c2:2.mp.legato g1:2.mf.legato d2:2.mf.legato d2:1.mf.cresc(78, 112) }
+  macro m2_s2b_fl   = { r:2 bb5:4..mf.legato.vib a5:8.mp.legato g5:2.mf.legato.vib f5:4.mp.legato eb5:4.mp.legato r:1 a5:2.f.cresc(84, 110).vib a5:2.ff.legato }
+  macro m2_s2b_hn   = { f3:2.mp.legato.cresc(56, 86) bb3:2.mf.legato.vib bb3:2.mf.legato.vib g3:2.mp.legato g3:2.mp.legato.cresc(66, 96) f#3:2.mf.legato [d3 a3 d4]:1.mf.cresc(76, 114) }
+  macro m2_s2b_harp = { bb2:8.mp.ped f3:8 bb3:8 d4:8 f4:8 d4:8 bb3:8 f3:8 eb2:8.mp.ped bb2:8 eb3:8 g3:8 c2:8 g2:8 c3:8 eb3:8 r:1 r:1 }
+  macro m2_s2b_timp = { r:1 r:1 r:1 k:1.pp.roll(8).cresc(36, 108) }
+
+  %% Section III: Allegro appassionato (10-bar original surge split into 4+4+2)
+  macro m2_s3a_vln1 = { bb5:4..f.legato.vib a5:8.f.legato g5:4.f.legato d5:4.f.legato f5:4..f.legato.vib eb5:8.f.legato d5:4.f.legato bb4:4.mf.legato eb5:4.f.legato g5:4.f.legato bb5:4..ff.legato.vib a5:8.f.legato g5:4.f.legato eb5:4.f.legato c5:4.f.legato d5:4.f.legato }
+  macro m2_s3a_vln2 = { d5:2.f.trem bb4:2.f.trem d5:2.f.trem bb4:2.mf.trem g4:4.f.legato bb4:4.f.legato eb5:2.f.trem eb5:2.f.trem c5:4.f.legato a4:4.f.legato }
+  macro m2_s3a_vla  = { r:8 g4:8.f.marc d4:4.f.stacc r:8 g4:8.f.marc d4:4.f.stacc r:8 f4:8.f.marc d4:4.f.stacc r:8 f4:8.f.marc bb3:4.mf.stacc eb4:2.f.trem g4:2.f.trem c4:2.f.trem a4:4.f.marc f#4:4.f.marc }
+  macro m2_s3a_vc   = { g2:4.f.marc d3:4.f bb2:4.f g2:4.f f2:4.f.marc d3:4.f bb2:4.f f2:4.f eb2:4.f.legato bb2:4.f.legato g3:4.ff.legato.vib f3:4.f.legato eb3:4.f.legato c3:4.f.legato a2:4.f.legato f#2:4.f.legato }
+  macro m2_s3a_cb   = { g1:4.f.marc r:4 bb1:4.f.marc g1:4.f.marc f1:4.f.marc r:4 bb1:4.f.marc f1:4.f.marc eb2:2.f.marc bb1:2.f.marc c2:2.f.marc a1:4.f.marc f#1:4.f.marc }
+  macro m2_s3a_hn   = { [g3 d4]:2.f.fp [g3 d4]:2.mf.cresc(74, 98) [f3 d4]:2.f.fp [f3 bb3]:2.mf g3:4.f.marc eb4:4..ff.legato.vib d4:8.f.legato bb3:4.f.legato c4:2.f.legato d4:2.f.cresc(92, 114) }
+  macro m2_s3a_timp = { k:4.f.marc r:4 r:4 k:4.mp r:1 mt:4.f.marc r:4 r:2 r:1 }
+
+  macro m2_s3b_vln1 = { r:4 d5:4.f.legato.push(6ms) g5:4.f.legato bb5:4.ff.legato.vib a5:4.ff.legato g5:4.f.legato (f5:8.f g5:8 a5:8):3/2 bb5:4.ff.legato c6:4..ff.legato.vib bb5:8.ff.legato a5:4.f.legato g5:4.f.legato f5:4.f.legato bb5:4.ff.legato d6:4..ff.legato.vib c6:8.ff.legato }
+  macro m2_s3b_vln2 = { bb4:2.f.trem d5:2.ff.trem c5:2.f.trem d5:2.ff.trem eb5:2.ff.trem f5:2.ff.trem d5:2.ff.trem f5:2.ff.trem }
+  macro m2_s3b_vla  = { r:8 g4:8.f.marc d4:4.f.stacc r:8 g4:8.ff.marc bb4:4.ff.stacc a4:2.f.trem bb4:2.ff.trem r:8 g4:8.f.marc c4:4.f.stacc r:8 a4:8.f.marc f4:4.f.stacc bb4:2.f.trem d5:2.ff.trem }
+  macro m2_s3b_vc   = { g2:4.ff.marc d3:4.ff.legato bb3:4..ff.legato.vib a3:8.f.legato g3:4.f.legato f3:4.f.legato d3:4.f.legato bb2:4.f.legato c3:4.f.marc g2:4.f f2:4.f c3:4.f d2:4.f.marc f2:4.f bb2:4.ff.legato d3:4.ff.legato }
+  macro m2_s3b_cb   = { g1:2.ff.marc d2:2.ff.marc f1:2.ff.marc bb1:2.ff.marc c2:2.ff.marc f1:2.ff.marc d2:2.ff.marc bb1:2.ff.marc }
+  macro m2_s3b_hn   = { g3:4.ff.marc d4:4.ff.legato bb4:4..ff.legato.vib a4:8.f.legato [c4 f4]:2.f.marc [d4 f4]:2.ff.marc [g3 c4]:2.f.marc [a3 f4]:2.ff.marc [bb3 f4]:1.ff.cresc(100, 120) }
+  macro m2_s3b_timp = { k:4.ff.marc r:4 k:4.f.marc mt:4.f.marc r:1 mt:4.f.marc r:4 k:4.f.marc r:4 r:1 }
+
+  macro m2_s3c_vln1 = { bb5:4.ff.legato a5:4.ff.legato g5:4..ff.legato.vib f5:8.f.legato eb5:4.f.legato d5:4.f.legato (c5:8.f d5:8 eb5:8):3/2 f#5:4.ff.cresc(102, 124).pull(10ms) }
+  macro m2_s3c_vln2 = { eb5:2.ff.trem d5:2.ff.trem c5:2.f.trem d5:2.ff.trem.cresc(98, 124) }
+  macro m2_s3c_vla  = { c5:2.f.trem bb4:2.ff.trem a4:2.f.trem c5:2.ff.trem.cresc(98, 124) }
+  macro m2_s3c_vc   = { c2:4.ff.legato eb2:4.ff.legato d2:4.ff.legato g2:4.ff.legato d2:8.f a2:8 d3:8 f#3:8 a3:4.ff.legato d3:4.ff.legato }
+  macro m2_s3c_cb   = { c2:2.ff.marc d2:2.ff.marc d2:1.ff.cresc(100, 124) }
+  macro m2_s3c_hn   = { [c4 eb4]:2.ff.marc [d4 g4]:2.ff.marc [d3 a3 d4]:1.ff.cresc(98, 124) }
+  macro m2_s3c_tbn  = { r:1 [d3 f#3 a3]:1.mp.cresc(68, 114) }
+  macro m2_s3c_timp = { mt:4.ff.marc r:4 k:4.ff.marc ht:4.ff.marc k:1.f.roll(16).cresc(86, 124) }
+
+  %% Section IV: Largamente Apex & G Major Dawn (4+4 bars)
+  macro m2_s4a_vln1 = { [g4 d5 bb5]:4.ff.arp d6:4..ff.legato.vib c6:8.ff.legato bb5:4.ff.legato a5:4.ff.legato g5:4.ff.legato bb5:4..ff.legato.vib g5:8.f.legato c6:4.ff.legato eb6:4..ff.legato.vib.pull(8ms) d6:8.ff.legato c6:4.ff.legato bb5:2.ff.dim(114, 88).vib a5:4.f.legato g5:4.f.legato.pull(14ms) }
+  macro m2_s4a_vln2 = { [g4 bb4 d5]:4.ff.arp g5:2.ff.legato.vib d5:4.f.legato eb5:2.ff.legato.vib eb5:4.f.legato d5:4.f.legato eb5:2.ff.legato.vib g5:2.ff.legato.vib d5:2.f.legato c5:2.f.dim(98, 78) }
+  macro m2_s4a_vla  = { bb4:2.ff.legato.vib a4:4.f.legato g4:4.f.legato g4:2.f.legato bb4:4.f.legato g4:4.f.legato g4:2.f.legato c5:2.ff.legato.vib d4:4.f.legato g4:4.f.legato f#4:4.f.legato d4:4.mf.legato }
+  macro m2_s4a_vc   = { g2:8.ff d3:8 g3:8 bb3:8 d4:4.ff.legato.vib bb3:4.f.legato eb2:8.ff bb2:8 eb3:8 g3:8 bb3:4.ff.legato.vib g3:4.f.legato c2:8.ff g2:8 c3:8 eb3:8 g3:4.ff.legato.vib eb3:4.f.legato d2:4.ff.legato a2:4.f.legato d3:4.f.legato c3:4.mf.legato }
+  macro m2_s4a_cb   = { g1:1.ff.legato eb2:1.ff.legato c2:1.ff.legato d2:1.ff.dim(110, 86) }
+  macro m2_s4a_hn   = { [g3 d4 g4]:2.ff.legato.vib [g3 d4 g4]:2.f.legato [eb3 bb3 g4]:1.ff.legato.vib [c4 g4]:1.ff.legato.vib [d3 a3 d4]:2.ff.legato [d3 a3 c4]:2.f.dim(104, 82) }
+  macro m2_s4a_tbn  = { [g2 d3 bb3]:1.ff.legato [eb2 bb2 g3]:1.ff.legato [c3 g3 eb4]:1.ff.legato [d2 a2 d3]:2.ff.legato [d2 a2 c3]:2.f.dim(102, 76) }
+  macro m2_s4a_harp = { g2:8.ff.ped d3:8 g3:8 bb3:8 d4:8 g4:8 bb4:8 d5:8 eb2:8.ff.ped bb2:8 eb3:8 g3:8 bb3:8 eb4:8 g4:8 bb4:8 c2:8.ff.ped g2:8 c3:8 eb3:8 g3:8 c4:8 eb4:8 g4:8 r:1 }
+  macro m2_s4a_timp = { k:4.ff.marc r:4 r:4 k:4.f mt:4.ff.marc r:4 r:2 ht:4.ff.marc r:4 r:2 k:1.mf.roll(16).cresc(64, 102) }
+
+  macro m2_s4b_vln1 = { b5:2..f.legato.vib a5:4.mf.legato g5:2.mf.legato.vib f#5:4.mf.legato e5:4.mp.legato d5:4..mp.legato.vib c5:8.mp.legato b4:2.mp.dim(74, 50).vib a4:2..p.dim(62, 36).vib.pull(10ms) r:4 }
+  macro m2_s4b_vln2 = { d5:4.f.legato g5:4.mf.legato f#5:4.mf.legato d5:4.mf.legato b4:2.mf.legato.vib c5:2.mp.legato.vib a4:2.mp.legato g4:2.p.dim(64, 46) g4:2.p.legato f#4:2.p.dim(56, 34) }
+  macro m2_s4b_vla  = { b3:4.mf.legato d4:4.mf.legato g4:2.mf.legato.vib g4:2.mp.legato e4:2.mp.legato e4:4.mp.legato c4:4.mp.legato d4:4.p.legato b3:4.p.legato c4:2.p.legato d4:2.p.dim(56, 34) }
+  macro m2_s4b_vc   = { g2:4.f.legato d3:4.f.legato b3:4..f.legato.vib a3:8.mf.legato e2:2.mf.legato.vib c2:2.mp.legato.vib a2:2.mp.legato.vib g2:4.p.legato e2:4.p.legato d2:2.p.legato a2:2.p.dim(56, 36) }
+  macro m2_s4b_cb   = { g1:1.f.legato.vib e1:2.mf.legato c2:2.mp.legato a1:2.p.legato g1:2.p.dim(58, 38) d2:1.pp.dim(48, 28) }
+  macro m2_s4b_fl   = { b5:2..f.legato.vib a5:4.mf.legato g5:2.mp.legato.vib e5:2.p.dim(64, 42) r:1 r:1 }
+  macro m2_s4b_hn   = { [g3 d4 g4]:1.f.dim(104, 78).vib e3:2.mp.legato e3:2.p.dim(68, 46) r:1 d3:1.pp.dim(48, 26) }
+  macro m2_s4b_tbn  = { [g2 d3 b3]:1.mf.dim(90, 52) r:1 r:1 r:1 }
+  macro m2_s4b_harp = { g2:8.f.ped d3:8 g3:8 b3:8 d4:8 g4:8 b4:8 d5:8 e2:8.mp.ped b2:8 e3:8 g3:8 c2:8 g2:8 c3:8 e3:8 a2:8.p.ped e3:8 a3:8 c4:8 g2:8 d3:8 g3:8 b3:8 r:1 }
+
+  %% Section V: Transformed G Major Canon & Quiet Dawn (4+5 bars)
+  macro m2_s5a_vln1 = { r:1 r:2 d5:4.pp.legato.cresc(34, 60) b5:4.p.legato.vib a5:4..mp.legato.vib g5:8.p.legato f#5:4.p.legato e5:4.p.legato d5:2..p.legato.vib b4:4.pp.legato }
+  macro m2_s5a_vln2 = { g4:4.pp.pizz d4:4.pp.pizz b4:4.pp.pizz d4:4.pp.pizz e4:4.pp.pizz b4:4.pp.pizz g4:4.pp.pizz b4:4.pp.pizz d5:4.pp.legato b5:4..p.legato.vib a5:8.pp.legato g5:4.pp.legato f#5:2.p.legato.vib g5:4.pp.legato d5:4.pp.legato }
+  macro m2_s5a_vla  = { d4:4.p.legato b4:4..mp.legato.vib a4:8.p.legato g4:4.p.legato f#4:2.p.legato.vib e4:2.p.legato c4:2.pp.legato.vib b3:2.pp.legato a3:2.pp.legato b3:2.pp.legato }
+  macro m2_s5a_vc   = { g2:2.p.legato.vib d3:2.p.legato.vib e2:2.p.legato.vib b2:2.p.legato c2:2.p.legato.vib g2:2.p.legato d2:2.p.legato g2:2.p.legato }
+  macro m2_s5a_cb   = { g1:1.pp.legato e1:1.pp.legato c2:2.pp.legato b1:2.pp.legato d2:2.pp.legato g1:2.pp.legato }
+  macro m2_s5a_harp = { g2:4.pp.ped d3:4 b3:4 d4:4 e2:4.pp.ped b2:4 g3:4 b3:4 c2:4.pp.ped g2:4 b2:4 g3:4 d2:4.pp.ped a2:4 g2:4 d3:4 }
+
+  %% =========================================================================
+  %% MOVEMENT II: NOCTURNE AND DAWN — ADAGIO MA NON TROPPO (M283-446, ~10m 35s)
+  %% =========================================================================
+
+  %% Dark and hushed; violas begin from the silence in G minor.
+  measure 283 {
+    meta @{ tempo: 54 }
+    vln1: $m2_s1a_vln1 |
+    vln2: $m2_s1a_vln2 |
+    vla:  $m2_s1a_vla |
+    vc:   $m2_s1a_vc |
+    cb:   $m2_s1a_cb |
+    ob:   $m2_s1a_ob |
+    cl:   $m2_s1a_cl |
+    bsn:  r:1 r:2 d3:4.pp.legato c3:4.pp.legato bb2:2.pp.legato a2:2.pp.legato r:1 g2:2.p.legato bb2:2.p.legato r:1 d3:2.mp.legato c3:2.p.legato r:1 r:2 c3:2.pp.legato r:1 |
+    hn:   $m2_s1a_hn |
+    harp: $r8 r:1 r:2 f2:8.pp.ped c3:8 f3:8 a3:8 |
+  }
+
+  %% Second elegiac verse — oboe and horns sigh over divided strings.
+  measure 293 {
+    meta @{ tempo: 56 }
+    vln1: $m2_el_vln1 $m2_el_vln1 |
+    vln2: $m2_el_vln2 $m2_el_vln2 |
+    vla:  $m2_el_vla  $m2_el_vla |
+    vc:   $m2_el_vc   $m2_el_vc |
+    cb:   $m2_el_cb   $m2_el_cb |
+    ob:   $m2_el_ob   $r4 |
+    fl:   $r4         $m2_el_vln1 |
+    hn:   $m2_el_hn   $m2_el_hn |
+  }
+
+  %% Eb major warmth turning gently back toward G minor.
+  measure 301 {
+    meta @{ tempo: 54 }
+    vln1: eb5:2.mp.legato.vib g5:4.mp.legato bb5:4.mf.legato.vib ab5:2.mp.legato.vib g5:4.p.legato f5:4.p.legato eb5:4.p.legato g5:4.mp.legato c6:4..mf.legato.vib bb5:8.mp.legato a5:2.mp.dim(72, 40).vib d5:2.p.legato $m2_el_vln1 |
+    vln2: g4:2.p.legato bb4:2.p.legato c5:2.p.legato ab4:2.p.legato g4:2.p.legato eb4:2.p.legato f#4:2.p.dim(58, 36) d4:2.pp.legato $m2_el_vln2 |
+    vla:  eb4:2.p.legato g4:2.p.legato ab4:2.p.legato f4:2.p.legato eb4:2.p.legato c4:2.p.legato d4:2.p.dim(56, 34) d4:2.pp.legato $m2_el_vla |
+    vc:   eb2:2.p.legato bb2:2.p.legato ab2:2.p.legato f2:2.p.legato c2:2.p.legato ab2:2.p.legato d2:1.p.dim(58, 34) $m2_el_vc |
+    cb:   eb1:1.pp.legato ab1:1.pp.legato c2:1.pp.legato d1:1.pp.dim(46, 26) $m2_el_cb |
+    cl:   g4:2.p.legato bb4:2.p.legato c5:2.p.legato ab4:2.p.legato g4:2.p.legato eb4:2.pp.legato d4:1.pp.dim(46, 26) $r4 |
+    hn:   [eb3 bb3]:1.pp.legato [ab3 c4]:1.p.legato [g3 c4]:1.p.legato [d3 a3]:1.pp.dim(52, 28) $m2_el_hn |
+  }
+
+  %% Return of the opening imitative nocturne, now warmed by oboe and clarinet.
+  measure 309 {
+    meta @{ tempo: 56 }
+    vln1: $m2_s1a_vln1 |
+    vln2: $m2_s1a_vln2 |
+    vla:  $m2_s1a_vla |
+    vc:   $m2_s1a_vc |
+    cb:   $m2_s1a_cb |
+    ob:   $m2_s1a_ob |
+    cl:   $m2_s1a_cl |
+    hn:   $m2_s1a_hn |
+    harp: $r8 r:1 r:2 f2:8.pp.ped c3:8 f3:8 a3:8 |
+  }
+
+  %% II. Andante espressivo (Bb Major)
+  %% Warm and unhurried; woodwinds and strings in dialogue over harp and pizzicato.
+  measure 319 {
+    meta @{ tempo: 64 }
+    vln1: $m2_s2a_vln1 $m2_s2b_vln1 |
+    vln2: $m2_s2a_vln2 $m2_s2b_vln2 |
+    vla:  $m2_s2a_vla  $m2_s2b_vla |
+    vc:   $m2_s2a_vc   $m2_s2b_vc |
+    cb:   $m2_s2a_cb   $m2_s2b_cb |
+    ob:   $m2_s2a_ob   bb4:2.mp.legato g4:2.mp.legato d5:2.mp.cresc(66, 94) d5:2.mf.legato.vib f#5:2.mf.cresc(78, 106) f#5:2.f.legato r:1 |
+    fl:   $m2_s2a_fl   $m2_s2b_fl |
+    hn:   $r4          $m2_s2b_hn |
+    harp: $m2_s2a_harp $m2_s2b_harp |
+  }
+
+  %% Second verse in Bb major — flute and clarinet trade phrases over soft horns.
+  measure 327 {
+    meta @{ tempo: 66 }
+    vln1: $m2_s2a_vln1 $m2_s2a_vln1 |
+    vln2: $m2_s2a_vln2 $m2_s2a_vln2 |
+    vla:  $m2_s2a_vla  $m2_s2a_vla |
+    vc:   $m2_s2a_vc   $m2_s2a_vc |
+    cb:   $m2_s2a_cb   $m2_s2a_cb |
+    fl:   $m2_s2a_fl   $m2_s2a_vln1 |
+    ob:   $m2_s2a_ob   $m2_s2a_ob |
+    cl:   d4:2.pp.legato f4:2.pp.legato g4:2.pp.legato f4:2.pp.legato g3:2.pp.legato bb3:2.p.legato a3:2.p.legato c4:2.p.legato d4:2.pp.legato f4:2.pp.legato g4:2.pp.legato f4:2.pp.legato g3:2.pp.legato bb3:2.p.legato a3:2.p.legato c4:2.p.legato |
+    harp: $m2_s2a_harp $m2_s2a_harp |
+  }
+
+  %% Reflective interlude in Eb major and G minor before turning stormy.
+  measure 335 {
+    meta @{ tempo: 62 }
+    vln1: $m2_el_vln1 $m2_s2a_vln1 |
+    vln2: $m2_el_vln2 $m2_s2a_vln2 |
+    vla:  $m2_el_vla  $m2_s2a_vla |
+    vc:   $m2_el_vc   $m2_s2a_vc |
+    cb:   $m2_el_cb   $m2_s2a_cb |
+    ob:   $m2_el_ob   $m2_s2a_ob |
+    hn:   $m2_el_hn   $r4 |
+    harp: $r4         $m2_s2a_harp |
+  }
+
+  %% Pressing forward out of Bb major into the Allegro appassionato.
+  measure 343 {
+    meta @{ tempo: 70 }
+    vln1: $m2_s2b_vln1 $m2_s2b_vln1 |
+    vln2: $m2_s2b_vln2 $m2_s2b_vln2 |
+    vla:  $m2_s2b_vla  $m2_s2b_vla |
+    vc:   $m2_s2b_vc   $m2_s2b_vc |
+    cb:   $m2_s2b_cb   $m2_s2b_cb |
+    fl:   $m2_s2b_fl   $m2_s2b_fl |
+    hn:   $m2_s2b_hn   $m2_s2b_hn |
+    harp: $m2_s2b_harp $m2_s2b_harp |
+    timp: $r4          $m2_s2b_timp |
+  }
+
+  %% III. Allegro appassionato
+  %% Urgent and stormy; keep inner-string syncopations crisp.
+  measure 351 {
+    meta @{ tempo: 82 }
+    vln1: $m2_s3a_vln1 $m2_s3b_vln1 $m2_s3c_vln1 |
+    vln2: $m2_s3a_vln2 $m2_s3b_vln2 $m2_s3c_vln2 |
+    vla:  $m2_s3a_vla  $m2_s3b_vla  $m2_s3c_vla |
+    vc:   $m2_s3a_vc   $m2_s3b_vc   $m2_s3c_vc |
+    cb:   $m2_s3a_cb   $m2_s3b_cb   $m2_s3c_cb |
+    fl:   $m2_s3a_vln1 $m2_s3b_vln1 $m2_s3c_vln1 |
+    hn:   $m2_s3a_hn   $m2_s3b_hn   $m2_s3c_hn |
+    tbn:  $r8                       $m2_s3c_tbn |
+    timp: $m2_s3a_timp $m2_s3b_timp $m2_s3c_timp |
+  }
+
+  %% Developmental crisis — C minor and Ab major harmonic collision.
+  measure 361 {
+    meta @{ tempo: 88 }
+    vln1: $m2_s3b_vln1 $m1_dv1_vln1 $m2_s3c_vln1 |
+    vln2: $m2_s3b_vln2 $m1_dv1_vln2 $m2_s3c_vln2 |
+    vla:  $m2_s3b_vla  $m1_dv1_vla  $m2_s3c_vla |
+    vc:   $m2_s3b_vc   $m1_dv1_vc   $m2_s3c_vc |
+    cb:   $m2_s3b_cb   $m1_dv1_cb   $m2_s3c_cb |
+    fl:   $m2_s3b_vln1 $m1_dv1_vln1 $m2_s3c_vln1 |
+    hn:   $m2_s3b_hn   $m1_dv1_hn   $m2_s3c_hn |
+    tbn:  $r4          $m1_dv1_tbn  $m2_s3c_tbn |
+    timp: $m2_s3b_timp $m1_dv1_timp $m2_s3c_timp |
+  }
+
+  %% Horn canon & chromatic surge.
+  measure 371 {
+    meta @{ tempo: 90 }
+    vln1: $m2_s3a_vln1 $m2_s3b_vln1 $m2_s3c_vln1 |
+    vln2: $m2_s3a_vln2 $m2_s3b_vln2 $m2_s3c_vln2 |
+    vla:  $m2_s3a_vla  $m2_s3b_vla  $m2_s3c_vla |
+    vc:   $m2_s3a_vc   $m2_s3b_vc   $m2_s3c_vc |
+    cb:   $m2_s3a_cb   $m2_s3b_cb   $m2_s3c_cb |
+    fl:   $m2_s3a_vln1 $m2_s3b_vln1 $m2_s3c_vln1 |
+    hn:   $m2_s3a_hn   $m2_s3b_hn   $m2_s3c_hn |
+    tpt:  $r4          $r4          [c5 eb5]:2.ff.marc [d5 f#5]:2.ff.cresc(100, 124) |
+    tbn:  $r8                       $m2_s3c_tbn |
+    timp: $m2_s3a_timp $m2_s3b_timp $m2_s3c_timp |
+  }
+
+  %% Broaden dramatically; trombones carry the weight straight into the Largamente apex.
+  measure 381 {
+    meta @{ tempo: 82 }
+    vln1: $m2_s3b_vln1 $m2_s3a_vln1 $m2_s3c_vln1 |
+    vln2: $m2_s3b_vln2 $m2_s3a_vln2 $m2_s3c_vln2 |
+    vla:  $m2_s3b_vla  $m2_s3a_vla  $m2_s3c_vla |
+    vc:   $m2_s3b_vc   $m2_s3a_vc   $m2_s3c_vc |
+    cb:   $m2_s3b_cb   $m2_s3a_cb   $m2_s3c_cb |
+    fl:   $m2_s3b_vln1 $m2_s3a_vln1 $m2_s3c_vln1 |
+    hn:   $m2_s3b_hn   $m2_s3a_hn   $m2_s3c_hn |
+    tbn:  $r4          $r4          $m2_s3c_tbn |
+    tba:  $r8          c2:2.ff.legato d2:2.ff.legato d1:1.ff.cresc(96, 124) |
+    timp: $m2_s3b_timp $m2_s3a_timp $m2_s3c_timp |
+  }
+
+  %% IV. Largamente — Dawn
+  %% Full orchestra, broad and noble; let the brass ring before the sky opens in G major.
+  measure 391 {
+    meta @{ tempo: 62 }
+    vln1: $m2_s4a_vln1 $m2_s4b_vln1 |
+    vln2: $m2_s4a_vln2 $m2_s4b_vln2 |
+    vla:  $m2_s4a_vla  $m2_s4b_vla |
+    vc:   $m2_s4a_vc   $m2_s4b_vc |
+    cb:   $m2_s4a_cb   $m2_s4b_cb |
+    fl:   $m2_s4a_vln1 $m2_s4b_fl |
+    hn:   $m2_s4a_hn   $m2_s4b_hn |
+    tbn:  $m2_s4a_tbn  $m2_s4b_tbn |
+    harp: $m2_s4a_harp $m2_s4b_harp |
+    timp: $m2_s4a_timp k:4.f.marc r:4 r:2 r:1 r:1 r:1 |
+  }
+
+  %% Extended G major sunrise cantabile — radiant, warm, unhurried.
+  measure 399 {
+    meta @{ tempo: 60 }
+    vln1: $m2_s4b_vln1 $m2_s4b_vln1 b5:2..mf.legato.vib a5:4.mp.legato g5:2.mp.dim(72, 46).vib d5:2.p.legato |
+    vln2: $m2_s4b_vln2 $m2_s4b_vln2 d5:2.mp.legato c5:2.mp.legato b4:2.p.legato g4:2.p.dim(58, 36) |
+    vla:  $m2_s4b_vla  $m2_s4b_vla  g4:2.mp.legato f#4:2.p.legato d4:2.p.legato b3:2.pp.legato |
+    vc:   $m2_s4b_vc   $m2_s4b_vc   g2:2.mp.legato d3:2.p.legato g2:1.p.dim(60, 36) |
+    cb:   $m2_s4b_cb   $m2_s4b_cb   g1:1.p.legato g1:1.pp.dim(48, 28) |
+    fl:   $m2_s4b_fl   $m2_s4b_vln1 b5:2.mp.legato.vib a5:2.p.legato g5:1.p.dim(58, 30).vib |
+    ob:   $r4          $m2_s4b_fl   r:1 r:1 |
+    hn:   $m2_s4b_hn   $m2_s4b_hn   [g3 d4]:1.p.legato [g3 d4]:1.pp.dim(50, 26) |
+    harp: $m2_s4b_harp $m2_s4b_harp g2:8.p.ped d3:8 g3:8 b3:8 d4:8 g4:8 b4:8 d5:8 g2:4.pp.ped d3:4 g3:4 b3:4 |
+  }
+
+  %% Gentle descent into stillness.
+  measure 409 {
+    meta @{ tempo: 56 }
+    vln1: $m2_s4b_vln1 $m2_s5a_vln1 d5:2.p.legato.vib b4:2.pp.dim(48, 28) a4:2..pp.dim(44, 24).vib r:4 |
+    vln2: $m2_s4b_vln2 $m2_s5a_vln2 g4:2.pp.legato d4:2.pp.legato g4:2.pp.legato f#4:2.pp.dim(40, 22) |
+    vla:  $m2_s4b_vla  $m2_s5a_vla  b3:2.pp.legato g3:2.pp.legato c4:2.pp.legato d4:2.pp.dim(40, 22) |
+    vc:   $m2_s4b_vc   $m2_s5a_vc   g2:1.pp.legato d2:1.pp.dim(42, 24) |
+    cb:   $m2_s4b_cb   $m2_s5a_cb   g1:1.pp.legato d1:1.pp.dim(36, 20) |
+    hn:   $m2_s4b_hn   $r4          g3:1.pp.legato d3:1.pp.dim(40, 20) |
+    harp: $m2_s4b_harp $m2_s5a_harp g2:4.pp.ped d3:4 b3:4 d4:4 d2:4.pp.ped a2:4 d3:4 f#3:4 |
+  }
+
+  %% V. Adagio, morendo
+  %% The opening theme returns transformed into daylight, quiet and transparent.
+  measure 419 {
+    meta @{ tempo: 54 }
+    vln1: $m2_s5a_vln1 $m2_s5a_vln1 d5:2.p.legato.vib b4:2.pp.legato g4:1.pp.dim(48, 26).vib |
+    vln2: $m2_s5a_vln2 $m2_s5a_vln2 g4:2.pp.pizz d4:2.pp.pizz b4:2.pp.pizz g4:2.pp.pizz |
+    vla:  $m2_s5a_vla  $m2_s5a_vla  b3:2.pp.legato g3:2.pp.legato d4:1.pp.dim(44, 24) |
+    vc:   $m2_s5a_vc   $m2_s5a_vc   g2:1.pp.legato g2:1.pp.dim(44, 24) |
+    cb:   $m2_s5a_cb   $m2_s5a_cb   g1:1.pp.legato g1:1.pp.dim(38, 22) |
+    fl:   r:1 r:1 r:2 d6:4.pp.legato.vib b5:4.pp.dim(48, 30) r:1 r:1 r:1 r:2 d6:4.pp.legato.vib b5:4.pp.dim(48, 30) r:1 b5:2.pp.legato.vib g5:2.pp.dim(42, 22) g5:1.pp.dim(36, 18) |
+    harp: $m2_s5a_harp $m2_s5a_harp g2:4.pp.ped d3:4 g3:4 b3:4 g2:4.pp.ped d3:4 b3:4 g4:4 |
+  }
+
+  %% Flute and oboe daylight echoes over a warm G pedal.
+  measure 429 {
+    meta @{ tempo: 50 }
+    vln1: $m2_s5a_vln1 $m2_s5a_vln1 d5:2.pp.legato.vib b4:2.pp.dim(42, 24) |
+    vln2: $m2_s5a_vln2 $m2_s5a_vln2 g4:1.pp.legato |
+    vla:  $m2_s5a_vla  $m2_s5a_vla  d4:1.pp.legato |
+    vc:   $m2_s5a_vc   $m2_s5a_vc   g2:1.pp.legato |
+    cb:   $m2_s5a_cb   $m2_s5a_cb   g1:1.pp.legato |
+    ob:   $r4          r:2 b4:4.pp.legato.vib a4:4.pp.legato g4:2.pp.legato.vib e4:2.pp.dim(44, 24) d4:1.pp.dim(40, 20) r:1 r:1 |
+    harp: $m2_s5a_harp $m2_s5a_harp g2:4.pp.ped d3:4 g3:4 b3:4 |
+  }
+
+  %% One last shadow of night over the warm pedal, then dissolve into the room.
+  measure 438 {
+    meta @{ tempo: 46 }
+    vln1: $m2_s5a_vln1 c5:4.p.legato eb5:4..mp.legato.vib.pull(10ms) d5:8.p.legato c5:4.p.legato b4:2..p.legato.vib d5:4.pp.legato e5:2.p.legato.vib eb5:2.pp.dim(50, 30).vib.pull(10ms) d5:2.pp.legato.vib g5:2.pp.dim(46, 28).vib g5:1.pp.dim(34, 10).vib.fermata |
+    vln2: $m2_s5a_vln2 g4:2.pp.legato c5:2.p.legato g4:2.p.legato d4:2.pp.legato c5:2.pp.legato c5:2.pp.dim(44, 28) b4:2.pp.legato d5:2.pp.dim(42, 26) b4:1.pp.dim(30, 10).fermata |
+    vla:  $m2_s5a_vla  eb4:2.p.legato.vib g4:2.p.legato d4:2.p.legato b3:2.pp.legato g4:2.pp.legato g4:2.pp.dim(44, 28) g4:2.pp.legato b4:2.pp.dim(40, 24) d4:1.pp.dim(30, 10).fermata |
+    vc:   $m2_s5a_vc   g2:1.p.legato~ g2:1.p.legato~ g2:1.pp.legato~ g2:2.pp.legato d3:2.pp.dim(40, 24) [g2 d3]:1.pp.arp.dim(32, 10).fermata |
+    cb:   $m2_s5a_cb   g1:1.pp.legato~ g1:1.pp.legato~ g1:1.pp.legato~ g1:2.pp.legato d2:2.pp.dim(38, 22) g1:1.pp.dim(28, 10).fermata |
+    ob:   $r4          r:4 eb4:4..p.legato.vib d4:8.pp.legato c4:4.pp.dim(46, 28) r:1 r:1 r:1 r:1 |
+    cl:   $r4          r:1 r:1 e4:2.pp.legato eb4:2.pp.dim(44, 24) r:1 r:1 |
+    fl:   $r4          r:1 r:1 r:1 r:2 d5:2.pp.legato.vib g5:1.pp.dim(28, 10).vib.fermata |
+    hn:   $r4          g3:1.pp.legato~ g3:1.pp.dim(42, 24) r:1 r:1 [d3 g3]:1.pp.dim(30, 10).fermata |
+    harp: $m2_s5a_harp r:1 g2:8.pp.ped d3:8 g3:8 b3:8 d4:2.pp.ped r:1 g2:8.pp.ped d3:8 g3:8 b3:8 d4:8 g4:8 b4:8 d5:8 [g2 d3 g3 b3 d4 g4]:1.pp.arp.ped.fermata |
+  }
+
+  %% Quiet pause before the Scherzo snaps awake.
+  measure 447 {
+    meta @{ tempo: 60 }
+    vln1: $r2 |
+    vc:   $r2 |
+  }
+
+  %% =========================================================================
+  %% MOVEMENT III MATERIAL (Scherzo — Molto vivace, 4-bar cells)
+  %% =========================================================================
+
+  %% Scherzo sly pizzicato & bassoon opening (4 bars)
+  macro m3_a1_vln1 = { r:1 r:1 r:2 a4:8.p.stacc d5:8.stacc f5:4.mp.marc e5:8.mp.stacc d5:8.stacc c#5:4.stacc a4:4.mp.stacc r:4 }
+  macro m3_a1_vln2 = { r:4 d4:8.p.pizz f4:8.p.pizz r:4 a4:4.p.pizz r:4 g4:8.p.pizz bb4:8.p.pizz r:4 e4:4.p.pizz r:4 d4:4.p.pizz r:4 a4:4.p.pizz g4:4.p.stacc e4:4.p.stacc c#4:4.p.stacc r:4 }
+  macro m3_a1_vla  = { r:4 a3:4.p.pizz r:4 f3:4.p.pizz r:4 bb3:4.p.pizz r:4 g3:4.p.pizz r:4 f3:4.p.pizz r:4 d4:4.p.pizz bb3:4.p.stacc g3:4.p.stacc e3:4.p.stacc r:4 }
+  macro m3_a1_vc   = { d2:4.mp.pizz r:4 a2:4.p.pizz r:4 g2:4.mp.pizz r:4 a2:4.p.pizz r:4 d2:4.mp.pizz r:4 f2:4.p.pizz a2:4.p.pizz g2:4.mp.stacc e2:4.stacc a2:4.mp.marc r:4 }
+  macro m3_a1_cb   = { d1:4.mp.pizz r:4 a1:4.p.pizz r:4 g1:4.mp.pizz r:4 a1:4.p.pizz r:4 d1:4.mp.pizz r:4 f1:4.p.pizz r:4 g1:4.mp.stacc e1:4.stacc a1:4.mp.marc r:4 }
+  macro m3_a1_bsn  = { d3:8.mp.stacc e3:8.stacc f3:4.stacc a3:8.stacc g3:8.stacc f3:4.stacc e3:8.mp.stacc f3:8.stacc g3:4.stacc c#3:4.stacc a2:4.stacc d3:4.mp.stacc r:4 f3:4.stacc a3:4.stacc g2:4.mp.stacc e2:4.stacc a2:4.mp.marc r:4 }
+  macro m3_a1_cl   = { r:1 r:2 a4:8.p.stacc bb4:8.stacc g4:4.stacc f4:8.mp.stacc g4:8.stacc a4:4.stacc d5:8.stacc c5:8.stacc a4:4.stacc r:1 }
+  macro m3_a1_ob   = { r:1 r:1 r:1 r:2 (e5:8.mp f5:8 g5:8):3/2 e5:4.mf.stacc }
+  macro m3_a1_timp = { k:4.p.stacc r:4 r:4 mt:4.pp.stacc r:1 k:4.p.stacc r:4 r:4 mt:4.p.stacc r:2 mt:4.mp.marc mt:4.p.stacc }
+
+  %% Scherzo bouncing arco build (4 bars)
+  macro m3_a2_vln1 = { d5:8.mf.stacc e5:8.stacc f5:4.mf.marc a5:8.mf.stacc g5:8.stacc f5:4.mf.stacc g5:8.mf.stacc a5:8.stacc bb5:4.f.marc a5:8.mf.stacc g5:8.stacc e5:4.mf.stacc f5:8.f.stacc g5:8.stacc a5:4.f.marc (d5:8.f f5:8 a5:8):3/2 d6:4.ff.marc c#6:8.ff.stacc b5:8.f.stacc a5:4.f.marc g5:8.f.stacc f5:8.f.stacc e5:4.f.marc }
+  macro m3_a2_vln2 = { r:4 d4:4.mf.stacc r:4 a4:4.mf.stacc r:4 g4:4.mf.stacc r:4 g4:4.mf.stacc d5:4.mf.stacc f5:4.f.stacc a4:4.f.stacc d5:4.f.marc a5:4.f.marc g5:4.f.stacc e5:4.f.stacc c#5:4.f.marc }
+  macro m3_a2_vla  = { d4:8.mp.stacc e4:8.stacc f4:4.mp.stacc a3:4.mp.stacc d4:4.mp.stacc g4:8.mp.stacc a4:8.stacc bb4:4.mf.marc g4:4.mp.stacc e4:4.mp.stacc f4:4.mf.stacc a4:4.f.stacc f4:4.f.stacc a4:4.f.marc e4:4.f.marc g4:4.f.stacc e4:4.f.stacc c#4:4.f.marc }
+  macro m3_a2_vc   = { d2:4.mf.stacc a2:4.mp.stacc d3:4.mf.stacc a2:4.mp.stacc g2:4.mf.stacc d3:4.mp.stacc bb2:4.mf.stacc g2:4.mp.stacc d2:4.f.marc f2:4.f.stacc a2:4.f.stacc d3:4.f.marc a2:4.f.marc e2:4.f.stacc a2:4.f.marc g2:4.f.stacc }
+  macro m3_a2_cb   = { d1:4.mf.stacc r:4 d1:4.mf.stacc r:4 g1:4.mf.stacc r:4 bb1:4.mf.stacc r:4 d1:4.f.marc f1:4.f.stacc a1:4.f.stacc d2:4.f.marc a1:4.f.marc e1:4.f.stacc a1:4.f.marc g1:4.f.stacc }
+  macro m3_a2_fl   = { r:2 a5:8.mp.stacc g5:8.stacc f5:4.mf.stacc r:4 bb5:4.f.marc a5:8.mf.stacc g5:8.stacc e5:4.mf.stacc f5:8.f.stacc g5:8.stacc a5:4.f.marc r:4 d6:4.ff.marc c#6:4.ff.marc a5:4.f.stacc g5:4.f.stacc e5:4.f.marc }
+  macro m3_a2_hn   = { r:4 [d3 a3]:4.mp.stacc r:4 [d3 a3]:4.mp.stacc r:4 [g3 d4]:4.mf.stacc r:4 [g3 bb3]:4.mf.stacc [d3 a3]:4.f.marc r:4 [d3 a3 d4]:4.f.marc r:4 [a3 e4]:2.f.marc [a3 e4]:4.f.stacc r:4 }
+  macro m3_a2_timp = { r:1 r:1 k:4.f.marc r:4 mt:4.f.stacc k:4.f.marc mt:4.f.marc r:4 mt:4.f.marc k:4.f.stacc }
+
+  %% Full Scherzo Tutti with fierce off-beat brass (4 bars)
+  macro m3_b1_vln1 = { d5:8.ff.stacc a5:8.ff.stacc f6:4.ff.marc (e6:8.ff d6:8 c6:8):3/2 bb5:4.ff.marc a5:8.ff.stacc g5:8.f.stacc f5:4.ff.marc (g5:8.ff f5:8 e5:8):3/2 d5:4.ff.marc eb5:8.ff.stacc g5:8.ff.stacc bb5:4.ff.marc (eb6:8.ff d6:8 c6:8):3/2 bb5:4.ff.marc a5:4.ff.marc g5:4.ff.marc f5:4.ff.marc e5:4.ff.marc }
+  macro m3_b1_vln2 = { d5:4.ff.marc f5:4.ff.stacc a5:4.ff.marc g5:4.f.stacc f5:4.ff.marc d5:4.f.stacc e5:4.f.marc a4:4.f.stacc g4:4.ff.marc bb4:4.ff.stacc eb5:4.ff.marc g5:4.ff.stacc c#5:4.ff.marc e5:4.ff.marc d5:4.ff.marc c#5:4.ff.marc }
+  macro m3_b1_vla  = { d4:4.ff.marc r:8 a4:8.ff.marc f4:4.ff.stacc d4:4.f.stacc a4:4.ff.marc f4:4.f.stacc g4:4.f.marc f4:4.f.stacc eb4:4.ff.marc g4:4.f.stacc bb4:4.ff.marc eb4:4.f.stacc a4:4.ff.marc a4:4.ff.marc a4:4.ff.marc g4:4.ff.marc }
+  macro m3_b1_vc   = { d2:4.ff.marc a2:4.ff.stacc d3:4.ff.marc bb2:4.ff.stacc a2:4.ff.marc f2:4.f.stacc g2:4.f.marc d2:4.f.stacc eb2:4.ff.marc bb2:4.ff.stacc g2:4.ff.marc eb2:4.ff.stacc a2:4.ff.marc g2:4.ff.marc f2:4.ff.marc e2:4.ff.marc }
+  macro m3_b1_cb   = { d1:4.ff.marc r:4 d1:4.ff.marc bb1:4.ff.stacc a1:4.ff.marc f1:4.f.stacc g1:4.f.marc d1:4.f.stacc eb2:4.ff.marc r:4 g1:4.ff.marc eb1:4.ff.stacc a1:4.ff.marc g1:4.ff.marc f1:4.ff.marc e1:4.ff.marc }
+  macro m3_b1_fl   = { d6:8.ff.stacc a5:8.ff.stacc f6:4.ff.marc e6:4.ff.stacc bb5:4.ff.marc a5:4.ff.marc f5:4.f.stacc g5:4.f.stacc d5:4.ff.marc r:4 bb5:4.ff.marc eb6:4.ff.stacc bb5:4.ff.marc a5:4.ff.marc g5:4.ff.marc f5:4.ff.marc e5:4.ff.marc }
+  macro m3_b1_hn   = { r:4 [d3 a3 f4]:4.ff.marc r:4 [bb3 d4]:4.ff.marc r:4 [f3 d4]:4.ff.marc r:4 [g3 d4]:4.ff.marc [eb3 bb3 g4]:2.ff.marc [eb3 bb3 g4]:4.ff.stacc r:4 [a3 e4 a4]:2.ff.marc [a3 e4 g4]:2.ff.marc }
+  macro m3_b1_tpt  = { r:4 [d5 f5]:4.ff.marc r:4 [bb4 d5]:4.ff.marc r:4 [f5 a5]:4.ff.marc r:4 [e5 g5]:4.ff.marc [eb5 g5]:4.ff.marc r:4 [eb5 bb5]:4.ff.marc r:4 [a4 e5]:2.ff.marc [a4 c#5 e5]:2.ff.marc }
+  macro m3_b1_tbn  = { [d2 a2 d3]:4.ff.marc r:4 [d2 a2 f3]:4.ff.marc r:4 [a2 d3 f3]:4.ff.marc r:4 [g2 d3 bb3]:4.ff.marc r:4 [eb2 bb2 g3]:2.ff.marc [eb2 bb2 g3]:4.ff.stacc r:4 [a2 e3 a3]:2.ff.marc [a2 e3 c#4]:2.ff.marc }
+  macro m3_b1_timp = { k:4.ff.marc mt:8.ff k:8.ff k:4.ff.marc ht:4.ff.marc mt:4.ff.marc r:4 k:4.ff.marc k:4.ff.marc mt:4.ff.marc r:4 mt:4.ff.marc r:4 k:4.ff.marc r:4 k:2.ff.roll(8) }
+
+  %% Scherzo Chromatic Surge (4 bars)
+  macro m3_ch_vln1 = { g5:4.ff.marc bb5:4.ff.marc ab5:4.ff.marc c6:4.ff.marc b5:4.ff.marc d6:4.ff.marc c#6:4.ff.marc e6:4.ff.marc f6:4.ff.marc d6:4.ff.marc bb5:4.ff.marc g5:4.ff.marc e5:4.ff.marc g5:4.ff.marc a5:2.ff.trem.cresc(108, 124) }
+  macro m3_ch_vln2 = { d5:2.ff.trem eb5:2.ff.trem f5:2.ff.trem g5:2.ff.trem a5:2.ff.trem d5:2.ff.trem c#5:4.ff.marc e5:4.ff.marc g5:2.ff.trem.cresc(106, 124) }
+  macro m3_ch_vla  = { bb4:2.ff.trem c5:2.ff.trem d5:2.ff.trem e5:2.ff.trem f5:2.ff.trem bb4:2.ff.trem a4:2.ff.trem g4:2.ff.trem.cresc(106, 124) }
+  macro m3_ch_vc   = { bb1:4.ff.marc g2:4.ff.stacc c2:4.ff.marc ab2:4.ff.stacc d2:4.ff.marc b2:4.ff.stacc e2:4.ff.marc c#3:4.ff.stacc f2:4.ff.marc d2:4.ff.marc bb1:4.ff.marc g2:4.ff.marc a2:1.ff.trem.cresc(108, 124) }
+  macro m3_ch_cb   = { bb1:2.ff.marc c2:2.ff.marc d2:2.ff.marc e2:2.ff.marc f1:4.ff.marc d1:4.ff.marc bb1:4.ff.marc g1:4.ff.marc a1:1.ff.cresc(106, 124) }
+  macro m3_ch_hn   = { [g3 d4]:2.ff.marc [ab3 eb4]:2.ff.marc [b3 f4]:2.ff.marc [a3 e4]:2.ff.marc [f3 d4]:2.ff.marc [g3 d4]:2.ff.marc [a3 c#4 e4 a4]:1.ff.cresc(106, 124) }
+  macro m3_ch_tpt  = { r:1 [b4 f5]:2.ff.marc [c#5 e5]:2.ff.marc [f5 a5]:2.ff.marc [g5 bb5]:2.ff.marc [a4 c#5 e5]:2.ff.marc [a4 e5 a5]:2.ff.cresc(108, 124) }
+  macro m3_ch_tbn  = { [g2 d3 bb3]:2.ff.marc [ab2 eb3 c4]:2.ff.marc [b2 f3 d4]:2.ff.marc [a2 e3 c#4]:2.ff.marc [f2 d3 a3]:2.ff.marc [g2 d3 bb3]:2.ff.marc [a2 e3 c#4]:1.ff.cresc(106, 124) }
+  macro m3_ch_timp = { k:4.ff.marc r:4 mt:4.ff.marc r:4 k:4.ff.marc r:4 ht:4.ff.marc r:4 k:4.ff.marc r:4 mt:4.ff.marc r:4 k:1.ff.roll(16).cresc(104, 124) }
+
+  %% Scherzo Subito Piano Wind-down (4 bars)
+  macro m3_sp_vln1 = { d5:8.p.stacc e5:8.p.stacc f5:4.p.stacc a5:8.p.stacc g5:8.p.stacc f5:4.p.stacc e5:8.p.stacc d5:8.p.stacc c#5:4.p.stacc d5:8.p.stacc e5:8.p.stacc f5:4.p.stacc g5:4.p.stacc e5:4.p.stacc c#5:4.pp.stacc a4:4.pp.stacc d5:4.mp.marc r:4 r:2 }
+  macro m3_sp_vln2 = { r:4 d4:4.p.pizz r:4 a4:4.p.pizz r:4 g4:4.p.pizz r:4 f4:4.p.pizz bb4:4.p.pizz g4:4.p.pizz e4:4.pp.pizz r:4 d4:4.mp.pizz r:4 r:2 }
+  macro m3_sp_vla  = { r:4 f3:4.p.pizz r:4 d4:4.p.pizz r:4 e3:4.p.pizz r:4 d3:4.p.pizz g3:4.p.pizz e3:4.p.pizz c#3:4.pp.pizz r:4 f3:4.mp.pizz r:4 r:2 }
+  macro m3_sp_vc   = { d2:4.p.pizz r:4 a2:4.p.pizz r:4 g2:4.p.pizz a2:4.p.pizz d2:4.p.pizz r:4 g2:4.p.pizz e2:4.p.pizz a1:4.pp.pizz r:4 d2:4.mp.pizz r:4 r:2 }
+  macro m3_sp_cb   = { d1:4.p.pizz r:4 a1:4.p.pizz r:4 g1:4.p.pizz a1:4.p.pizz d1:4.p.pizz r:4 g1:4.p.pizz r:4 a1:4.pp.pizz r:4 d1:4.mp.pizz r:4 r:2 }
+  macro m3_sp_bsn  = { d3:4.p.stacc r:4 a2:4.p.stacc r:4 g2:4.p.stacc a2:4.p.stacc d2:4.p.stacc r:4 g2:4.p.stacc e2:4.p.stacc a2:4.pp.stacc r:4 d2:4.mp.stacc r:4 r:2 }
+
+  %% Trio cells (Bb Major, 4+4+4 bars)
+  macro m3_tr1_hn   = { f3:4.mp.legato d4:4..mf.legato.vib c4:8.mp.legato bb3:4.mp.legato c4:2.mp.legato.vib a3:4.p.legato f3:4.p.legato g3:4.mp.legato bb3:4.mp.legato eb4:4..mf.legato.vib d4:8.mp.legato c4:2.mp.dim(74, 48).vib bb3:4.p.legato a3:4.p.dim(58, 38) }
+  macro m3_tr1_vln2 = { d4:2.pp.legato f4:2.pp.legato c4:2.pp.legato a4:2.pp.legato eb4:2.pp.legato g4:2.pp.legato c4:2.pp.legato c4:2.pp.dim(48, 32) }
+  macro m3_tr1_vla  = { bb3:2.pp.legato d4:2.pp.legato a3:2.pp.legato f3:2.pp.legato bb3:2.pp.legato eb4:2.pp.legato a3:2.pp.legato f3:2.pp.dim(48, 32) }
+  macro m3_tr1_vc   = { bb2:4.p.pizz f2:4.p.pizz d2:4.p.pizz f2:4.p.pizz f2:4.p.pizz c2:4.p.pizz a2:4.p.pizz f2:4.p.pizz eb2:4.p.pizz bb2:4.p.pizz g2:4.p.pizz eb2:4.p.pizz f2:4.p.pizz c2:4.p.pizz f2:2.pp.pizz }
+  macro m3_tr1_cb   = { bb1:2.pp.pizz f1:2.pp.pizz f1:2.pp.pizz c2:2.pp.pizz eb2:2.pp.pizz bb1:2.pp.pizz f1:1.pp.pizz }
+  macro m3_tr1_harp = { bb2:8.p.ped f3:8 bb3:8 d4:8 f4:8 d4:8 bb3:8 f3:8 f2:8.p.ped c3:8 f3:8 a3:8 c4:8 a3:8 f3:8 c3:8 eb2:8.p.ped bb2:8 eb3:8 g3:8 bb3:8 g3:8 eb3:8 bb2:8 f2:8.p.ped c3:8 f3:8 a3:8 c4:4.p.ped r:4 }
+
+  macro m3_tr2_ob   = { f4:4.mp.legato d5:4..mf.legato.vib c5:8.mp.legato bb4:4.mp.legato g4:2.mp.legato.vib bb4:4.mp.legato g4:4.p.legato a4:4.mp.legato c5:4.mp.legato f5:4..mf.legato.vib eb5:8.mp.legato d5:2.mf.legato.vib c5:4.mp.legato bb4:4.mp.legato }
+  macro m3_tr2_fl   = { r:2 f5:4..mp.legato.vib d5:8.p.legato eb5:2.mp.legato.vib d5:4.p.legato bb4:4.p.legato c5:4.mp.legato f5:4.mp.legato a5:4..mf.legato.vib g5:8.mp.legato f5:2.mf.legato.vib eb5:4.mp.legato d5:4.mp.legato }
+  macro m3_tr2_vln1 = { r:2 bb4:2.pp.legato g4:2.p.legato bb4:2.p.legato c5:2.p.cresc(52, 78).legato a5:2.mf.legato.vib f5:2.mf.legato.vib d5:4.mp.legato f5:4.mf.cresc(80, 98).legato }
+  macro m3_tr2_vln2 = { d4:2.pp.legato f4:2.pp.legato eb4:2.p.legato g4:2.p.legato f4:2.p.cresc(50, 74).legato c5:2.mp.legato bb4:2.mp.legato f4:2.mp.cresc(70, 90).legato }
+  macro m3_tr2_vla  = { bb3:2.p.legato d4:2.p.legato bb3:2.p.legato eb4:2.p.legato c4:2.p.legato f4:2.mp.legato d4:2.mp.legato bb3:2.mp.cresc(68, 88).legato }
+  macro m3_tr2_vc   = { bb2:2.p.legato f2:2.p.legato g2:2.p.legato eb2:2.p.legato c2:2.p.legato f2:2.mp.legato bb2:2.mp.legato d3:2.mf.cresc(74, 96).legato }
+  macro m3_tr2_cb   = { bb1:2.pp.legato f1:2.pp.legato g1:2.pp.legato eb2:2.pp.legato c2:2.pp.legato f1:2.p.legato bb1:2.p.legato d2:2.mp.cresc(64, 88).legato }
+  macro m3_tr2_harp = { bb2:8.p.ped f3:8 bb3:8 d4:8 f4:8 d4:8 bb3:8 f3:8 g2:8.p.ped d3:8 g3:8 bb3:8 eb2:8 bb2:8 eb3:8 g3:8 c2:8.p.ped g2:8 c3:8 e3:8 f2:8 c3:8 f3:8 a3:8 bb2:8.mp.ped f3:8 bb3:8 d4:8 f4:8 bb4:8 d5:8 f5:8 }
+
+  macro m3_tr3_vln1 = { bb5:4..f.legato.vib a5:8.f.legato g5:4.f.legato f5:4.f.legato eb5:4.f.legato g5:4.f.legato c6:4..f.legato.vib bb5:8.f.legato a5:2.f.legato.vib.pull(8ms) g5:4.mf.legato f5:4.mf.legato d5:2..mf.dim(86, 56).vib c5:4.mp.legato }
+  macro m3_tr3_vln2 = { d5:2.f.legato.vib bb4:2.mf.legato bb4:2.f.legato eb5:2.f.legato.vib c5:2.f.legato a4:2.mf.legato bb4:2.mp.legato f4:2.p.dim(68, 46) }
+  macro m3_tr3_vla  = { f4:2.f.legato d4:2.mf.legato g4:2.f.legato c5:2.f.legato f4:2.f.legato c4:2.mf.legato f4:2.mp.legato d4:2.p.dim(68, 46) }
+  macro m3_tr3_vc   = { g2:4.f.legato d3:4.f.legato bb3:2.f.legato.vib eb2:4.f.legato bb2:4.f.legato g3:2.f.legato.vib f2:4.f.legato c3:4.f.legato a3:2.mf.dim(96, 72).vib bb2:2.mf.dim(84, 54).vib f2:2.p.dim(58, 38) }
+  macro m3_tr3_cb   = { g1:2.f.legato d2:2.mf.legato eb2:2.f.legato c2:2.f.legato f1:2.f.legato a1:2.mf.legato bb1:1.mp.dim(74, 42) }
+  macro m3_tr3_hn   = { [g3 d4]:2.f.legato.vib [bb3 f4]:2.mf.legato [eb3 bb3 g4]:1.f.legato.vib [f3 c4]:2.f.legato [f3 a3]:2.mf.dim(92, 68) [bb3 f4]:2.mp.dim(76, 44) r:2 }
+  macro m3_tr3_harp = { g2:8.f.ped d3:8 g3:8 bb3:8 d4:8 g4:8 bb4:8 d5:8 eb2:8.f.ped bb2:8 eb3:8 g3:8 c2:8 g2:8 c3:8 eb3:8 f2:8.mp.ped c3:8 f3:8 a3:8 c4:4.p.ped r:4 bb2:8.mp.ped f3:8 bb3:8 d4:8 f4:4.p.ped r:4 }
+
+  %% Presto Coda triplet sprint (4 bars)
+  macro m3_cd_vln1 = { (d5:8.ff e5:8 f5:8):3/2 (g5:8.ff a5:8 bb5:8):3/2 a5:4.ff.marc f5:4.ff.marc (g5:8.ff a5:8 bb5:8):3/2 (c6:8.ff bb5:8 a5:8):3/2 g5:4.ff.marc e5:4.ff.marc (d5:8.ff f5:8 a5:8):3/2 (d6:8.ff c6:8 bb5:8):3/2 (a5:8.ff g5:8 f5:8):3/2 (e5:8.ff d5:8 c#5:8):3/2 d6:4.ff.marc r:4 r:2 }
+  macro m3_cd_vln2 = { d5:4.ff.marc f5:4.ff.marc a5:4.ff.marc d5:4.ff.marc g5:4.ff.marc bb4:4.ff.marc e5:4.ff.marc c#5:4.ff.marc d5:4.ff.marc f5:4.ff.marc a5:4.ff.marc g5:4.ff.marc d5:4.ff.marc r:4 r:2 }
+  macro m3_cd_vla  = { a4:4.ff.marc d4:4.ff.marc f4:4.ff.marc a4:4.ff.marc g4:4.ff.marc bb4:4.ff.marc g4:4.ff.marc e4:4.ff.marc d4:4.ff.marc f4:4.ff.marc a4:4.ff.marc e4:4.ff.marc f4:4.ff.marc r:4 r:2 }
+  macro m3_cd_vc   = { d2:4.ff.marc a2:4.ff.marc d3:4.ff.marc a2:4.ff.marc g2:4.ff.marc bb2:4.ff.marc a2:4.ff.marc e2:4.ff.marc d2:4.ff.marc f2:4.ff.marc a2:4.ff.marc a1:4.ff.marc d2:4.ff.marc r:4 r:2 }
+  macro m3_cd_cb   = { d1:4.ff.marc a1:4.ff.marc d2:4.ff.marc a1:4.ff.marc g1:4.ff.marc bb1:4.ff.marc a1:4.ff.marc e1:4.ff.marc d1:4.ff.marc f1:4.ff.marc a1:4.ff.marc a1:4.ff.marc d1:4.ff.marc r:4 r:2 }
+  macro m3_cd_hn   = { [d3 a3 d4]:4.ff.marc r:4 [d3 a3 f4]:4.ff.marc r:4 [g3 d4]:4.ff.marc r:4 [a3 e4]:4.ff.marc r:4 [d3 a3 d4]:2.ff.marc [a3 e4 a4]:2.ff.marc [d3 a3 d4]:4.ff.marc r:4 r:2 }
+  macro m3_cd_tpt  = { [d5 f5]:4.ff.marc r:4 [d5 a5]:4.ff.marc r:4 [g4 bb4]:4.ff.marc r:4 [a4 e5]:4.ff.marc r:4 [d5 f5 a5]:2.ff.marc [c#5 e5 a5]:2.ff.marc [d5 f5 a5]:4.ff.marc r:4 r:2 }
+  macro m3_cd_tbn  = { [d2 a2 d3]:4.ff.marc r:4 [d2 a2 f3]:4.ff.marc r:4 [g2 d3 bb3]:4.ff.marc r:4 [a2 e3 c#4]:4.ff.marc r:4 [d2 a2 d3]:2.ff.marc [a2 e3 c#4]:2.ff.marc [d2 a2 d3]:4.ff.marc r:4 r:2 }
+  macro m3_cd_timp = { k:4.ff.marc mt:4.ff.marc k:4.ff.marc mt:4.ff.marc k:4.ff.marc r:4 mt:4.ff.marc mt:4.ff.marc k:4.ff.marc mt:4.ff.marc k:2.ff.roll(8) k:4.ff.marc r:4 r:2 }
+
+  %% =========================================================================
+  %% MOVEMENT III: SCHERZO — MOLTO VIVACE (Measures 449-748, ~9m 05s)
+  %% =========================================================================
+
+  %% Light on the feet, dry and sly; let the bassoon lead the dance.
+  measure 449 {
+    meta @{ tempo: 144 }
+    vln1: $m3_a1_vln1 $m3_a2_vln1 |
+    vln2: $m3_a1_vln2 $m3_a2_vln2 |
+    vla:  $m3_a1_vla  $m3_a2_vla |
+    vc:   $m3_a1_vc   $m3_a2_vc |
+    cb:   $m3_a1_cb   $m3_a2_cb |
+    fl:   $r4         $m3_a2_fl |
+    ob:   $m3_a1_ob   d5:8.mp.stacc e5:8.stacc f5:4.mp.marc r:2 r:1 f5:4.f.marc a5:4.f.stacc r:4 a5:4.f.marc a5:4.f.marc g5:4.f.stacc e5:4.f.stacc c#5:4.f.marc |
+    cl:   $m3_a1_cl   r:1 g4:4.mp.stacc bb4:4.mf.stacc g4:4.mp.stacc e4:4.mp.stacc r:1 e5:2.f.legato c#5:2.f.marc |
+    bsn:  $m3_a1_bsn  $m3_a2_vc |
+    hn:   $r4         $m3_a2_hn |
+    timp: $m3_a1_timp $m3_a2_timp |
+  }
+
+  %% Full Scherzo tutti — fierce off-beat brass, then subito piano mischief.
+  measure 457 {
+    meta @{ tempo: 148 }
+    vln1: $m3_b1_vln1 $m3_sp_vln1 |
+    vln2: $m3_b1_vln2 $m3_sp_vln2 |
+    vla:  $m3_b1_vla  $m3_sp_vla |
+    vc:   $m3_b1_vc   $m3_sp_vc |
+    cb:   $m3_b1_cb   $m3_sp_cb |
+    fl:   $m3_b1_fl   $r4 |
+    bsn:  $m3_b1_vc   $m3_sp_bsn |
+    hn:   $m3_b1_hn   $r4 |
+    tpt:  $m3_b1_tpt  $r4 |
+    tbn:  $m3_b1_tbn  $r4 |
+    timp: $m3_b1_timp $r4 |
+  }
+
+  %% Scherzo Exposition Repeat — brighter woodwinds and sharper trumpet stabs.
+  measure 465 {
+    meta @{ tempo: 146 }
+    vln1: $m3_a1_vln1 $m3_a2_vln1 $m3_b1_vln1 $m3_sp_vln1 |
+    vln2: $m3_a1_vln2 $m3_a2_vln2 $m3_b1_vln2 $m3_sp_vln2 |
+    vla:  $m3_a1_vla  $m3_a2_vla  $m3_b1_vla  $m3_sp_vla |
+    vc:   $m3_a1_vc   $m3_a2_vc   $m3_b1_vc   $m3_sp_vc |
+    cb:   $m3_a1_cb   $m3_a2_cb   $m3_b1_cb   $m3_sp_cb |
+    fl:   $r4         $m3_a2_fl   $m3_b1_fl   $r4 |
+    ob:   $m3_a1_ob   $r4         $m3_b1_vln2 $r4 |
+    cl:   $m3_a1_cl   $r4         $m3_b1_vln2 $r4 |
+    bsn:  $m3_a1_bsn  $m3_a2_vc   $m3_b1_vc   $m3_sp_bsn |
+    hn:   $r4         $m3_a2_hn   $m3_b1_hn   $r4 |
+    tpt:  $r8                     $m3_b1_tpt  $r4 |
+    tbn:  $r8                     $m3_b1_tbn  $r4 |
+    timp: $m3_a1_timp $m3_a2_timp $m3_b1_timp $r4 |
+  }
+
+  %% Syncopated episode in A minor and G minor.
+  measure 481 {
+    meta @{ tempo: 148 }
+    vln1: $m3_a2_vln1 $m3_b1_vln1 $m3_ch_vln1 $m3_b1_vln1 |
+    vln2: $m3_a2_vln2 $m3_b1_vln2 $m3_ch_vln2 $m3_b1_vln2 |
+    vla:  $m3_a2_vla  $m3_b1_vla  $m3_ch_vla  $m3_b1_vla |
+    vc:   $m3_a2_vc   $m3_b1_vc   $m3_ch_vc   $m3_b1_vc |
+    cb:   $m3_a2_cb   $m3_b1_cb   $m3_ch_cb   $m3_b1_cb |
+    fl:   $m3_a2_fl   $m3_b1_fl   $m3_ch_vln1 $m3_b1_fl |
+    hn:   $m3_a2_hn   $m3_b1_hn   $m3_ch_hn   $m3_b1_hn |
+    tpt:  $r4         $m3_b1_tpt  $m3_ch_tpt  $m3_b1_tpt |
+    tbn:  $r4         $m3_b1_tbn  $m3_ch_tbn  $m3_b1_tbn |
+    timp: $m3_a2_timp $m3_b1_timp $m3_ch_timp $m3_b1_timp |
+  }
+
+  %% Playful pizzicato drop before the Scherzo Development.
+  measure 497 {
+    meta @{ tempo: 142 }
+    vln1: $m3_sp_vln1 $m3_a1_vln1 |
+    vln2: $m3_sp_vln2 $m3_a1_vln2 |
+    vla:  $m3_sp_vla  $m3_a1_vla |
+    vc:   $m3_sp_vc   $m3_a1_vc |
+    cb:   $m3_sp_cb   $m3_a1_cb |
+    bsn:  $m3_sp_bsn  $m3_a1_bsn |
+    cl:   $r4         $m3_a1_cl |
+    ob:   $r4         $m3_a1_ob |
+    timp: $r4         $m3_a1_timp |
+  }
+
+  %% Scherzo Development — driving chromatic surges and timpani ostinato.
+  measure 505 {
+    meta @{ tempo: 150 }
+    vln1: $m3_ch_vln1 $m3_b1_vln1 $m3_ch_vln1 $m3_cd_vln1 |
+    vln2: $m3_ch_vln2 $m3_b1_vln2 $m3_ch_vln2 $m3_cd_vln2 |
+    vla:  $m3_ch_vla  $m3_b1_vla  $m3_ch_vla  $m3_cd_vla |
+    vc:   $m3_ch_vc   $m3_b1_vc   $m3_ch_vc   $m3_cd_vc |
+    cb:   $m3_ch_cb   $m3_b1_cb   $m3_ch_cb   $m3_cd_cb |
+    fl:   $m3_ch_vln1 $m3_b1_fl   $m3_ch_vln1 $m3_cd_vln1 |
+    hn:   $m3_ch_hn   $m3_b1_hn   $m3_ch_hn   $m3_cd_hn |
+    tpt:  $m3_ch_tpt  $m3_b1_tpt  $m3_ch_tpt  $m3_cd_tpt |
+    tbn:  $m3_ch_tbn  $m3_b1_tbn  $m3_ch_tbn  $m3_cd_tbn |
+    timp: $m3_ch_timp $m3_b1_timp $m3_ch_timp $m3_cd_timp |
+  }
+
+  measure 521 {
+    meta @{ tempo: 150 }
+    vln1: $m3_a2_vln1 $m3_ch_vln1 $m3_b1_vln1 $m3_a2_vln1 |
+    vln2: $m3_a2_vln2 $m3_ch_vln2 $m3_b1_vln2 $m3_a2_vln2 |
+    vla:  $m3_a2_vla  $m3_ch_vla  $m3_b1_vla  $m3_a2_vla |
+    vc:   $m3_a2_vc   $m3_ch_vc   $m3_b1_vc   $m3_a2_vc |
+    cb:   $m3_a2_cb   $m3_ch_cb   $m3_b1_cb   $m3_a2_cb |
+    fl:   $m3_a2_fl   $m3_ch_vln1 $m3_b1_fl   $m3_a2_fl |
+    hn:   $m3_a2_hn   $m3_ch_hn   $m3_b1_hn   $m3_a2_hn |
+    tpt:  $r4         $m3_ch_tpt  $m3_b1_tpt  $r4 |
+    tbn:  $r4         $m3_ch_tbn  $m3_b1_tbn  $r4 |
+    timp: $m3_a2_timp $m3_ch_timp $m3_b1_timp $m3_a2_timp |
+  }
+
+  %% Scherzo reprise winding gently down to the Bb major Trio.
+  measure 537 {
+    meta @{ tempo: 142 }
+    vln1: $m3_a1_vln1 $m3_a2_vln1 $m3_b1_vln1 $m3_sp_vln1 |
+    vln2: $m3_a1_vln2 $m3_a2_vln2 $m3_b1_vln2 $m3_sp_vln2 |
+    vla:  $m3_a1_vla  $m3_a2_vla  $m3_b1_vla  $m3_sp_vla |
+    vc:   $m3_a1_vc   $m3_a2_vc   $m3_b1_vc   $m3_sp_vc |
+    cb:   $m3_a1_cb   $m3_a2_cb   $m3_b1_cb   $m3_sp_cb |
+    bsn:  $m3_a1_bsn  $m3_a2_vc   $m3_b1_vc   $m3_sp_bsn |
+    hn:   $r4         $m3_a2_hn   $m3_b1_hn   $r4 |
+    tpt:  $r8                     $m3_b1_tpt  $r4 |
+    tbn:  $r8                     $m3_b1_tbn  $r4 |
+    harp: $r8 $r4 r:1 r:1 r:1 r:2 f2:8.pp.ped bb2:8 d3:8 f3:8 |
+    timp: $m3_a1_timp $m3_a2_timp $m3_b1_timp $r4 |
+  }
+
+  %% Trio I — Un poco meno mosso, grazioso (Bb Major)
+  %% Warm, open, and rustic; solo horn leads over harp and pizzicato strings.
+  measure 553 {
+    meta @{ tempo: 110 }
+    hn:   $m3_tr1_hn   $m3_tr1_hn   $r4          $m3_tr3_hn |
+    ob:   $r4          $r4          $m3_tr2_ob   $r4 |
+    fl:   $r8                       $m3_tr2_fl   $m3_tr3_vln1 |
+    vln1: $r8                       $m3_tr2_vln1 $m3_tr3_vln1 |
+    vln2: $m3_tr1_vln2 $m3_tr1_vln2 $m3_tr2_vln2 $m3_tr3_vln2 |
+    vla:  $m3_tr1_vla  $m3_tr1_vla  $m3_tr2_vla  $m3_tr3_vla |
+    vc:   $m3_tr1_vc   $m3_tr1_vc   $m3_tr2_vc   $m3_tr3_vc |
+    cb:   $m3_tr1_cb   $m3_tr1_cb   $m3_tr2_cb   $m3_tr3_cb |
+    bsn:  bb2:2.pp.legato f2:2.pp.legato f2:2.pp.legato c2:2.pp.legato eb2:2.pp.legato bb1:2.pp.legato f2:1.pp.legato bb2:2.pp.legato f2:2.pp.legato f2:2.pp.legato c2:2.pp.legato eb2:2.pp.legato bb1:2.pp.legato f2:1.pp.legato $r4 g2:2.mf.legato d3:2.mf.legato eb2:2.mf.legato c2:2.mf.legato f2:2.mf.legato a2:2.mp.legato bb2:1.mp.dim(72, 40) |
+    harp: $m3_tr1_harp $m3_tr1_harp $m3_tr2_harp $m3_tr3_harp |
+  }
+
+  %% Radiant Trio apex — lush, glowing, unhurried.
+  measure 569 {
+    meta @{ tempo: 112 }
+    vln1: $m3_tr3_vln1 $m3_tr2_vln1 $m3_tr3_vln1 $m3_tr3_vln1 |
+    vln2: $m3_tr3_vln2 $m3_tr2_vln2 $m3_tr3_vln2 $m3_tr3_vln2 |
+    vla:  $m3_tr3_vla  $m3_tr2_vla  $m3_tr3_vla  $m3_tr3_vla |
+    vc:   $m3_tr3_vc   $m3_tr2_vc   $m3_tr3_vc   $m3_tr3_vc |
+    cb:   $m3_tr3_cb   $m3_tr2_cb   $m3_tr3_cb   $m3_tr3_cb |
+    fl:   $m3_tr3_vln1 $m3_tr2_fl   $m3_tr3_vln1 $m3_tr3_vln1 |
+    ob:   $r4          $m3_tr2_ob   $r4          $m3_tr2_ob |
+    hn:   $m3_tr3_hn   $m3_tr1_hn   $m3_tr3_hn   $m3_tr3_hn |
+    harp: $m3_tr3_harp $m3_tr2_harp $m3_tr3_harp $m3_tr3_harp |
+    timp: $r8          r:1 r:1 k:1.pp.roll(8).cresc(36, 72) k:4.mp.stacc r:4 r:2 $r4 |
+  }
+
+  %% Trio second half — gentle G minor shadow and warm woodwind conversation.
+  measure 585 {
+    meta @{ tempo: 108 }
+    ob:   $m3_tr2_ob   $m3_tr2_ob   $r4          $m3_tr2_ob |
+    fl:   $m3_tr2_fl   $r4          $m3_tr2_fl   $m3_tr2_fl |
+    hn:   $r4          $m3_tr1_hn   $m3_tr1_hn   $m3_tr3_hn |
+    vln1: $m3_tr2_vln1 $r4          $m3_tr2_vln1 $m3_tr3_vln1 |
+    vln2: $m3_tr2_vln2 $m3_tr1_vln2 $m3_tr2_vln2 $m3_tr3_vln2 |
+    vla:  $m3_tr2_vla  $m3_tr1_vla  $m3_tr2_vla  $m3_tr3_vla |
+    vc:   $m3_tr2_vc   $m3_tr1_vc   $m3_tr2_vc   $m3_tr3_vc |
+    cb:   $m3_tr2_cb   $m3_tr1_cb   $m3_tr2_cb   $m3_tr3_cb |
+    harp: $m3_tr2_harp $m3_tr1_harp $m3_tr2_harp $m3_tr3_harp |
+  }
+
+  %% Daylight cools; the Scherzo sneaks back underneath on the dominant A.
+  measure 601 {
+    meta @{ tempo: 110 }
+    hn:   $m3_tr1_hn   $m3_tr3_hn   $r4 [a3 e4]:1.pp.legato [a3 e4]:1.p.legato [a3 e4]:1.mp.cresc(60, 96) [a3 e4]:1.f.cresc(92, 118) |
+    vln1: $r4          $m3_tr3_vln1 $r4 r:1 r:1 r:1 r:4 a4:8.mp.cresc(68, 108) c#5:8.f e5:8.f g5:8.ff a5:4.ff.marc |
+    vln2: $m3_tr1_vln2 $m3_tr3_vln2 g4:2.pp.legato f4:2.pp.legato e4:2.pp.legato c#4:2.pp.legato r:4 a4:8.p.stacc g4:8.stacc f4:4.p.stacc e4:4.p.stacc e4:8.mp.cresc(64, 104) g4:8.f a4:8.f c#5:8.f e5:4.ff.marc g5:4.ff.marc $m3_a1_vln2 |
+    vla:  $m3_tr1_vla  $m3_tr3_vla  d4:2.pp.legato d4:2.pp.legato bb3:2.pp.legato a3:2.pp.legato a3:8.p.stacc b3:8.stacc c#4:4.p.stacc e4:4.mp.stacc g4:4.mp.stacc a4:2.mp.trem.cresc(68, 108) g4:2.ff.trem $m3_a1_vla |
+    vc:   $m3_tr1_vc   $m3_tr3_vc   g2:2.p.legato f2:2.p.legato e2:4.p.pizz r:4 a1:4.p.pizz r:4 a2:4.p.stacc e2:4.p.stacc a2:4.mp.stacc g2:4.mp.stacc a2:4.mf.cresc(78, 112) e2:4.f a2:4.ff.marc g2:4.ff.marc $m3_a1_vc |
+    cb:   $m3_tr1_cb   $m3_tr3_cb   g1:2.pp.legato f1:2.pp.legato e1:4.pp.pizz r:4 a1:4.pp.pizz r:4 a1:4.p.stacc r:4 a1:4.mp.stacc r:4 a1:1.mf.cresc(78, 114) $m3_a1_cb |
+    ob:   $r8                       bb4:2.p.legato.vib a4:2.p.dim(60, 40) g4:2.p.dim(56, 36).vib e4:2.pp.dim(44, 26) r:1 r:1 $r4 |
+    harp: $m3_tr1_harp $m3_tr3_harp $r8 |
+    timp: $r8                       r:1 r:2 k:4.pp.stacc r:4 k:4.p.stacc r:4 k:4.mp.stacc k:4.mp.stacc k:1.mp.roll(8).cresc(62, 116) k:4.mp.stacc r:4 k:4.f.stacc r:4 k:1.f.roll(8).cresc(80, 118) k:1.ff.roll(16).cresc(96, 124) |
+  }
+
+  %% Scherzo Da Capo — tighter and fiercer.
+  measure 617 {
+    meta @{ tempo: 148 }
+    vln1: $m3_b1_vln1 $m3_a2_vln1 $m3_b1_vln1 $m3_ch_vln1 |
+    vln2: $m3_b1_vln2 $m3_a2_vln2 $m3_b1_vln2 $m3_ch_vln2 |
+    vla:  $m3_b1_vla  $m3_a2_vla  $m3_b1_vla  $m3_ch_vla |
+    vc:   $m3_b1_vc   $m3_a2_vc   $m3_b1_vc   $m3_ch_vc |
+    cb:   $m3_b1_cb   $m3_a2_cb   $m3_b1_cb   $m3_ch_cb |
+    fl:   $m3_b1_fl   $m3_a2_fl   $m3_b1_fl   $m3_ch_vln1 |
+    hn:   $m3_b1_hn   $m3_a2_hn   $m3_b1_hn   $m3_ch_hn |
+    tpt:  $m3_b1_tpt  $r4         $m3_b1_tpt  $m3_ch_tpt |
+    tbn:  $m3_b1_tbn  $r4         $m3_b1_tbn  $m3_ch_tbn |
+    timp: $m3_b1_timp $m3_a2_timp $m3_b1_timp $m3_ch_timp |
+  }
+
+  measure 633 {
+    meta @{ tempo: 150 }
+    vln1: $m3_b1_vln1 $m3_ch_vln1 $m3_b1_vln1 $m3_cd_vln1 |
+    vln2: $m3_b1_vln2 $m3_ch_vln2 $m3_b1_vln2 $m3_cd_vln2 |
+    vla:  $m3_b1_vla  $m3_ch_vla  $m3_b1_vla  $m3_cd_vla |
+    vc:   $m3_b1_vc   $m3_ch_vc   $m3_b1_vc   $m3_cd_vc |
+    cb:   $m3_b1_cb   $m3_ch_cb   $m3_b1_cb   $m3_cd_cb |
+    fl:   $m3_b1_fl   $m3_ch_vln1 $m3_b1_fl   $m3_cd_vln1 |
+    hn:   $m3_b1_hn   $m3_ch_hn   $m3_b1_hn   $m3_cd_hn |
+    tpt:  $m3_b1_tpt  $m3_ch_tpt  $m3_b1_tpt  $m3_cd_tpt |
+    tbn:  $m3_b1_tbn  $m3_ch_tbn  $m3_b1_tbn  $m3_cd_tbn |
+    timp: $m3_b1_timp $m3_ch_timp $m3_b1_timp $m3_cd_timp |
+  }
+
+  measure 649 {
+    meta @{ tempo: 142 }
+    vln1: $m3_a1_vln1 $m3_a2_vln1 $m3_sp_vln1 $m3_sp_vln1 |
+    vln2: $m3_a1_vln2 $m3_a2_vln2 $m3_sp_vln2 $m3_sp_vln2 |
+    vla:  $m3_a1_vla  $m3_a2_vla  $m3_sp_vla  $m3_sp_vla |
+    vc:   $m3_a1_vc   $m3_a2_vc   $m3_sp_vc   $m3_sp_vc |
+    cb:   $m3_a1_cb   $m3_a2_cb   $m3_sp_cb   $m3_sp_cb |
+    bsn:  $m3_a1_bsn  $m3_a2_vc   $m3_sp_bsn  $m3_sp_bsn |
+    timp: $m3_a1_timp $m3_a2_timp $r8 |
+  }
+
+  %% Trio II — Pastoral reminiscence in F major / Bb major.
+  measure 665 {
+    meta @{ tempo: 108 }
+    hn:   $m3_tr1_hn   $r4          $m3_tr1_hn   $m3_tr3_hn |
+    ob:   $r4          $m3_tr2_ob   $r4          $m3_tr2_ob |
+    fl:   $r4          $m3_tr2_fl   $r4          $m3_tr3_vln1 |
+    vln1: $r4          $m3_tr2_vln1 $r4          $m3_tr3_vln1 |
+    vln2: $m3_tr1_vln2 $m3_tr2_vln2 $m3_tr1_vln2 $m3_tr3_vln2 |
+    vla:  $m3_tr1_vla  $m3_tr2_vla  $m3_tr1_vla  $m3_tr3_vla |
+    vc:   $m3_tr1_vc   $m3_tr2_vc   $m3_tr1_vc   $m3_tr3_vc |
+    cb:   $m3_tr1_cb   $m3_tr2_cb   $m3_tr1_cb   $m3_tr3_cb |
+    harp: $m3_tr1_harp $m3_tr2_harp $m3_tr1_harp $m3_tr3_harp |
+  }
+
+  %% Interrupted darkly by low timpani and chromatic cellos; accelerate into the final sprint.
+  measure 681 {
+    meta @{ tempo: 120 }
+    vln1: $m3_tr3_vln1 $m3_a1_vln1 $m3_a2_vln1 $m3_ch_vln1 |
+    vln2: $m3_tr3_vln2 $m3_a1_vln2 $m3_a2_vln2 $m3_ch_vln2 |
+    vla:  $m3_tr3_vla  $m3_a1_vla  $m3_a2_vla  $m3_ch_vla |
+    vc:   $m3_tr3_vc   $m3_a1_vc   $m3_a2_vc   $m3_ch_vc |
+    cb:   $m3_tr3_cb   $m3_a1_cb   $m3_a2_cb   $m3_ch_cb |
+    hn:   $m3_tr3_hn   $r4         $m3_a2_hn   $m3_ch_hn |
+    tpt:  $r8                      $r4         $m3_ch_tpt |
+    tbn:  $r8                      $r4         $m3_ch_tbn |
+    timp: $r4          $m3_a1_timp $m3_a2_timp $m3_ch_timp |
+  }
+
+  %% Final Scherzo Surge.
+  measure 697 {
+    meta @{ tempo: 152 }
+    vln1: $m3_b1_vln1 $m3_ch_vln1 $m3_b1_vln1 $m3_ch_vln1 |
+    vln2: $m3_b1_vln2 $m3_ch_vln2 $m3_b1_vln2 $m3_ch_vln2 |
+    vla:  $m3_b1_vla  $m3_ch_vla  $m3_b1_vla  $m3_ch_vla |
+    vc:   $m3_b1_vc   $m3_ch_vc   $m3_b1_vc   $m3_ch_vc |
+    cb:   $m3_b1_cb   $m3_ch_cb   $m3_b1_cb   $m3_ch_cb |
+    fl:   $m3_b1_fl   $m3_ch_vln1 $m3_b1_fl   $m3_ch_vln1 |
+    hn:   $m3_b1_hn   $m3_ch_hn   $m3_b1_hn   $m3_ch_hn |
+    tpt:  $m3_b1_tpt  $m3_ch_tpt  $m3_b1_tpt  $m3_ch_tpt |
+    tbn:  $m3_b1_tbn  $m3_ch_tbn  $m3_b1_tbn  $m3_ch_tbn |
+    timp: $m3_b1_timp $m3_ch_timp $m3_b1_timp $m3_ch_timp |
+  }
+
+  %% Coda — Presto triplet sprint.
+  measure 713 {
+    meta @{ tempo: 158 }
+    vln1: $m3_cd_vln1 $m3_b1_vln1 $m3_ch_vln1 $m3_cd_vln1 |
+    vln2: $m3_cd_vln2 $m3_b1_vln2 $m3_ch_vln2 $m3_cd_vln2 |
+    vla:  $m3_cd_vla  $m3_b1_vla  $m3_ch_vla  $m3_cd_vla |
+    vc:   $m3_cd_vc   $m3_b1_vc   $m3_ch_vc   $m3_cd_vc |
+    cb:   $m3_cd_cb   $m3_b1_cb   $m3_ch_cb   $m3_cd_cb |
+    fl:   $m3_cd_vln1 $m3_b1_fl   $m3_ch_vln1 $m3_cd_vln1 |
+    hn:   $m3_cd_hn   $m3_b1_hn   $m3_ch_hn   $m3_cd_hn |
+    tpt:  $m3_cd_tpt  $m3_b1_tpt  $m3_ch_tpt  $m3_cd_tpt |
+    tbn:  $m3_cd_tbn  $m3_b1_tbn  $m3_ch_tbn  $m3_cd_tbn |
+    timp: $m3_cd_timp $m3_b1_timp $m3_ch_timp $m3_cd_timp |
+  }
+
+  %% Subito pianissimo — one quick wink in the shadows before the final slam.
+  measure 729 {
+    meta @{ tempo: 154 }
+    vln1: $m3_sp_vln1 $m3_sp_vln1 d5:8.pp.pizz e5:8.pp.pizz f5:4.pp.pizz a5:8.pp.pizz g5:8.pp.pizz f5:4.pp.pizz e5:8.pp.pizz d5:8.pp.pizz c#5:4.p.pizz d5:8.mp.stacc e5:8.f.stacc f5:8.ff.stacc g5:8.ff.stacc a5:4.ff.marc f6:4.ff.marc d6:4.ff.marc a5:4.ff.marc d6:4.ff.marc a5:4.ff.marc f5:4.ff.marc d5:4.ff.marc |
+    vln2: $m3_sp_vln2 $m3_sp_vln2 r:4 d4:4.pp.pizz r:4 a4:4.pp.pizz r:4 g4:4.p.pizz a4:4.mf.stacc c#5:4.ff.stacc f5:4.ff.marc a5:4.ff.marc f5:4.ff.marc d5:4.ff.marc f5:4.ff.marc d5:4.ff.marc a4:4.ff.marc f4:4.ff.marc |
+    vla:  $m3_sp_vla  $m3_sp_vla  r:4 f3:4.pp.pizz r:4 d4:4.pp.pizz r:4 e3:4.p.pizz a3:4.mf.stacc g4:4.ff.stacc d5:4.ff.marc a4:4.ff.marc f4:4.ff.marc d4:4.ff.marc d5:4.ff.marc a4:4.ff.marc f4:4.ff.marc d4:4.ff.marc |
+    vc:   $m3_sp_vc   $m3_sp_vc   d2:4.pp.pizz r:4 a2:4.pp.pizz r:4 g2:4.p.pizz a2:4.mp.pizz a2:4.f.marc a2:4.ff.marc d2:4.ff.marc a2:4.ff.marc d3:4.ff.marc a2:4.ff.marc d2:4.ff.marc a2:4.ff.marc d3:4.ff.marc a2:4.ff.marc |
+    cb:   $m3_sp_cb   $m3_sp_cb   d1:4.pp.pizz r:4 a1:4.pp.pizz r:4 g1:4.p.pizz a1:4.mp.pizz a1:4.f.marc a1:4.ff.marc d1:4.ff.marc a1:4.ff.marc d2:4.ff.marc a1:4.ff.marc d1:4.ff.marc a1:4.ff.marc d2:4.ff.marc a1:4.ff.marc |
+    bsn:  $m3_sp_bsn  $m3_sp_bsn  d3:8.pp.stacc e3:8.pp.stacc f3:4.pp.stacc a3:8.pp.stacc g3:8.pp.stacc f3:4.pp.stacc g2:4.p.stacc a2:4.mp.stacc a2:4.f.marc a2:4.ff.marc d2:4.ff.marc a2:4.ff.marc d3:4.ff.marc a2:4.ff.marc d2:4.ff.marc a2:4.ff.marc d3:4.ff.marc a2:4.ff.marc |
+    timp: $r8                     r:1 r:2 mt:4.f.marc mt:4.ff.marc k:4.ff.marc mt:4.ff.marc k:4.ff.marc mt:4.ff.marc k:4.ff.marc mt:4.ff.marc k:2.ff.roll(8) |
+  }
+
+  %% Sharp, decisive tutti blows to shut the Scherzo.
+  measure 741 {
+    meta @{ tempo: 160 }
+    vln1: $m3_cd_vln1 a5:4.ff.marc f6:4.ff.marc d6:4.ff.marc a5:4.ff.marc d6:4.ff.marc a5:4.ff.marc f5:4.ff.marc a5:4.ff.marc d6:4.ff.marc r:4 d6:4.ff.stacc r:4 d6:4.ff.marc r:4 r:2 |
+    vln2: $m3_cd_vln2 f5:4.ff.marc a5:4.ff.marc f5:4.ff.marc d5:4.ff.marc [d5 f5]:4.ff.marc r:4 [d5 f5]:4.ff.marc r:4 [d5 f5]:4.ff.marc r:4 [d5 f5]:4.ff.stacc r:4 [d5 f5]:4.ff.marc r:4 r:2 |
+    vla:  $m3_cd_vla  d5:4.ff.marc a4:4.ff.marc f4:4.ff.marc d4:4.ff.marc [a4 d5]:4.ff.marc r:4 [a4 d5]:4.ff.marc r:4 [a4 d5]:4.ff.marc r:4 [a4 d5]:4.ff.stacc r:4 [a4 d5]:4.ff.marc r:4 r:2 |
+    vc:   $m3_cd_vc   d2:4.ff.marc a2:4.ff.marc d3:4.ff.marc a2:4.ff.marc [d2 a2 d3]:4.ff.marc r:4 [d2 a2 d3]:4.ff.marc r:4 [d2 a2 d3]:4.ff.marc r:4 [d2 a2 d3]:4.ff.stacc r:4 [d2 a2 d3]:4.ff.marc r:4 r:2 |
+    cb:   $m3_cd_cb   d1:4.ff.marc a1:4.ff.marc d2:4.ff.marc a1:4.ff.marc d1:4.ff.marc r:4 d1:4.ff.marc r:4 d1:4.ff.marc r:4 d1:4.ff.stacc r:4 d1:4.ff.marc r:4 r:2 |
+    fl:   $m3_cd_vln1 a5:4.ff.marc f6:4.ff.marc d6:4.ff.marc a5:4.ff.marc d6:4.ff.marc r:4 d6:4.ff.marc r:4 d6:4.ff.marc r:4 d6:4.ff.stacc r:4 d6:4.ff.marc r:4 r:2 |
+    hn:   $m3_cd_hn   [d3 a3 d4]:4.ff.marc [d3 a3 f4]:4.ff.marc [d3 a3 d4]:4.ff.marc [a3 e4]:4.ff.marc [d3 a3 d4]:4.ff.marc r:4 [d3 a3 d4]:4.ff.marc r:4 [d3 a3 d4]:4.ff.marc r:4 [d3 a3 d4]:4.ff.stacc r:4 [d3 a3 d4]:4.ff.marc r:4 r:2 |
+    tpt:  $m3_cd_tpt  [d5 a5]:4.ff.marc [f5 a5]:4.ff.marc [d5 f5]:4.ff.marc [a4 e5]:4.ff.marc [d5 f5 a5]:4.ff.marc r:4 [d5 f5 a5]:4.ff.marc r:4 [d5 f5 a5]:4.ff.marc r:4 [d5 f5 a5]:4.ff.stacc r:4 [d5 f5 a5]:4.ff.marc r:4 r:2 |
+    tbn:  $m3_cd_tbn  [d2 a2 d3]:4.ff.marc [d2 a2 f3]:4.ff.marc [d2 a2 d3]:4.ff.marc [a2 e3]:4.ff.marc [d2 a2 d3]:4.ff.marc r:4 [d2 a2 d3]:4.ff.marc r:4 [d2 a2 d3]:4.ff.marc r:4 [d2 a2 d3]:4.ff.stacc r:4 [d2 a2 d3]:4.ff.marc r:4 r:2 |
+    tba:  d1:4.ff.marc r:4 d1:4.ff.marc r:4 g1:4.ff.marc r:4 a1:4.ff.marc r:4 d1:2.ff.marc a1:2.ff.marc d1:4.ff.marc r:4 r:2 d1:4.ff.marc a1:4.ff.marc d1:4.ff.marc a1:4.ff.marc d1:4.ff.marc r:4 d1:4.ff.marc r:4 d1:4.ff.marc r:4 d1:4.ff.stacc r:4 d1:4.ff.marc r:4 r:2 |
+    harp: $r4         [d2 a2 d3 f3 a3 d4 f4 a4]:2.ff.arp.ped [a2 e3 a3 c#4 e4 a4]:2.ff.arp.ped [d2 a2 d3 f3 a3 d4 f4 a4]:1.ff.arp.ped r:1 r:1 |
+    timp: $m3_cd_timp k:4.ff.marc mt:4.ff.marc k:4.ff.marc mt:4.ff.marc k:4.ff.marc r:4 k:4.ff.marc r:4 k:4.ff.marc r:4 k:4.ff.stacc r:4 k:4.ff.marc r:4 r:2 |
+  }
+
+  %% Deep breath in the hall before the Finale begins.
+  measure 749 {
+    meta @{ tempo: 60 }
+    vln1: $r2 |
+    vc:   $r2 |
+  }
+
+  %% =========================================================================
+  %% MOVEMENT IV MATERIAL (Finale — D Minor -> D Major, 4-bar cells)
+  %% =========================================================================
+
+  %% Finale Theme 1 — Heroic striding D Major (brightened rising sixth A -> F# -> E -> D)
+  macro m4_t1a_vln1 = { a4:4.ff.marc f#5:4..ff.legato.vib e5:8.f.legato d5:4.f.legato e5:4.f.legato f#5:4.f.legato a5:2.ff.legato.vib b5:4.ff.marc a5:8.f.legato g5:8.f.legato f#5:4.f.legato d5:4.f.legato e5:4.f.legato f#5:4.f.legato e5:2.ff.legato.vib }
+  macro m4_t1a_vln2 = { d4:4.f.marc a4:4.f.stacc d5:4.f.stacc a4:4.f.stacc c#5:4.f.stacc d5:4.f.stacc e5:2.f.trem d5:4.f.marc b4:4.f.stacc a4:4.f.stacc f#4:4.f.stacc a4:4.f.stacc c#5:4.f.stacc c#5:2.f.trem }
+  macro m4_t1a_vla  = { f#4:4.f.marc d4:4.f.stacc a4:4.f.stacc f#4:4.f.stacc g4:4.f.stacc a4:4.f.stacc a4:2.f.trem g4:4.f.marc d4:4.f.stacc d4:4.f.stacc a3:4.f.stacc c#4:4.f.stacc e4:4.f.stacc a4:2.f.trem }
+  macro m4_t1a_vc   = { d2:4.ff.marc a2:4.f.stacc d3:4.f.marc a2:4.f.stacc e2:4.f.marc d2:4.f.stacc c#2:4.f.marc a1:4.f.stacc g1:4.ff.marc b1:4.f.stacc d2:4.f.marc f#2:4.f.stacc a2:4.ff.marc e2:4.f.stacc a2:4.ff.marc g2:4.f.stacc }
+  macro m4_t1a_cb   = { d1:4.ff.marc r:4 d1:4.f.marc a1:4.f.stacc e1:4.f.marc r:4 c#1:4.f.marc a1:4.f.stacc g1:4.ff.marc r:4 d1:4.f.marc r:4 a1:4.ff.marc r:4 a1:4.ff.marc g1:4.f.stacc }
+  macro m4_t1a_fl   = { a5:4.ff.marc f#6:4..ff.legato.vib e6:8.f.legato d6:4.f.legato e6:4.f.legato f#6:4.f.legato a6:2.ff.legato.vib b5:4.ff.marc a5:8.f.legato g5:8.f.legato f#5:4.f.legato d5:4.f.legato e5:4.f.legato f#5:4.f.legato e5:2.ff.legato.vib }
+  macro m4_t1a_ob   = { a4:4.f.marc f#5:4..f.legato e5:8.f.legato d5:4.f.legato e5:2.f.legato a5:2.f.legato g5:2.f.legato f#5:2.f.legato e5:1.f.legato }
+  macro m4_t1a_hn   = { [d3 a3 d4]:4.ff.marc r:4 [d3 a3 f#4]:4.ff.marc r:4 [e3 a3 c#4]:2.f.marc [a3 e4]:2.f.marc [g3 d4 g4]:2.ff.marc [f#3 d4]:2.f.marc [a3 e4 a4]:2.ff.marc [a3 e4 g4]:2.f.marc }
+  macro m4_t1a_tpt  = { a4:4.ff.marc f#5:4..ff.legato e5:8.f.legato d5:4.f.legato r:2 [a4 e5]:2.f.marc [g4 d5]:2.ff.marc [f#4 d5]:2.f.marc [e4 a4]:2.ff.marc r:2 }
+  macro m4_t1a_tbn  = { [d2 a2 f#3]:2.ff.marc [d2 a2 d3]:2.f.marc [e2 a2 c#3]:2.f.marc [a2 e3]:2.f.marc [g2 d3 b3]:2.ff.marc [f#2 d3 a3]:2.f.marc [a2 e3 c#4]:2.ff.marc r:2 }
+  macro m4_t1a_timp = { k:4.ff.marc r:4 k:4.f.marc mt:4.f.marc r:2 mt:4.f.marc k:4.f.marc k:4.ff.marc r:4 k:4.f.marc r:4 mt:4.ff.marc r:4 mt:4.f.marc k:4.f.marc }
+
+  macro m4_t1b_vln1 = { f#5:4.ff.marc a5:4.ff.marc d6:4..ff.legato.vib c#6:8.ff.legato b5:4.ff.legato a5:4.f.legato g5:4.f.legato f#5:4.f.legato g5:4.ff.marc b5:4.ff.marc e6:4..ff.legato.vib d6:8.ff.legato c#6:4.ff.legato b5:4.f.legato a5:2.ff.legato.vib }
+  macro m4_t1b_vln2 = { d5:2.ff.trem f#5:2.ff.trem g5:2.f.trem d5:2.f.trem e5:2.ff.trem g5:2.ff.trem e5:2.ff.trem a5:2.ff.trem }
+  macro m4_t1b_vla  = { a4:2.ff.trem d5:2.ff.trem d5:2.f.trem a4:2.f.trem b4:2.ff.trem e5:2.ff.trem a4:2.ff.trem e5:2.ff.trem }
+  macro m4_t1b_vc   = { d2:4.ff.marc f#2:4.f.stacc a2:4.ff.marc d3:4.f.stacc g2:4.ff.marc d2:4.f.stacc b1:4.f.marc d2:4.f.stacc e2:4.ff.marc g2:4.f.stacc b2:4.ff.marc e3:4.f.stacc a2:4.ff.marc e2:4.f.stacc a2:2.ff.marc }
+  macro m4_t1b_cb   = { d1:2.ff.marc f#1:2.ff.marc g1:2.ff.marc b1:2.f.marc e1:2.ff.marc g1:2.ff.marc a1:2.ff.marc e1:2.ff.marc }
+  macro m4_t1b_hn   = { [d3 a3 f#4]:2.ff.marc [d3 a3 d4]:2.ff.marc [g3 d4 g4]:2.ff.marc [f#3 d4]:2.f.marc [e3 b3 g4]:2.ff.marc [e3 b3 e4]:2.ff.marc [a3 e4 a4]:1.ff.legato }
+  macro m4_t1b_tpt  = { [f#4 d5]:2.ff.marc [a4 d5]:2.ff.marc [g4 b4]:2.f.marc r:2 [g4 e5]:2.ff.marc [b4 e5]:2.ff.marc [a4 c#5 e5]:2.ff.marc [a4 e5]:2.ff.marc }
+  macro m4_t1b_tbn  = { [d2 a2 f#3]:1.ff.legato [g2 d3 b3]:2.ff.marc [f#2 d3 a3]:2.f.marc [e2 b2 g3]:1.ff.legato [a2 e3 c#4]:1.ff.legato }
+  macro m4_t1b_timp = { k:4.ff.marc r:4 k:4.ff.marc mt:4.f.marc k:4.ff.marc r:4 r:2 k:4.ff.marc r:4 ht:4.ff.marc r:4 mt:4.ff.marc r:4 mt:2.ff.roll(8) }
+
+  %% Finale Theme 2 — Singing Cantabile in A Major (4+4 bars)
+  macro m4_t2a_vc   = { e3:4.mp.legato c#4:4..mf.legato.vib b3:8.mp.legato a3:4.mp.legato b3:2.mp.legato.vib g#3:4.p.legato e3:4.p.legato f#3:4.mp.legato a3:4.mp.legato d4:4..mf.legato.vib c#4:8.mp.legato b3:2.mp.dim(74, 48).vib a3:4.p.legato g#3:4.p.legato }
+  macro m4_t2a_cl   = { e4:4.p.legato c#5:4..mp.legato.vib b4:8.p.legato a4:4.p.legato b4:2.p.legato.vib g#4:2.pp.legato f#4:4.p.legato a4:4.p.legato d5:4..mp.legato.vib c#5:8.p.legato b4:2.p.dim(64, 38).vib e4:2.pp.legato }
+  macro m4_t2a_vln1 = { r:1 r:2 e5:4.pp.legato g#5:4.p.legato a5:2.mp.legato.vib f#5:2.p.legato e5:2.mp.legato.vib d5:4.p.legato b4:4.p.legato }
+  macro m4_t2a_vln2 = { c#4:2.pp.legato e4:2.pp.legato e4:2.pp.legato b3:2.pp.legato d4:2.pp.legato f#4:2.pp.legato e4:2.pp.legato e4:2.pp.legato }
+  macro m4_t2a_vla  = { a3:2.pp.legato c#4:2.pp.legato g#3:2.pp.legato e3:2.pp.legato a3:2.pp.legato d4:2.pp.legato g#3:2.pp.legato b3:2.pp.legato }
+  macro m4_t2a_cb   = { a1:2.pp.pizz e1:2.pp.pizz e1:2.pp.pizz b1:2.pp.pizz d1:2.pp.pizz a1:2.pp.pizz e1:1.pp.pizz }
+  macro m4_t2a_harp = { a2:8.p.ped e3:8 a3:8 c#4:8 e4:8 c#4:8 a3:8 e3:8 e2:8.p.ped b2:8 e3:8 g#3:8 b3:8 g#3:8 e3:8 b2:8 d2:8.p.ped a2:8 d3:8 f#3:8 a3:8 f#3:8 d3:8 a2:8 e2:8.p.ped b2:8 e3:8 g#3:8 b3:8 g#3:8 e3:8 b2:8 }
+
+  macro m4_t2b_vln1 = { e5:4.mf.legato c#6:4..f.legato.vib b5:8.mf.legato a5:4.mf.legato b5:2.f.legato.vib g#5:4.mf.legato e5:4.mf.legato f#5:4.mf.legato a5:4.f.legato d6:4..f.legato.vib c#6:8.f.legato b5:2.f.legato.vib a5:2.mf.legato.vib }
+  macro m4_t2b_vln2 = { c#5:2.mf.legato.vib e5:2.mf.legato e5:2.mf.legato b4:2.mp.legato d5:2.mf.legato f#5:2.f.legato e5:2.mf.legato c#5:2.mp.legato }
+  macro m4_t2b_vla  = { a4:2.mp.legato c#5:2.mp.legato g#4:2.mp.legato e4:2.mp.legato a4:2.mf.legato d5:2.mf.legato g#4:2.mf.legato a4:2.mp.legato }
+  macro m4_t2b_vc   = { a2:4.mf.legato e3:4.mf.legato c#4:2.mf.legato.vib e2:4.mf.legato b2:4.mf.legato g#3:2.mf.legato.vib d2:4.mf.legato a2:4.mf.legato f#3:2.f.legato.vib e2:2.f.legato a2:2.mf.legato }
+  macro m4_t2b_cb   = { a1:2.mf.legato e2:2.mf.legato e1:2.mf.legato b1:2.mf.legato d1:2.mf.legato a1:2.mf.legato e1:2.mf.legato a1:2.mf.legato }
+  macro m4_t2b_fl   = { r:2 c#6:4..mf.legato.vib b5:8.mf.legato b5:2.f.legato.vib g#5:2.mf.legato r:2 d6:4..f.legato.vib c#6:8.f.legato b5:2.f.legato.vib a5:2.mf.legato }
+  macro m4_t2b_hn   = { [a3 e4]:1.mp.legato.cresc(60, 88) [e3 b3 g#4]:1.mf.legato.vib [d3 a3 f#4]:1.f.legato.vib [e3 b3 g#4]:2.f.legato [a3 e4]:2.mf.legato }
+
+  %% Finale Radiant Brass Chorale (4 bars — D Major)
+  macro m4_ch_hn   = { [d3 a3 f#4]:2.f.legato.vib [d3 a3 d4]:2.f.legato [g3 d4 g4]:2.ff.legato.vib [f#3 d4 a4]:2.f.legato [e3 b3 g4]:2.ff.legato.vib [d3 a3 f#4]:2.f.legato [a3 e4 a4]:2.ff.legato.vib [a3 e4 g4]:2.f.legato }
+  macro m4_ch_tpt  = { [f#4 d5]:2.f.legato.vib [a4 d5]:2.f.legato [b4 g5]:2.ff.legato.vib [a4 f#5]:2.f.legato [g4 e5]:2.ff.legato.vib [f#4 d5]:2.f.legato [e4 c#5]:1.ff.legato.vib }
+  macro m4_ch_tbn  = { [d2 a2 f#3]:1.f.legato [g2 d3 b3]:2.ff.legato [f#2 d3 a3]:2.f.legato [e2 b2 g3]:2.ff.legato [d2 a2 f#3]:2.f.legato [a2 e3 c#4]:1.ff.legato }
+  macro m4_ch_tba  = { d1:1.f.legato g1:2.ff.legato f#1:2.f.legato e1:2.ff.legato d1:2.f.legato a1:1.ff.legato }
+  macro m4_ch_vln1 = { d6:2.ff.legato.vib f#5:2.f.legato g5:4.f.legato b5:4.ff.legato a5:2.ff.legato.vib g5:4.ff.legato b5:4.ff.legato a5:4.f.legato f#5:4.f.legato e5:2.ff.legato.vib a5:2.ff.cresc(96, 118) }
+  macro m4_ch_vln2 = { f#5:2.f.legato d5:2.f.legato d5:2.f.legato d5:2.f.legato b4:2.f.legato a4:2.f.legato c#5:2.ff.legato e5:2.ff.legato }
+  macro m4_ch_vla  = { a4:2.f.legato f#4:2.f.legato g4:2.f.legato a4:2.f.legato g4:2.f.legato f#4:2.f.legato e4:2.ff.legato g4:2.ff.legato }
+  macro m4_ch_vc   = { d2:4.f.legato a2:4.f.legato d3:4.f.legato f#3:4.f.legato g2:4.ff.legato d3:4.f.legato f#2:4.f.legato d3:4.f.legato e2:4.ff.legato b2:4.f.legato d2:4.f.legato a2:4.f.legato a2:4.ff.legato e2:4.f.legato a2:2.ff.legato }
+  macro m4_ch_cb   = { d1:1.f.legato g1:2.ff.legato f#1:2.f.legato e1:2.ff.legato d1:2.f.legato a1:1.ff.legato }
+  macro m4_ch_harp = { d2:8.f.ped a2:8 d3:8 f#3:8 a3:8 d4:8 f#4:8 a4:8 g2:8.ff.ped d3:8 g3:8 b3:8 d4:8 g4:8 b4:8 d5:8 e2:8.ff.ped b2:8 e3:8 g3:8 d2:8 a2:8 d3:8 f#3:8 a2:8.ff.ped e3:8 a3:8 c#4:8 e4:8 a4:8 c#5:8 e5:8 }
+
+  %% Finale D Major Recapitulation Theme 2 (4 bars)
+  macro m4_t2d_vln1 = { a5:4.mf.legato f#6:4..f.legato.vib e6:8.mf.legato d6:4.mf.legato e6:2.f.legato.vib c#6:4.mf.legato a5:4.mf.legato b5:4.mf.legato d6:4.f.legato g6:4..f.legato.vib f#6:8.f.legato e6:2.f.legato.vib d6:2.mf.legato.vib }
+  macro m4_t2d_vln2 = { f#5:2.mf.legato.vib a5:2.mf.legato a5:2.mf.legato e5:2.mp.legato g5:2.mf.legato b5:2.f.legato a5:2.mf.legato f#5:2.mp.legato }
+  macro m4_t2d_vla  = { d5:2.mp.legato f#5:2.mp.legato c#5:2.mp.legato a4:2.mp.legato d5:2.mf.legato g5:2.mf.legato c#5:2.mf.legato d5:2.mp.legato }
+  macro m4_t2d_vc   = { d2:4.mf.legato a2:4.mf.legato f#3:2.mf.legato.vib a1:4.mf.legato e2:4.mf.legato c#3:2.mf.legato.vib g1:4.mf.legato d2:4.mf.legato b2:2.f.legato.vib a1:2.f.legato d2:2.mf.legato }
+  macro m4_t2d_cb   = { d1:2.mf.legato a1:2.mf.legato a1:2.mf.legato e1:2.mf.legato g1:2.mf.legato d2:2.mf.legato a1:2.mf.legato d1:2.mf.legato }
+  macro m4_t2d_hn   = { [d3 a3]:1.mp.legato.cresc(60, 88) [a3 e4]:1.mf.legato.vib [g3 d4 b4]:1.f.legato.vib [a3 e4]:2.f.legato [d3 a3]:2.mf.legato }
+
+  %% Finale Presto Gioioso Coda cells (4 bars)
+  macro m4_pr_vln1 = { (d5:8.ff e5:8 f#5:8):3/2 (g5:8.ff a5:8 b5:8):3/2 a5:4.ff.marc f#5:4.ff.marc (g5:8.ff a5:8 b5:8):3/2 (c#6:8.ff b5:8 a5:8):3/2 g5:4.ff.marc e5:4.ff.marc (f#5:8.ff g5:8 a5:8):3/2 (b5:8.ff c#6:8 d6:8):3/2 a5:4.ff.marc f#5:4.ff.marc (e5:8.ff f#5:8 g5:8):3/2 (a5:8.ff b5:8 c#6:8):3/2 d6:4.ff.marc a5:4.ff.marc }
+  macro m4_pr_vln2 = { d5:4.ff.marc f#5:4.ff.marc a5:4.ff.marc d5:4.ff.marc g5:4.ff.marc b4:4.ff.marc e5:4.ff.marc c#5:4.ff.marc d5:4.ff.marc f#5:4.ff.marc a5:4.ff.marc d5:4.ff.marc c#5:4.ff.marc e5:4.ff.marc f#5:4.ff.marc d5:4.ff.marc }
+  macro m4_pr_vla  = { a4:4.ff.marc d4:4.ff.marc f#4:4.ff.marc a4:4.ff.marc g4:4.ff.marc b4:4.ff.marc g4:4.ff.marc e4:4.ff.marc a4:4.ff.marc d4:4.ff.marc f#4:4.ff.marc a4:4.ff.marc g4:4.ff.marc a4:4.ff.marc f#4:4.ff.marc a4:4.ff.marc }
+  macro m4_pr_vc   = { d2:4.ff.marc a2:4.ff.marc d3:4.ff.marc a2:4.ff.marc g2:4.ff.marc b2:4.ff.marc a2:4.ff.marc e2:4.ff.marc d2:4.ff.marc f#2:4.ff.marc a2:4.ff.marc d3:4.ff.marc a2:4.ff.marc e2:4.ff.marc d2:4.ff.marc a2:4.ff.marc }
+  macro m4_pr_cb   = { d1:4.ff.marc a1:4.ff.marc d2:4.ff.marc a1:4.ff.marc g1:4.ff.marc b1:4.ff.marc a1:4.ff.marc e1:4.ff.marc d1:4.ff.marc f#1:4.ff.marc a1:4.ff.marc d2:4.ff.marc a1:4.ff.marc e1:4.ff.marc d1:4.ff.marc a1:4.ff.marc }
+  macro m4_pr_hn   = { [d3 a3 d4]:2.ff.marc [d3 a3 f#4]:2.ff.marc [g3 d4]:2.ff.marc [a3 e4]:2.ff.marc [d3 a3 f#4]:2.ff.marc [d3 a3 d4]:2.ff.marc [a3 e4 a4]:2.ff.marc [d3 a3 d4]:2.ff.marc }
+  macro m4_pr_tpt  = { [d5 f#5]:2.ff.marc [d5 a5]:2.ff.marc [g4 b4]:2.ff.marc [a4 e5]:2.ff.marc [d5 f#5]:2.ff.marc [d5 a5]:2.ff.marc [c#5 e5]:2.ff.marc [d5 f#5]:2.ff.marc }
+  macro m4_pr_tbn  = { [d2 a2 d3]:2.ff.marc [d2 a2 f#3]:2.ff.marc [g2 d3 b3]:2.ff.marc [a2 e3 c#4]:2.ff.marc [d2 a2 f#3]:2.ff.marc [d2 a2 d3]:2.ff.marc [a2 e3 c#4]:2.ff.marc [d2 a2 d3]:2.ff.marc }
+  macro m4_pr_timp = { k:4.ff.marc mt:4.ff.marc k:4.ff.marc mt:4.ff.marc k:4.ff.marc r:4 mt:4.ff.marc mt:4.ff.marc k:4.ff.marc mt:4.ff.marc k:4.ff.marc mt:4.ff.marc mt:4.ff.marc k:4.ff.marc k:2.ff.roll(8) }
+
+  %% =========================================================================
+  %% MOVEMENT IV: FINALE — LARGO MISTERIOSO; ALLEGRO MAESTOSO (M751-1042, ~11m 40s)
+  %% =========================================================================
+
+  %% Emerging from darkness on a low D pedal; distant echoes of Movement I.
+  measure 751 {
+    meta @{ tempo: 60 }
+    cb:   d1:1.pp.legato d1:1.pp.legato d1:1.pp.cresc(32, 62) d1:1.p.dim(62, 30) d1:1.pp.legato g1:1.pp.legato a1:1.p.legato d1:1.pp.dim(48, 24) |
+    vc:   d2:1.pp.legato a2:1.pp.legato f2:1.p.legato e2:1.p.dim(58, 32) d2:1.pp.legato g2:1.p.legato a2:1.p.legato d2:1.pp.dim(48, 24) |
+    vla:  r:1 r:2 d4:4.pp.legato a4:4.p.legato f4:2.p.legato e4:2.pp.dim(48, 26) r:1 r:2 bb3:4.pp.legato g3:4.p.legato a3:1.pp.dim(48, 24) r:1 |
+    vln1: $r2 a4:4.p.legato f5:4..mp.legato.vib e5:8.p.legato d5:4.p.legato c#5:2.p.dim(64, 34).vib r:2 $r4 |
+    bsn:  d2:1.pp.legato a2:1.pp.legato d3:1.p.legato a2:1.pp.dim(50, 26) d2:1.pp.legato g2:1.p.legato a2:1.p.legato d2:1.pp.dim(46, 22) |
+    timp: k:1.pp.roll(8) r:1 r:1 k:1.pp.roll(8).dim(42, 18) r:1 r:1 k:1.pp.roll(8) r:1 |
+  }
+
+  %% Cyclic memories: Movement II's Nocturne sigh in oboe, then Movement III's Scherzo whisper in bassoon.
+  measure 759 {
+    meta @{ tempo: 62 }
+    ob:   d4:4.p.legato bb4:4..mp.legato.vib a4:8.p.legato g4:4.p.legato f#4:2.mp.legato.vib g4:4.p.legato a4:4.p.legato bb4:2.p.dim(64, 34).vib r:2 r:1 $r4 |
+    bsn:  $r4 d3:8.p.stacc e3:8.stacc f3:4.stacc a3:8.stacc g3:8.stacc f3:4.stacc e3:8.p.stacc f3:8.stacc g3:4.stacc c#3:4.stacc a2:4.stacc d3:2.mp.legato f3:2.p.legato e3:1.pp.dim(50, 26) |
+    vla:  g3:1.pp.legato d4:1.pp.legato g3:1.pp.dim(48, 26) r:1 f3:1.pp.legato e3:1.pp.legato f3:1.pp.legato a3:1.pp.dim(48, 24) |
+    vc:   g2:1.pp.legato d2:1.pp.legato g2:1.pp.dim(48, 26) d2:1.pp.legato d2:1.pp.legato a1:1.pp.legato d2:1.pp.legato a1:1.pp.dim(48, 24) |
+    cb:   g1:1.pp.legato d1:1.pp.legato g1:1.pp.legato d1:1.pp.legato d1:1.pp.legato a1:1.pp.legato d1:1.pp.legato a1:1.pp.legato |
+    cl:   $r2 r:2 d4:4.pp.legato bb4:4.p.legato.vib a4:2.pp.dim(50, 24) r:2 r:1 r:1 r:2 a4:4.pp.legato c#5:4.p.legato e5:1.pp.dim(52, 28) |
+  }
+
+  %% A noble rising horn call breaks through the dark into D Major.
+  measure 767 {
+    meta @{ tempo: 68 }
+    hn:   a3:4.mp.cresc(54, 92).legato f#4:4..mf.legato.vib e4:8.mf.legato d4:4.mf.legato e4:2.f.legato.vib a4:2.f.legato.vib [d3 a3 f#4]:1.f.cresc(84, 114) [a3 e4 a4]:1.ff.cresc(96, 122) [d3 a3 f#4]:1.f.legato [g3 d4 g4]:1.ff.legato [a3 e4 a4]:1.ff.cresc(100, 124) [a3 c#4 e4 a4]:1.ff.cresc(104, 126) |
+    vln1: $r2 d5:1.mp.trem.cresc(58, 98) e5:1.f.trem.cresc(92, 118) f#5:1.f.trem g5:1.ff.trem a5:1.ff.trem.cresc(102, 124) a5:1.ff.trem.cresc(106, 126) |
+    vln2: $r2 a4:1.mp.trem.cresc(56, 94) c#5:1.f.trem.cresc(90, 116) d5:1.f.trem d5:1.ff.trem e5:1.ff.trem.cresc(100, 122) g5:1.ff.trem.cresc(104, 126) |
+    vla:  d4:1.p.trem d4:1.mp.trem f#4:1.mp.trem.cresc(58, 96) g4:1.f.trem.cresc(90, 116) a4:1.f.trem b4:1.ff.trem c#5:1.ff.trem.cresc(100, 122) e5:1.ff.trem.cresc(104, 126) |
+    vc:   d2:1.p.legato d2:1.mp.legato d2:1.mp.cresc(58, 96) a2:1.f.cresc(90, 118) d2:1.f.legato g2:1.ff.legato a2:1.ff.cresc(100, 124) a2:1.ff.trem.cresc(106, 126) |
+    cb:   d1:1.p.legato d1:1.mp.legato d1:1.mp.cresc(58, 96) a1:1.f.cresc(90, 118) d1:1.f.legato g1:1.ff.legato a1:1.ff.cresc(100, 124) a1:1.ff.cresc(106, 126) |
+    tpt:  $r4 r:1 r:1 [a4 e5]:1.f.cresc(88, 118) [a4 c#5 e5 a5]:1.ff.cresc(102, 126) |
+    tbn:  $r4 [d2 a2 f#3]:1.mp.cresc(68, 102) [g2 d3 b3]:1.f.legato [a2 e3 c#4]:1.ff.cresc(96, 122) [a2 e3 a3]:1.ff.cresc(104, 126) |
+    timp: k:1.pp.roll(8) k:1.p.roll(8) k:1.mp.roll(8).cresc(56, 94) k:1.f.roll(16).cresc(88, 118) k:4.ff.marc r:4 r:2 k:4.ff.marc r:4 r:2 k:1.f.roll(16).cresc(92, 122) k:1.ff.roll(16).cresc(104, 126) |
+  }
+
+  %% Exposition — Allegro maestoso e con brio (D Major)
+  %% Bright, confident, striding forward; let the trumpets shine over crisp strings.
+  measure 775 {
+    meta @{ tempo: 118 }
+    vln1: $m4_t1a_vln1 $m4_t1b_vln1 $m4_t1a_vln1 $m4_t1b_vln1 |
+    vln2: $m4_t1a_vln2 $m4_t1b_vln2 $m4_t1a_vln2 $m4_t1b_vln2 |
+    vla:  $m4_t1a_vla  $m4_t1b_vla  $m4_t1a_vla  $m4_t1b_vla |
+    vc:   $m4_t1a_vc   $m4_t1b_vc   $m4_t1a_vc   $m4_t1b_vc |
+    cb:   $m4_t1a_cb   $m4_t1b_cb   $m4_t1a_cb   $m4_t1b_cb |
+    fl:   $m4_t1a_fl   $m4_t1b_vln1 $m4_t1a_fl   $m4_t1b_vln1 |
+    ob:   $m4_t1a_ob   $m4_t1a_ob   $m4_t1a_ob   $m4_t1a_ob |
+    hn:   $m4_t1a_hn   $m4_t1b_hn   $m4_t1a_hn   $m4_t1b_hn |
+    tpt:  $m4_t1a_tpt  $m4_t1b_tpt  $m4_t1a_tpt  $m4_t1b_tpt |
+    tbn:  $m4_t1a_tbn  $m4_t1b_tbn  $m4_t1a_tbn  $m4_t1b_tbn |
+    timp: $m4_t1a_timp $m4_t1b_timp $m4_t1a_timp $m4_t1b_timp |
+  }
+
+  %% Counter-statement with triumphant brass chorale and sweeping harp.
+  measure 791 {
+    meta @{ tempo: 120 }
+    vln1: $m4_ch_vln1  $m4_t1b_vln1 $m4_t1a_vln1 $m4_ch_vln1 |
+    vln2: $m4_ch_vln2  $m4_t1b_vln2 $m4_t1a_vln2 $m4_ch_vln2 |
+    vla:  $m4_ch_vla   $m4_t1b_vla  $m4_t1a_vla  $m4_ch_vla |
+    vc:   $m4_ch_vc    $m4_t1b_vc   $m4_t1a_vc   $m4_ch_vc |
+    cb:   $m4_ch_cb    $m4_t1b_cb   $m4_t1a_cb   $m4_ch_cb |
+    fl:   $m4_ch_vln1  $m4_t1b_vln1 $m4_t1a_fl   $m4_ch_vln1 |
+    hn:   $m4_ch_hn    $m4_t1b_hn   $m4_t1a_hn   $m4_ch_hn |
+    tpt:  $m4_ch_tpt   $m4_t1b_tpt  $m4_t1a_tpt  $m4_ch_tpt |
+    tbn:  $m4_ch_tbn   $m4_t1b_tbn  $m4_t1a_tbn  $m4_ch_tbn |
+    tba:  $m4_ch_tba   $r4          $r4          $m4_ch_tba |
+    harp: $m4_ch_harp  $r4          $r4          $m4_ch_harp |
+    timp: $m4_t1a_timp $m4_t1b_timp $m4_t1a_timp $m4_t1b_timp |
+  }
+
+  %% Energetic transition modulating cleanly into A major.
+  measure 807 {
+    meta @{ tempo: 122 }
+    vln1: $m4_t1b_vln1 $m4_pr_vln1  $m4_t1b_vln1 e6:2.f.dim(104, 68).vib d6:4.mf.legato c#6:4.mp.legato b5:2.mp.dim(74, 48).vib a5:2.p.legato g#5:2.p.dim(58, 36).vib e5:2.pp.legato r:1 |
+    vln2: $m4_t1b_vln2 $m4_pr_vln2  $m4_t1b_vln2 b4:2.f.dim(96, 62) a4:2.mp.legato g#4:2.p.legato e4:2.p.dim(58, 34) e4:1.pp.legato e4:1.pp.dim(44, 24) |
+    vla:  $m4_t1b_vla  $m4_pr_vla   $m4_t1b_vla  g#4:2.f.dim(92, 58) f#4:2.mp.legato e4:1.p.dim(60, 34) b3:1.pp.legato b3:1.pp.dim(44, 24) |
+    vc:   $m4_t1b_vc   $m4_pr_vc    $m4_t1b_vc   e2:2.f.dim(96, 60) b1:2.mp.legato e2:1.p.dim(62, 34) e2:1.pp.legato e2:1.pp.dim(46, 26) |
+    cb:   $m4_t1b_cb   $m4_pr_cb    $m4_t1b_cb   e1:2.f.dim(92, 56) r:2 e1:1.pp.legato r:1 r:1 |
+    fl:   $m4_t1b_vln1 $m4_pr_vln1  $m4_t1b_vln1 $r4 |
+    hn:   $m4_t1b_hn   $m4_pr_hn    $m4_t1b_hn   [e3 b3]:2.f.dim(96, 52) r:2 r:1 r:1 r:1 |
+    tpt:  $m4_t1b_tpt  $m4_pr_tpt   $r8 |
+    tbn:  $m4_t1b_tbn  $m4_pr_tbn   $r8 |
+    timp: $m4_t1b_timp $m4_pr_timp  $r8 |
+  }
+
+  %% Second Theme — Cantabile (A Major)
+  %% Cellos and clarinets sing warmly over harp and soft strings.
+  measure 823 {
+    meta @{ tempo: 104 }
+    vc:   $m4_t2a_vc   $m4_t2a_vc   $m4_t2b_vc   $m4_t2b_vc |
+    cl:   $m4_t2a_cl   $m4_t2a_cl   $r8 |
+    fl:   $r8                       $m4_t2b_fl   $m4_t2b_fl |
+    vln1: $m4_t2a_vln1 $m4_t2a_vln1 $m4_t2b_vln1 $m4_t2b_vln1 |
+    vln2: $m4_t2a_vln2 $m4_t2a_vln2 $m4_t2b_vln2 $m4_t2b_vln2 |
+    vla:  $m4_t2a_vla  $m4_t2a_vla  $m4_t2b_vla  $m4_t2b_vla |
+    cb:   $m4_t2a_cb   $m4_t2a_cb   $m4_t2b_cb   $m4_t2b_cb |
+    hn:   $r8                       $m4_t2b_hn   $m4_t2b_hn |
+    harp: $m4_t2a_harp $m4_t2a_harp $m4_t2a_harp $m4_t2a_harp |
+  }
+
+  %% Violins and flutes soar in full A major song.
+  measure 839 {
+    meta @{ tempo: 108 }
+    vln1: $m4_t2b_vln1 $m4_t2b_vln1 $m4_t2a_vln1 $m4_t2b_vln1 |
+    vln2: $m4_t2b_vln2 $m4_t2b_vln2 $m4_t2a_vln2 $m4_t2b_vln2 |
+    vla:  $m4_t2b_vla  $m4_t2b_vla  $m4_t2a_vla  $m4_t2b_vla |
+    vc:   $m4_t2b_vc   $m4_t2b_vc   $m4_t2a_vc   $m4_t2b_vc |
+    cb:   $m4_t2b_cb   $m4_t2b_cb   $m4_t2a_cb   $m4_t2b_cb |
+    fl:   $m4_t2b_fl   $m4_t2b_fl   $r4          $m4_t2b_fl |
+    ob:   $r4          $m4_t2b_fl   $m4_t2a_cl   $r4 |
+    hn:   $m4_t2b_hn   $m4_t2b_hn   $r4          $m4_t2b_hn |
+    harp: $m4_t2a_harp $m4_t2a_harp $m4_t2a_harp $m4_t2a_harp |
+  }
+
+  %% Broad, radiant Chorale closing the Exposition before storm clouds gather.
+  measure 855 {
+    meta @{ tempo: 102 }
+    vln1: $m4_ch_vln1  $m4_ch_vln1 |
+    vln2: $m4_ch_vln2  $m4_ch_vln2 |
+    vla:  $m4_ch_vla   $m4_ch_vla |
+    vc:   $m4_ch_vc    $m4_ch_vc |
+    cb:   $m4_ch_cb    $m4_ch_cb |
+    hn:   $m4_ch_hn    $m4_ch_hn |
+    tpt:  $m4_ch_tpt   $m4_ch_tpt |
+    tbn:  $m4_ch_tbn   $m4_ch_tbn |
+    tba:  $m4_ch_tba   $m4_ch_tba |
+    harp: $m4_ch_harp  $m4_ch_harp |
+    timp: $m4_t1a_timp $m4_t1b_timp |
+  }
+
+  %% Development — Stormy D Minor Fugato combining Movement IV and Movement I.
+  measure 863 {
+    meta @{ tempo: 122 }
+    vln1: $m1_t1a_vln1 $m1_dv1_vln1 $m4_t1a_vln1 $m1_t1b_vln1 |
+    vln2: $m1_t1a_vln2 $m1_dv1_vln2 $m4_t1a_vln2 $m1_t1b_vln2 |
+    vla:  $m1_t1a_vla  $m1_dv1_vla  $m4_t1a_vla  $m1_t1b_vla |
+    vc:   $m1_t1a_vc   $m1_dv1_vc   $m4_t1a_vc   $m1_t1b_vc |
+    cb:   $m1_t1a_cb   $m1_dv1_cb   $m4_t1a_cb   $m1_t1b_cb |
+    fl:   $m1_t1a_fl   $m1_dv1_vln1 $m4_t1a_fl   $m1_t1b_vln1 |
+    ob:   $m1_t1a_ob   $r4          $m4_t1a_ob   $r4 |
+    hn:   $m1_t1a_hn   $m1_dv1_hn   $m4_t1a_hn   $m1_t1b_hn |
+    tpt:  $m1_t1a_tpt  $m1_dv1_tpt  $m4_t1a_tpt  $m1_t1b_tpt |
+    tbn:  $m1_t1a_tbn  $m1_dv1_tbn  $m4_t1a_tbn  $m1_t1b_tbn |
+    timp: $m1_t1a_timp $m1_dv1_timp $m4_t1a_timp $m1_t1b_timp |
+  }
+
+  %% G minor and B minor contrapuntal surge.
+  measure 879 {
+    meta @{ tempo: 124 }
+    vln1: $m2_s3a_vln1 $m2_s3b_vln1 $m1_dv1_vln1 $m1_cl_vln1 |
+    vln2: $m2_s3a_vln2 $m2_s3b_vln2 $m1_dv1_vln2 $m1_cl_vln2 |
+    vla:  $m2_s3a_vla  $m2_s3b_vla  $m1_dv1_vla  $m1_cl_vla |
+    vc:   $m2_s3a_vc   $m2_s3b_vc   $m1_dv1_vc   $m1_cl_vc |
+    cb:   $m2_s3a_cb   $m2_s3b_cb   $m1_dv1_cb   $m1_cl_cb |
+    fl:   $m2_s3a_vln1 $m2_s3b_vln1 $m1_dv1_vln1 $m1_cl_vln1 |
+    hn:   $m2_s3a_hn   $m2_s3b_hn   $m1_dv1_hn   $m1_cl_hn |
+    tpt:  $r8                       $m1_dv1_tpt  $m1_t1b_tpt |
+    tbn:  $r8                       $m1_dv1_tbn  $m1_cl_tbn |
+    timp: $m2_s3a_timp $m2_s3b_timp $m1_dv1_timp $m1_cl_timp |
+  }
+
+  %% Dramatic crisis — brass and strings collide before breaking open into silence.
+  measure 895 {
+    meta @{ tempo: 126 }
+    vln1: $m1_ret2_vln1 $m3_ch_vln1  d6:1.ff.dim(118, 48).vib r:1 r:1 r:1 |
+    vln2: $m1_ret2_vln2 $m3_ch_vln2  f5:1.ff.dim(110, 42) r:1 r:1 r:1 |
+    vla:  $m1_ret2_vla  $m3_ch_vla   a4:1.ff.dim(108, 40) r:1 r:1 r:1 |
+    vc:   $m1_ret2_vc   $m3_ch_vc    d2:1.ff.dim(114, 42) d2:1.p.dim(48, 22) r:1 r:1 |
+    cb:   $m1_ret2_cb   $m3_ch_cb    d1:1.ff.dim(112, 38) d1:1.pp.dim(40, 18) r:1 r:1 |
+    hn:   $m1_ret2_hn   $m3_ch_hn    [d3 a3 d4]:1.ff.dim(112, 42) r:1 r:1 r:1 |
+    tpt:  $m1_ret2_tpt  $m3_ch_tpt   [d5 f5 a5]:2.ff.marc r:2 r:1 r:1 r:1 |
+    tbn:  $m1_ret2_tbn  $m3_ch_tbn   [d2 a2 d3]:1.ff.dim(110, 38) r:1 r:1 r:1 |
+    tba:  a1:1.ff.legato a1:1.ff.legato a1:1.ff.legato a1:1.ff.legato g1:2.ff.marc ab1:2.ff.marc b1:2.ff.marc a1:2.ff.marc f1:2.ff.marc g1:2.ff.marc a1:1.ff.legato d1:1.ff.dim(112, 36) r:1 r:1 r:1 |
+    timp: $m1_ret2_timp $m3_ch_timp  k:2.ff.marc r:2 r:1 r:1 r:1 |
+  }
+
+  %% Adagio Recollection — Movement II's "Dawn" returns luminous and transfigured,
+  %% then slowly gathers strength toward the Recapitulation.
+  measure 907 {
+    meta @{ tempo: 62 }
+    vln1: $m2_s5a_vln1 $m2_s4b_vln1 $m2_s4b_vln1 $m1_ret1_vln1 $m1_ret2_vln1 |
+    vln2: $m2_s5a_vln2 $m2_s4b_vln2 $m2_s4b_vln2 $m1_ret1_vln2 $m1_ret2_vln2 |
+    vla:  $m2_s5a_vla  $m2_s4b_vla  $m2_s4b_vla  $m1_ret1_vla  $m1_ret2_vla |
+    vc:   $m2_s5a_vc   $m2_s4b_vc   $m2_s4b_vc   $m1_ret1_vc   $m1_ret2_vc |
+    cb:   $m2_s5a_cb   $m2_s4b_cb   $m2_s4b_cb   $m1_ret1_cb   $m1_ret2_cb |
+    fl:   $r4          $m2_s4b_fl   $m2_s4b_vln1 $r4           $m1_ret2_vln1 |
+    hn:   $r4          $m2_s4b_hn   $m2_s4b_hn   $m1_ret1_hn   $m1_ret2_hn |
+    tpt:  $r8                       $r4          $r4           $m1_ret2_tpt |
+    tbn:  $r4          $m2_s4b_tbn  $m2_s4b_tbn  $r4           $m1_ret2_tbn |
+    harp: $m2_s5a_harp $m2_s4b_harp $m2_s4b_harp $r8 |
+    timp: $r8                       $r4          $m1_ret1_timp $m1_ret2_timp |
+  }
+
+  %% Recapitulation — Triumphal Return in D Major
+  %% Full orchestra, joyful and blazing.
+  measure 927 {
+    meta @{ tempo: 118 }
+    vln1: $m4_t1a_vln1 $m4_t1b_vln1 $m4_ch_vln1  $m4_t1b_vln1 |
+    vln2: $m4_t1a_vln2 $m4_t1b_vln2 $m4_ch_vln2  $m4_t1b_vln2 |
+    vla:  $m4_t1a_vla  $m4_t1b_vla  $m4_ch_vla   $m4_t1b_vla |
+    vc:   $m4_t1a_vc   $m4_t1b_vc   $m4_ch_vc    $m4_t1b_vc |
+    cb:   $m4_t1a_cb   $m4_t1b_cb   $m4_ch_cb    $m4_t1b_cb |
+    fl:   $m4_t1a_fl   $m4_t1b_vln1 $m4_ch_vln1  $m4_t1b_vln1 |
+    ob:   $m4_t1a_ob   $m4_t1a_ob   $m4_t1a_ob   $m4_t1a_ob |
+    hn:   $m4_t1a_hn   $m4_t1b_hn   $m4_ch_hn    $m4_t1b_hn |
+    tpt:  $m4_t1a_tpt  $m4_t1b_tpt  $m4_ch_tpt   $m4_t1b_tpt |
+    tbn:  $m4_t1a_tbn  $m4_t1b_tbn  $m4_ch_tbn   $m4_t1b_tbn |
+    tba:  $r8                       $m4_ch_tba   $r4 |
+    harp: $r8                       $m4_ch_harp  $r4 |
+    timp: $m4_t1a_timp $m4_t1b_timp $m4_t1a_timp $m4_t1b_timp |
+  }
+
+  measure 943 {
+    meta @{ tempo: 120 }
+    vln1: $m4_t1a_vln1 $m4_pr_vln1  $m4_t1b_vln1 $m4_ch_vln1 |
+    vln2: $m4_t1a_vln2 $m4_pr_vln2  $m4_t1b_vln2 $m4_ch_vln2 |
+    vla:  $m4_t1a_vla  $m4_pr_vla   $m4_t1b_vla  $m4_ch_vla |
+    vc:   $m4_t1a_vc   $m4_pr_vc    $m4_t1b_vc   $m4_ch_vc |
+    cb:   $m4_t1a_cb   $m4_pr_cb    $m4_t1b_cb   $m4_ch_cb |
+    fl:   $m4_t1a_fl   $m4_pr_vln1  $m4_t1b_vln1 $m4_ch_vln1 |
+    hn:   $m4_t1a_hn   $m4_pr_hn    $m4_t1b_hn   $m4_ch_hn |
+    tpt:  $m4_t1a_tpt  $m4_pr_tpt   $m4_t1b_tpt  $m4_ch_tpt |
+    tbn:  $m4_t1a_tbn  $m4_pr_tbn   $m4_t1b_tbn  $m4_ch_tbn |
+    tba:  $r8                       $r4          $m4_ch_tba |
+    harp: $r8                       $r4          $m4_ch_harp |
+    timp: $m4_t1a_timp $m4_pr_timp  $m4_t1b_timp $m4_t1a_timp |
+  }
+
+  %% Second Theme returns glowing in D Major.
+  measure 959 {
+    meta @{ tempo: 106 }
+    vln1: $m4_t2d_vln1 $m4_t2d_vln1 $m4_t2d_vln1 $m4_t2d_vln1 |
+    vln2: $m4_t2d_vln2 $m4_t2d_vln2 $m4_t2d_vln2 $m4_t2d_vln2 |
+    vla:  $m4_t2d_vla  $m4_t2d_vla  $m4_t2d_vla  $m4_t2d_vla |
+    vc:   $m4_t2d_vc   $m4_t2d_vc   $m4_t2d_vc   $m4_t2d_vc |
+    cb:   $m4_t2d_cb   $m4_t2d_cb   $m4_t2d_cb   $m4_t2d_cb |
+    fl:   $r4          $m4_t2d_vln1 $r4          $m4_t2d_vln1 |
+    ob:   $m4_t2d_vln2 $r4          $m4_t2d_vln2 $r4 |
+    hn:   $m4_t2d_hn   $m4_t2d_hn   $m4_t2d_hn   $m4_t2d_hn |
+    harp: $m4_ch_harp  $m4_ch_harp  $m4_ch_harp  $m4_ch_harp |
+  }
+
+  %% Noble D Major Chorale leading into the Presto gioioso Coda.
+  measure 975 {
+    meta @{ tempo: 104 }
+    vln1: $m4_ch_vln1  $m4_ch_vln1  $m4_t1b_vln1 $m4_ch_vln1 |
+    vln2: $m4_ch_vln2  $m4_ch_vln2  $m4_t1b_vln2 $m4_ch_vln2 |
+    vla:  $m4_ch_vla   $m4_ch_vla   $m4_t1b_vla  $m4_ch_vla |
+    vc:   $m4_ch_vc    $m4_ch_vc    $m4_t1b_vc   $m4_ch_vc |
+    cb:   $m4_ch_cb    $m4_ch_cb    $m4_t1b_cb   $m4_ch_cb |
+    fl:   $m4_ch_vln1  $m4_ch_vln1  $m4_t1b_vln1 $m4_ch_vln1 |
+    hn:   $m4_ch_hn    $m4_ch_hn    $m4_t1b_hn   $m4_ch_hn |
+    tpt:  $m4_ch_tpt   $m4_ch_tpt   $m4_t1b_tpt  $m4_ch_tpt |
+    tbn:  $m4_ch_tbn   $m4_ch_tbn   $m4_t1b_tbn  $m4_ch_tbn |
+    tba:  $m4_ch_tba   $m4_ch_tba   $r4          $m4_ch_tba |
+    harp: $m4_ch_harp  $m4_ch_harp  $r4          $m4_ch_harp |
+    timp: $m4_t1a_timp $m4_t1b_timp $m4_t1b_timp $m4_t1a_timp |
+  }
+
+  %% Coda — Presto gioioso
+  %% Celebratory triplet drive fusing the Scherzo energy with the Finale fanfare.
+  measure 991 {
+    meta @{ tempo: 128 }
+    vln1: $m4_pr_vln1  $m4_t1a_vln1 $m4_pr_vln1  $m4_t1b_vln1 |
+    vln2: $m4_pr_vln2  $m4_t1a_vln2 $m4_pr_vln2  $m4_t1b_vln2 |
+    vla:  $m4_pr_vla   $m4_t1a_vla  $m4_pr_vla   $m4_t1b_vla |
+    vc:   $m4_pr_vc    $m4_t1a_vc   $m4_pr_vc    $m4_t1b_vc |
+    cb:   $m4_pr_cb    $m4_t1a_cb   $m4_pr_cb    $m4_t1b_cb |
+    fl:   $m4_pr_vln1  $m4_t1a_fl   $m4_pr_vln1  $m4_t1b_vln1 |
+    ob:   $m4_t1a_ob   $m4_t1a_ob   $m4_t1a_ob   $m4_t1a_ob |
+    hn:   $m4_pr_hn    $m4_t1a_hn   $m4_pr_hn    $m4_t1b_hn |
+    tpt:  $m4_pr_tpt   $m4_t1a_tpt  $m4_pr_tpt   $m4_t1b_tpt |
+    tbn:  $m4_pr_tbn   $m4_t1a_tbn  $m4_pr_tbn   $m4_t1b_tbn |
+    timp: $m4_pr_timp  $m4_t1a_timp $m4_pr_timp  $m4_t1b_timp |
+  }
+
+  measure 1007 {
+    meta @{ tempo: 132 }
+    vln1: $m4_pr_vln1  $m4_pr_vln1  $m4_t1a_vln1 $m4_t1b_vln1 $m4_pr_vln1 |
+    vln2: $m4_pr_vln2  $m4_pr_vln2  $m4_t1a_vln2 $m4_t1b_vln2 $m4_pr_vln2 |
+    vla:  $m4_pr_vla   $m4_pr_vla   $m4_t1a_vla  $m4_t1b_vla  $m4_pr_vla |
+    vc:   $m4_pr_vc    $m4_pr_vc    $m4_t1a_vc   $m4_t1b_vc   $m4_pr_vc |
+    cb:   $m4_pr_cb    $m4_pr_cb    $m4_t1a_cb   $m4_t1b_cb   $m4_pr_cb |
+    fl:   $m4_pr_vln1  $m4_pr_vln1  $m4_t1a_fl   $m4_t1b_vln1 $m4_pr_vln1 |
+    ob:   $m4_t1a_ob   $m4_t1a_ob   $m4_t1a_ob   $m4_t1a_ob   $m4_t1a_ob |
+    hn:   $m4_pr_hn    $m4_pr_hn    $m4_t1a_hn   $m4_t1b_hn   $m4_pr_hn |
+    tpt:  $m4_pr_tpt   $m4_pr_tpt   $m4_t1a_tpt  $m4_t1b_tpt  $m4_pr_tpt |
+    tbn:  $m4_pr_tbn   $m4_pr_tbn   $m4_t1a_tbn  $m4_t1b_tbn  $m4_pr_tbn |
+    tba:  $m4_ch_tba   $m4_ch_tba   $m4_ch_tba   $m4_ch_tba   $m4_ch_tba |
+    harp: $m4_ch_harp  $m4_ch_harp  $m4_ch_harp  $m4_ch_harp  $m4_ch_harp |
+    timp: $m4_pr_timp  $m4_pr_timp  $m4_t1a_timp $m4_t1b_timp $m4_pr_timp |
+  }
+
+  %% Maestoso Apotheosis — broaden grandly; full brass proclaim the rising sixth in D Major.
+  measure 1027 {
+    meta @{ tempo: 74 }
+    vln1: $m4_ch_vln1 $m4_ch_vln1 |
+    vln2: $m4_ch_vln2 $m4_ch_vln2 |
+    vla:  $m4_ch_vla  $m4_ch_vla |
+    vc:   $m4_ch_vc   $m4_ch_vc |
+    cb:   $m4_ch_cb   $m4_ch_cb |
+    fl:   $m4_ch_vln1 $m4_ch_vln1 |
+    ob:   $m4_t1a_ob  $m4_t1a_ob |
+    hn:   $m4_ch_hn   $m4_ch_hn |
+    tpt:  $m4_ch_tpt  $m4_ch_tpt |
+    tbn:  $m4_ch_tbn  $m4_ch_tbn |
+    tba:  $m4_ch_tba  $m4_ch_tba |
+    harp: $m4_ch_harp $m4_ch_harp |
+    timp: k:1.ff.roll(16).cresc(94, 124) k:4.ff.marc mt:4.ff.marc k:2.ff.roll(8) k:1.ff.roll(16) k:4.ff.marc mt:4.ff.marc ht:4.ff.marc k:4.ff.marc k:1.ff.roll(16) k:4.ff.marc mt:4.ff.marc k:2.ff.roll(8) k:1.ff.roll(16) k:1.ff.roll(16).cresc(102, 126) |
+  }
+
+  %% Final D Major peroration — hold the final chord broadly and let the hall ring.
+  measure 1035 {
+    meta @{ tempo: 62 }
+    vln1: a5:4.ff.marc f#6:4..ff.legato.vib e6:8.ff.legato d6:4.ff.legato b5:2.ff.legato.vib a5:2.ff.legato.vib g5:2.ff.legato.vib e5:2.ff.legato.vib d6:1.ff.legato.vib d6:1.ff.legato.vib d6:1.ff.legato.vib d6:1.ff.legato.vib d6:1.ff.legato.vib.fermata |
+    vln2: [d5 f#5]:1.ff.legato [d5 g5]:1.ff.legato [c#5 g5]:1.ff.legato [d5 f#5]:1.ff.legato [d5 f#5]:1.ff.legato [d5 f#5]:1.ff.legato [d5 f#5]:1.ff.legato [d5 f#5 a5]:1.ff.legato.fermata |
+    vla:  [a4 d5]:1.ff.legato [b4 d5]:1.ff.legato [a4 e5]:1.ff.legato [a4 d5]:1.ff.legato [a4 d5]:1.ff.legato [a4 d5]:1.ff.legato [a4 d5]:1.ff.legato [a4 d5 f#5]:1.ff.legato.fermata |
+    vc:   d2:2.ff.legato f#2:2.ff.legato g2:2.ff.legato d2:2.ff.legato a2:2.ff.legato a1:2.ff.legato [d2 a2 d3]:1.ff.legato [d2 a2 d3]:1.ff.legato [d2 a2 d3]:1.ff.legato [d2 a2 d3]:1.ff.legato [d2 a2 d3]:1.ff.legato.fermata |
+    cb:   d1:1.ff.legato g1:1.ff.legato a1:1.ff.legato d1:1.ff.legato d1:1.ff.legato d1:1.ff.legato d1:1.ff.legato d1:1.ff.legato.fermata |
+    fl:   a5:4.ff.marc f#6:4..ff.legato.vib e6:8.ff.legato d6:4.ff.legato b5:2.ff.legato.vib a5:2.ff.legato.vib g5:2.ff.legato.vib e5:2.ff.legato.vib d6:1.ff.legato.vib d6:1.ff.legato.vib d6:1.ff.legato.vib d6:1.ff.legato.vib d6:1.ff.legato.vib.fermata |
+    ob:   f#5:1.ff.legato.vib g5:1.ff.legato.vib e5:1.ff.legato.vib f#5:1.ff.legato.vib f#5:1.ff.legato.vib f#5:1.ff.legato.vib f#5:1.ff.legato.vib f#5:1.ff.legato.vib.fermata |
+    cl:   d5:1.ff.legato d5:1.ff.legato c#5:1.ff.legato d5:1.ff.legato d5:1.ff.legato d5:1.ff.legato d5:1.ff.legato d5:1.ff.legato.fermata |
+    bsn:  d2:1.ff.legato g2:1.ff.legato a2:1.ff.legato d2:1.ff.legato d2:1.ff.legato d2:1.ff.legato d2:1.ff.legato d2:1.ff.legato.fermata |
+    hn:   [d3 a3 f#4]:1.ff.legato.vib [g3 d4 b4]:1.ff.legato.vib [a3 e4 c#5]:1.ff.legato.vib [d3 a3 f#4]:1.ff.legato.vib [d3 a3 d4]:1.ff.legato.vib [d3 a3 f#4]:1.ff.legato.vib [d3 a3 d4]:1.ff.legato.vib [d3 a3 d4 f#4]:1.ff.legato.vib.fermata |
+    tpt:  [d5 f#5 a5]:1.ff.legato.vib [d5 g5 b5]:1.ff.legato.vib [c#5 e5 a5]:1.ff.legato.vib [d5 f#5 a5]:1.ff.legato.vib [d5 f#5 a5]:1.ff.legato.vib [d5 f#5 a5]:1.ff.legato.vib [d5 f#5 a5]:1.ff.legato.vib [d5 f#5 a5]:1.ff.legato.vib.fermata |
+    tbn:  [d2 a2 f#3]:1.ff.legato [g2 d3 b3]:1.ff.legato [a2 e3 c#4]:1.ff.legato [d2 a2 f#3]:1.ff.legato [d2 a2 d3]:1.ff.legato [d2 a2 f#3]:1.ff.legato [d2 a2 d3]:1.ff.legato [d2 a2 d3 f#3]:1.ff.legato.fermata |
+    tba:  d1:1.ff.legato g1:1.ff.legato a1:1.ff.legato d1:1.ff.legato d1:1.ff.legato d1:1.ff.legato d1:1.ff.legato d1:1.ff.legato.fermata |
+    harp: [d2 a2 d3 f#3 a3 d4 f#4 a4]:1.ff.arp.ped [g2 d3 g3 b3 d4 g4 b4 d5]:1.ff.arp.ped [a2 e3 a3 c#4 e4 a4 c#5 e5]:1.ff.arp.ped [d2 a2 d3 f#3 a3 d4 f#4 a4]:1.ff.arp.ped [d2 a2 d3 f#3 a3 d4 f#4 a4]:1.ff.arp.ped [d2 a2 d3 f#3 a3 d4 f#4 a4]:1.ff.arp.ped [d2 a2 d3 f#3 a3 d4 f#4 a4]:1.ff.arp.ped [d2 a2 d3 f#3 a3 d4 f#4 a4]:1.ff.arp.ped.fermata |
+    timp: k:4.ff.marc r:4 k:2.ff.roll(8) k:4.ff.marc r:4 mt:2.ff.roll(8) k:1.ff.roll(16).cresc(104, 126) k:4.ff.marc mt:4.ff.marc k:4.ff.marc mt:4.ff.marc k:1.ff.roll(16) k:1.ff.roll(16) k:1.ff.roll(16).cresc(106, 127) k:4.ff.marc r:4 r:2 |
+  }
+}

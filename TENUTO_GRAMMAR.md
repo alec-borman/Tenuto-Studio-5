@@ -187,7 +187,7 @@ Chain dot modifiers directly onto any note or chord:
   * `.niente` (exact `0.0` / $-\infty\text{ dB}$ dal niente / al niente expression floor, decoupled from timbre)
   * `.expr(start, end)` (decoupled CC11 expression trajectory independent of CC1 dynamic timbre)
   * `.vol(0..127)` for exact MIDI velocity (e.g., `c4:8.vol(110)`)
-* **Orchestral Bow Placement, Playing Techniques & 5-Mute Bank (v5.7.2):**
+* **Orchestral Bow Placement, Playing Techniques & 5-Mute Bank (v5.7.4):**
   * *Bow & Technique:* `.arco`, `.spicc` (spiccato), `.sul_pont` (bright bridge-adjacent bowing), `.sul_tasto` (flautando fingerboard bowing), `.col_legno` (wood-of-bow percussive strike), `.harmonics` (crystalline string flageolet), `.flutter` / `.flutter_tongue` (16–24 Hz woodwind/brass flutter-tongue LFO), `.portamento` (interval-scaled continuous pitch glide), `.non_vib` (strict vibrato bypass).
   * *5-Mute Filter Bank (orthogonal to articulation):* `.con_sord` (string mute: `>350 Hz` attenuation + `580–800 Hz` bridge resonance), `.straight_mute` (bright metallic brass mute), `.cup_mute` (`~1200 Hz` warm resonant cup mute), `.harmon_mute` (tight `1.8–2.8 kHz` nasal bandpass mute), `.stopped` (stopped French horn: `2*f0` notch + `6.8 kHz` brassy peak).
 * **Continuous Dynamic Swells (Crescendo & Diminuendo):**

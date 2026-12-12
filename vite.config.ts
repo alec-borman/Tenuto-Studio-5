@@ -53,6 +53,45 @@ function tenutoWorkletInlinePlugin(): Plugin {
   };
 }
 
+function spessaWorkletAssetPlugin(): Plugin {
+  const workletFileName = 'spessasynth_processor.min.js';
+  const workletSourcePath = path.resolve(
+    __dirname,
+    'node_modules/spessasynth_lib/dist/spessasynth_processor.min.js'
+  );
+  return {
+    name: 'tenuto-spessasynth-worklet-asset',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const reqPath = (req.url || '').split('?')[0];
+        if (reqPath !== `/${workletFileName}`) {
+          next();
+          return;
+        }
+        try {
+          const content = fs.readFileSync(workletSourcePath);
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          res.end(content);
+        } catch (err) {
+          next(err);
+        }
+      });
+    },
+    generateBundle() {
+      if (fs.existsSync(workletSourcePath)) {
+        const source = fs.readFileSync(workletSourcePath);
+        this.emitFile({
+          type: 'asset',
+          fileName: workletFileName,
+          source,
+        });
+      }
+    },
+  };
+}
+
 const BLOAT_PATHS = [
   'public/assets/aistudio',
   'Case Study.md',
@@ -90,6 +129,7 @@ export default defineConfig(({ mode }) => {
         },
       },
       tenutoWorkletInlinePlugin(),
+      spessaWorkletAssetPlugin(),
       react(),
       tailwindcss(),
     ],

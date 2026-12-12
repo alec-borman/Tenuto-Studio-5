@@ -47,6 +47,12 @@ export type OrchestralTier = 'auto' | 'sfz' | 'spessasynth' | 'procedural';
 
 export type ResolvedOrchestralTier = 'sfz' | 'spessasynth' | 'procedural';
 
+export type AudioTierStatus =
+  | 'tier2_sfz'
+  | 'tier1_sf3'
+  | 'loading_sf3'
+  | 'fallback_procedural';
+
 export type MuteType =
   | 'none'
   | 'con_sord'

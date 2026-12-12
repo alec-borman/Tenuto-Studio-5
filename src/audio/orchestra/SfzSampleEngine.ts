@@ -795,6 +795,8 @@ export class SfzSampleEngine {
   private cacheKeyToZoneRef = new Map<string, { instIdx: number; regionIdx: number }>();
   private zoneLru = new Map<string, { instIdx: number; regionIdx: number; byteLength: number }>();
   private loadedZoneBytes = 0;
+  private realRecordedZoneCount = 0;
+  private proceduralZoneCount = 0;
 
   private liveCc1 = 64;
   private orderCounter = 0;
@@ -842,6 +844,22 @@ export class SfzSampleEngine {
 
   public getInstrumentIndex(instrumentId: string): number {
     return this.instrumentIndexById.get(instrumentId) ?? -1;
+  }
+
+  public getRealRecordedZoneCount(): number {
+    return this.realRecordedZoneCount;
+  }
+
+  public getProceduralZoneCount(): number {
+    return this.proceduralZoneCount;
+  }
+
+  public hasRealRecordedSamples(): boolean {
+    return this.realRecordedZoneCount > 0;
+  }
+
+  public isProceduralOnly(): boolean {
+    return this.realRecordedZoneCount === 0;
   }
 
   public getRegionIndex(instrumentId: string, regionId: string): number {
@@ -991,6 +1009,11 @@ export class SfzSampleEngine {
         const k = inst.regionCacheKeys[r];
         this.zoneLru.delete(k);
         this.loadedZoneBytes = Math.max(0, this.loadedZoneBytes - s.byteLength);
+        if (s.isProcedural) {
+          this.proceduralZoneCount = Math.max(0, this.proceduralZoneCount - 1);
+        } else {
+          this.realRecordedZoneCount = Math.max(0, this.realRecordedZoneCount - 1);
+        }
         inst.regionSamples[r] = null;
         this.notifyZoneEvicted(inst, r);
       }
@@ -1011,6 +1034,11 @@ export class SfzSampleEngine {
       inst.regionSamples[entry.regionIdx] = null;
       this.zoneLru.delete(key);
       this.loadedZoneBytes = Math.max(0, this.loadedZoneBytes - entry.byteLength);
+      if (sample.isProcedural) {
+        this.proceduralZoneCount = Math.max(0, this.proceduralZoneCount - 1);
+      } else {
+        this.realRecordedZoneCount = Math.max(0, this.realRecordedZoneCount - 1);
+      }
       this.notifyZoneEvicted(inst, entry.regionIdx);
       freed += entry.byteLength;
     }
@@ -2826,6 +2854,11 @@ export class SfzSampleEngine {
     const prev = inst.regionSamples[regionIdx];
     if (prev) {
       this.loadedZoneBytes = Math.max(0, this.loadedZoneBytes - prev.byteLength);
+      if (prev.isProcedural) {
+        this.proceduralZoneCount = Math.max(0, this.proceduralZoneCount - 1);
+      } else {
+        this.realRecordedZoneCount = Math.max(0, this.realRecordedZoneCount - 1);
+      }
       this.zoneLru.delete(key);
     }
 
@@ -2837,6 +2870,13 @@ export class SfzSampleEngine {
           const oldInst = this.instruments[entry.instIdx];
           const oldSample = oldInst?.regionSamples[entry.regionIdx] ?? null;
           if (oldSample && this.isSampleInActiveVoice(oldSample)) continue;
+          if (oldSample) {
+            if (oldSample.isProcedural) {
+              this.proceduralZoneCount = Math.max(0, this.proceduralZoneCount - 1);
+            } else {
+              this.realRecordedZoneCount = Math.max(0, this.realRecordedZoneCount - 1);
+            }
+          }
           if (oldInst) {
             oldInst.regionSamples[entry.regionIdx] = null;
             this.notifyZoneEvicted(oldInst, entry.regionIdx);
@@ -2851,6 +2891,11 @@ export class SfzSampleEngine {
     }
 
     inst.regionSamples[regionIdx] = sample;
+    if (sample.isProcedural) {
+      this.proceduralZoneCount++;
+    } else {
+      this.realRecordedZoneCount++;
+    }
     this.zoneLru.set(key, { instIdx: inst.instIdx, regionIdx, byteLength: sample.byteLength });
     this.loadedZoneBytes += sample.byteLength;
   }
@@ -2865,6 +2910,11 @@ export class SfzSampleEngine {
     inst.regionSamples[ref.regionIdx] = null;
     this.zoneLru.delete(cacheKey);
     this.loadedZoneBytes = Math.max(0, this.loadedZoneBytes - sample.byteLength);
+    if (sample.isProcedural) {
+      this.proceduralZoneCount = Math.max(0, this.proceduralZoneCount - 1);
+    } else {
+      this.realRecordedZoneCount = Math.max(0, this.realRecordedZoneCount - 1);
+    }
     this.notifyZoneEvicted(inst, ref.regionIdx);
   }
 
