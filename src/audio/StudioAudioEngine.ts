@@ -1,6 +1,11 @@
 import { CompiledScore, TrackDefinition, ClipDefinition, RubatoSegment } from '../parser/DocumentParser';
 import { AtomicEvent } from '../parser/ASTSerializer';
 import {
+  DEFAULT_MASTER_VOLUME_SCALAR,
+  clampMasterVolumeScalar,
+  computeMasterGainValue,
+} from './masterGain';
+import {
   integrateLinearTempoRampSeconds,
   invertLinearTempoRampWhole,
 } from '../parser/TemporalEngine';
@@ -477,7 +482,7 @@ export class StudioAudioEngine {
   private soloedGroups: Set<string> = new Set();
   private sidechainTapMode: 'pre_fx' | 'post_fx' | 'post_mixer' = 'post_fx';
   private polyphonyScalar: number = 1.0;
-  private masterVolumeScalar: number = 0.8;
+  private masterVolumeScalar: number = DEFAULT_MASTER_VOLUME_SCALAR;
 
   private scheduledTimeline: ScheduledNoteEvent[] = [];
   private prebakedScoreSignature: string | null = null;
@@ -552,9 +557,12 @@ export class StudioAudioEngine {
   public onClipFollowTransition?: (trackId: string, nextClip: ClipDefinition | null) => void;
 
   public setMasterVolume(scalar: number): void {
-    this.masterVolumeScalar = Math.max(0, Math.min(2.5, scalar));
+    this.masterVolumeScalar = clampMasterVolumeScalar(scalar);
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setValueAtTime(0.48 * this.masterVolumeScalar, this.ctx.currentTime || 0);
+      this.masterGain.gain.setValueAtTime(
+        computeMasterGainValue(this.masterVolumeScalar),
+        this.ctx.currentTime || 0
+      );
     }
   }
 
@@ -1255,7 +1263,7 @@ export class StudioAudioEngine {
       this.rebuildMasterChain(this.ctx);
     } else {
       this.masterGain.gain.setValueAtTime(
-        0.48 * this.masterVolumeScalar,
+        computeMasterGainValue(this.masterVolumeScalar),
         this.ctx.currentTime || 0
       );
     }
@@ -1302,7 +1310,7 @@ export class StudioAudioEngine {
     }
 
     this.masterGain = ctx.createGain();
-    this.masterGain.gain.value = 0.48 * this.masterVolumeScalar;
+    this.masterGain.gain.value = computeMasterGainValue(this.masterVolumeScalar);
 
     let masterOutputNode: AudioNode = this.masterGain;
     if (typeof ctx.createBiquadFilter === 'function') {
@@ -1321,11 +1329,11 @@ export class StudioAudioEngine {
     if (typeof (ctx as unknown as { createDynamicsCompressor?: unknown }).createDynamicsCompressor === 'function') {
       const comp = ctx.createDynamicsCompressor();
       const now = ctx.currentTime || 0;
-      comp.threshold?.setValueAtTime?.(-2.4, now);
-      comp.knee?.setValueAtTime?.(6, now);
-      comp.ratio?.setValueAtTime?.(12.0, now);
+      comp.threshold?.setValueAtTime?.(-1.5, now);
+      comp.knee?.setValueAtTime?.(4, now);
+      comp.ratio?.setValueAtTime?.(14.0, now);
       comp.attack?.setValueAtTime?.(0.002, now);
-      comp.release?.setValueAtTime?.(0.18, now);
+      comp.release?.setValueAtTime?.(0.16, now);
       comp.connect(ctx.destination);
       masterOutputNode.connect(comp);
       this.compressorNode = comp;

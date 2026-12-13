@@ -43,6 +43,7 @@ import {
   type AudioTierStatus,
   type OrchestralTelemetrySnapshot,
 } from '../audio/orchestra/types';
+import { DEFAULT_MASTER_VOLUME_PERCENT } from '../audio/masterGain';
 
 export const IPHONE_15_PRO_STORAGE_KEY = 'tenuto_viewport_iphone15pro_v1';
 
@@ -338,7 +339,7 @@ export default function SplitWorkspace() {
   const [activeSelection, setActiveSelection] = useState<any>(null);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [isLooping, setIsLooping] = useState<boolean>(false);
-  const [masterVolume, setMasterVolume] = useState<number>(80);
+  const [masterVolume, setMasterVolume] = useState<number>(DEFAULT_MASTER_VOLUME_PERCENT);
   const displayRefreshTelemetry = useDisplayRefreshRate();
   const [activeMainView, setActiveMainView] = useState<MainStudioView>('piano_roll');
   const [activeBottomDock, setActiveBottomDock] = useState<BottomDockTab>(null);
@@ -1846,35 +1847,9 @@ export default function SplitWorkspace() {
               onClick={() =>
                 setActiveMainView((prev) => (prev === 'tab_flow' ? 'piano_roll' : 'tab_flow'))
               }
-              className="px-2.5 py-1 rounded-full text-[11px] font-mono bg-zinc-800 hover:bg-zinc-700 text-amber-200 border border-amber-400/30 cursor-pointer shrink-0 whitespace-nowrap"
+              className="px-2.5 py-1 rounded-md text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-slate-200 border border-zinc-700 cursor-pointer shrink-0 whitespace-nowrap"
             >
-              {activeMainView === 'tab_flow' ? 'View: Guitar Tab' : 'View: Scroll Roll'}
-            </button>
-
-            <button
-              type="button"
-              data-testid="stage-paste-ten-btn"
-              aria-label="Paste Tenuto Score from Clipboard"
-              onClick={handlePasteTenFromClipboard}
-              className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-400 text-black hover:bg-amber-300 cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
-              title="Paste .ten code from clipboard"
-            >
-              📋 Paste .ten
-            </button>
-
-            <button
-              type="button"
-              data-testid="stage-predownload-btn"
-              aria-label="Pre-Download Score Offline"
-              onClick={handlePredownloadScore}
-              className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-sky-500 text-black hover:bg-sky-400 cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
-              title="Pre-download SoundFont banks and pre-bake synth voices for offline playback"
-            >
-              {predownloadState.status === 'ready'
-                ? '✓ Cached'
-                : predownloadState.status === 'downloading'
-                  ? `⏳ ${predownloadState.percent ?? 0}%`
-                  : '⬇ Cache'}
+              {activeMainView === 'tab_flow' ? 'Guitar Tab' : 'Piano Roll'}
             </button>
 
             {isIphonePortrait && (
@@ -1883,10 +1858,10 @@ export default function SplitWorkspace() {
                 data-testid="undo-rotation-btn"
                 aria-label="Undo iPhone Rotation"
                 onClick={handleUndoRotation}
-                className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-cyan-400 text-black hover:bg-cyan-300 cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
+                className="px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 cursor-pointer shrink-0 whitespace-nowrap"
                 title="Undo vertical iPhone rotation and return to desktop view (Esc)"
               >
-                ↺ Undo Rotation
+                Undo Rotation
               </button>
             )}
 
@@ -1895,10 +1870,10 @@ export default function SplitWorkspace() {
               data-testid="exit-fullscreen-btn"
               aria-label="Exit Fullscreen and Portrait Mode"
               onClick={handleExitAllImmersive}
-              className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-rose-600 text-white hover:bg-rose-500 cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
+              className="px-2.5 py-1 rounded-md text-xs font-medium bg-rose-600/90 text-white hover:bg-rose-500 cursor-pointer shrink-0 whitespace-nowrap"
               title="Exit Fullscreen / Portrait Mode (Press Esc)"
             >
-              ✕ Exit (Esc)
+              Exit (Esc)
             </button>
           </div>
         )}
@@ -1980,53 +1955,46 @@ export default function SplitWorkspace() {
               } h-full w-full border-r border-slate-800 bg-[#0B0F19] flex-col min-h-0 overflow-hidden`}
             >
           <div className="h-8 bg-slate-900 border-b border-slate-800 px-4 flex items-center justify-between shrink-0">
-            <div className="flex items-center gap-2.5">
-              <span className="text-[11px] uppercase font-semibold tracking-wider text-slate-400">
-                Tenuto Source Code (.ten)
+            <div className="flex items-center gap-2 text-xs">
+              <span className="font-medium text-slate-300">
+                Tenuto Source (.ten)
+              </span>
+              <span className="text-slate-600" aria-hidden="true">
+                ·
               </span>
               <span
                 data-testid="code-memory-status"
-                className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
-                  memoryStatus === 'saving'
-                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
-                    : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                className={`text-xs font-mono ${
+                  memoryStatus === 'saving' ? 'text-amber-300' : 'text-slate-400'
                 }`}
                 title="Debounced LocalStorage Code Memory (500ms)"
               >
-                {memoryStatus === 'saving' ? '● Saving...' : '✓ Saved'}
+                {memoryStatus === 'saving' ? 'Saving...' : 'Saved'}
               </span>
               {isCompilingLargeScore && (
-                <span
-                  data-testid="large-score-compiling-badge"
-                  className="text-[10px] font-mono px-1.5 py-0.5 rounded border bg-sky-500/15 border-sky-500/40 text-sky-300"
-                >
-                  ⟳ Compiling...
-                </span>
+                <>
+                  <span className="text-slate-600" aria-hidden="true">
+                    ·
+                  </span>
+                  <span
+                    data-testid="large-score-compiling-badge"
+                    className="text-xs font-mono text-sky-300"
+                  >
+                    Compiling...
+                  </span>
+                </>
               )}
             </div>
 
             <div className="flex items-center gap-2">
-              <span className="text-[11px] font-mono text-slate-500 hidden sm:inline">
-                Single Source of Truth • Tab switches View
-              </span>
-              <button
-                type="button"
-                data-testid="paste-ten-code-btn"
-                aria-label="Paste Tenuto Code from Clipboard"
-                onClick={handlePasteTenFromClipboard}
-                className="text-[10px] font-mono font-semibold px-2.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 transition-colors cursor-pointer"
-                title="One-tap paste .ten score from clipboard (Mobile & Desktop)"
-              >
-                📋 Paste .ten
-              </button>
               <button
                 type="button"
                 aria-label="Reset Code Memory"
                 onClick={handleResetCodeMemory}
-                className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-950 hover:bg-rose-950/50 border border-slate-800 hover:border-rose-500/40 text-slate-400 hover:text-rose-300 transition-colors cursor-pointer"
+                className="text-xs px-2 py-0.5 rounded bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-slate-700 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
                 title="Clear saved code memory and restore default sketch"
               >
-                Reset Memory
+                Reset
               </button>
             </div>
           </div>
@@ -2058,17 +2026,17 @@ export default function SplitWorkspace() {
                 : 'h-8 bg-slate-900 border-b border-slate-800 px-4 flex items-center justify-between shrink-0'
             }
           >
-            <span className="text-[11px] uppercase font-semibold tracking-wider text-slate-400">
+            <span className="text-xs font-medium text-slate-300">
               {activeMainView === 'session'
-                ? 'Session View (Clip & Scene Matrix)'
+                ? 'Session View'
                 : activeMainView === 'arrangement'
-                  ? 'Arrangement View (Timeline & Locators)'
+                  ? 'Arrangement View'
                   : activeMainView === 'tab_flow'
-                    ? 'Tab & Voice-Leading Chord Flow'
+                    ? 'Tab & Chord Flow'
                     : 'Scrolling Piano Roll View'}
             </span>
-            <span className="text-[11px] font-mono text-emerald-400">
-              {compiledEvents.length} Notes Compiled
+            <span className="text-xs font-mono tabular-nums text-slate-400">
+              {compiledEvents.length} {compiledEvents.length === 1 ? 'note' : 'notes'}
             </span>
           </div>
 

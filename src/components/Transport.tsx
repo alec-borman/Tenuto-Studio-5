@@ -1,6 +1,18 @@
-import React from 'react';
-import { Smartphone } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ChevronDown,
+  Code2,
+  Download,
+  Maximize2,
+  Minimize2,
+  Pause,
+  Play,
+  Smartphone,
+  Square,
+  Volume2,
+} from 'lucide-react';
 import { PRESET_SCORES } from '../presets/presetScores';
+import { DEFAULT_MASTER_VOLUME_PERCENT } from '../audio/masterGain';
 import type { AudioTierStatus } from '../audio/orchestra/types';
 
 export type MainStudioView = 'piano_roll' | 'tab_flow' | 'session' | 'arrangement';
@@ -57,8 +69,6 @@ function TransportInner({
   isPlaying,
   onTogglePlay,
   onStop,
-  isLooping = false,
-  onToggleLoop,
   tempo = 120,
   timeSignature = '4/4',
   title = 'Untitled Score',
@@ -66,7 +76,7 @@ function TransportInner({
   rootKey = 'C',
   scaleName = 'chromatic',
   onKeyScaleChange,
-  masterVolume = 80,
+  masterVolume = DEFAULT_MASTER_VOLUME_PERCENT,
   onMasterVolumeChange,
   onSelectPreset,
   onOpenPublishedSongs,
@@ -80,50 +90,79 @@ function TransportInner({
   onToggleBottomDock,
   isCodeVisible = true,
   onToggleCodeVisible,
-  isMetronomeEnabled = false,
-  onToggleMetronome,
-  countInBars = 0,
-  onCountInBarsChange,
-  onTapTempo,
-  onCaptureMidi,
   isFullscreen = false,
   onToggleFullscreen,
   isIphonePortrait = false,
   onToggleIphonePortrait,
-  onPredownloadScore,
-  predownloadState,
-  displayRefreshRateHz = 60,
-  audioTierStatus = 'fallback_procedural',
 }: TransportProps) {
+  const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+
   const measureNum = Math.floor(currentBeat / 4) + 1;
   const beatInMeasure = Math.floor(currentBeat % 4) + 1;
-  const audioTierBadgeMeta =
-    audioTierStatus === 'tier2_sfz'
-      ? { label: 'Tier 2: SFZ', className: 'text-emerald-300' }
-      : audioTierStatus === 'tier1_sf3'
-        ? { label: 'Tier 1: SF3', className: 'text-sky-300' }
-        : audioTierStatus === 'loading_sf3'
-          ? { label: 'Loading SF3...', className: 'text-amber-300' }
-          : { label: 'Fallback: Procedural', className: 'text-slate-400' };
   const hasSecondTier = Boolean(
     onMainViewChange || onToggleBottomDock || onToggleCodeVisible || onKeyScaleChange
   );
 
+  const exportItems = [
+    onExportWav
+      ? { id: 'wav', testId: 'export-wav-btn', label: 'Audio (.wav)', onClick: onExportWav }
+      : null,
+    onExportScd
+      ? { id: 'scd', testId: 'export-scd-btn', label: 'SuperCollider (.scd)', onClick: onExportScd }
+      : null,
+    onExportStrudel
+      ? {
+          id: 'strudel',
+          testId: 'export-strudel-btn',
+          label: 'Strudel (.strudel)',
+          onClick: onExportStrudel,
+        }
+      : null,
+    onExportMusicXml
+      ? {
+          id: 'musicxml',
+          testId: 'export-musicxml-btn',
+          label: 'MusicXML (.musicxml)',
+          onClick: onExportMusicXml,
+        }
+      : null,
+  ].filter((item): item is NonNullable<typeof item> => item !== null);
+
+  useEffect(() => {
+    if (!isExportMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setIsExportMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsExportMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isExportMenuOpen]);
+
   return (
-    <header className="w-full bg-slate-900 border-b border-slate-800 flex flex-col shrink-0 shadow-lg z-20 relative select-none">
-      {/* Tier 1: Studio Control Bar (Wraps cleanly inside 393px iPhone 15 Pro portrait frame without clipping) */}
+    <header className="w-full bg-slate-900 border-b border-slate-800 flex flex-col shrink-0 z-20 relative select-none">
+      {/* Tier 1: Primary Transport & Studio Controls */}
       <div
         className={`${
           isIphonePortrait
-            ? 'min-h-10 py-1.5 px-2 flex flex-wrap items-center justify-between gap-1.5'
-            : 'h-11 px-3 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar'
+            ? 'min-h-10 py-1.5 px-2.5 flex flex-wrap items-center justify-between gap-2'
+            : 'h-11 px-4 flex items-center justify-between gap-4'
         } w-full`}
       >
         {/* Left: Brand & Demo Score Selector */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <div className="font-ui text-xs font-semibold tracking-wider text-slate-200 flex items-center whitespace-nowrap">
-            <span className="w-2 h-2 rounded-full bg-blue-500 mr-1 shadow-[0_0_8px_#3b82f6]" />
-            Tenuto<span className="text-blue-500 font-bold px-0.5">Studio</span>5
+        <div className="flex items-center gap-3 shrink-0 min-w-0">
+          <div className="font-ui text-sm font-semibold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
+            Tenuto<span className="text-blue-400">Studio</span>5
           </div>
 
           {onSelectPreset && (
@@ -134,10 +173,10 @@ function TransportInner({
                 const preset = PRESET_SCORES.find((p) => p.id === e.target.value);
                 if (preset) onSelectPreset(preset.code);
               }}
-              className={`bg-slate-950 border border-slate-700 hover:border-slate-600 text-slate-300 rounded-md outline-none focus:border-blue-500 transition-colors truncate cursor-pointer ${
+              className={`bg-slate-950 border border-slate-800 hover:border-slate-700 text-slate-200 rounded-md outline-none focus:border-blue-500 transition-colors truncate cursor-pointer ${
                 isIphonePortrait
-                  ? 'max-w-[118px] text-[11px] px-1.5 py-0.5'
-                  : 'max-w-[200px] text-xs px-2 py-1'
+                  ? 'max-w-[130px] text-[11px] px-2 py-1'
+                  : 'max-w-[210px] text-xs px-2.5 py-1'
               }`}
             >
               <option value="" disabled>
@@ -157,148 +196,80 @@ function TransportInner({
               data-testid="open-published-songs-btn"
               aria-label="Open Published Songs and Version Diff"
               onClick={onOpenPublishedSongs}
-              className="bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/50 text-indigo-200 text-xs font-semibold py-1 px-2.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              title="Browse published .txt compositions, inspect version history, and diff updates"
+              className="bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium py-1 px-2.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="Browse published .txt compositions and version history"
             >
-              📜 Published
+              Published
             </button>
           )}
         </div>
 
-        {/* Center: Transport Action Buttons & Compact Clock Readout */}
-        <div className="flex flex-wrap items-center gap-1 shrink-0">
+        {/* Center: Play, Stop & Clean Clock Readout */}
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={onTogglePlay}
             className={`${
               isPlaying ? 'bg-amber-600 hover:bg-amber-500' : 'bg-blue-600 hover:bg-blue-500'
-            } transition-colors shadow-md text-white font-bold ${
-              isIphonePortrait ? 'py-1 px-3 text-[11px]' : 'py-1 px-4 text-xs'
-            } rounded-md uppercase tracking-wider cursor-pointer whitespace-nowrap shrink-0`}
+            } inline-flex items-center gap-1.5 transition-colors text-white font-semibold ${
+              isIphonePortrait ? 'py-1 px-3 text-[11px]' : 'py-1 px-3.5 text-xs'
+            } rounded-md cursor-pointer whitespace-nowrap shrink-0`}
           >
-            {isPlaying ? 'Pause' : 'Play'}
+            {isPlaying ? (
+              <Pause className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+            ) : (
+              <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+            )}
+            <span>{isPlaying ? 'Pause' : 'Play'}</span>
           </button>
 
           {onStop && (
             <button
               type="button"
               onClick={onStop}
-              className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 font-semibold py-1 px-2.5 rounded-md text-xs uppercase transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium py-1 px-2.5 rounded-md text-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              Stop
+              <Square className="w-3 h-3 fill-current" aria-hidden="true" />
+              <span>Stop</span>
             </button>
           )}
 
-          {onToggleLoop && (
-            <button
-              type="button"
-              onClick={onToggleLoop}
-              className={`${
-                isLooping
-                  ? 'bg-indigo-600/30 border-indigo-500 text-indigo-300'
-                  : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
-              } border font-semibold py-1 px-2.5 rounded-md text-xs uppercase transition-colors cursor-pointer whitespace-nowrap shrink-0`}
-            >
-              Loop
-            </button>
-          )}
-
-          {onTapTempo && (
-            <button
-              type="button"
-              aria-label="Tap Tempo"
-              onClick={onTapTempo}
-              className="bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-300 font-semibold py-1 px-2 rounded-md text-xs uppercase transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              title="Tap repeatedly to set project BPM"
-            >
-              Tap
-            </button>
-          )}
-
-          {onToggleMetronome && (
-            <button
-              type="button"
-              aria-label="Toggle Metronome"
-              onClick={onToggleMetronome}
-              className={`${
-                isMetronomeEnabled
-                  ? 'bg-amber-500/25 border-amber-500 text-amber-300'
-                  : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
-              } border font-semibold py-1 px-2 rounded-md text-xs uppercase transition-colors cursor-pointer whitespace-nowrap shrink-0`}
-              title="Toggle Metronome Click Track"
-            >
-              Click
-            </button>
-          )}
-
-          {onCountInBarsChange && (
-            <select
-              aria-label="Count-In Bars"
-              value={countInBars}
-              onChange={(e) => onCountInBarsChange(parseInt(e.target.value, 10))}
-              className="bg-slate-950 border border-slate-800 text-slate-300 text-xs rounded-md px-1.5 py-1 outline-none cursor-pointer whitespace-nowrap shrink-0"
-              title="Recording / Launch Count-In Bars"
-            >
-              <option value={0}>No Count-In</option>
-              <option value={1}>1 Bar In</option>
-              <option value={2}>2 Bars In</option>
-              <option value={4}>4 Bars In</option>
-            </select>
-          )}
-
-          {onCaptureMidi && (
-            <button
-              type="button"
-              aria-label="Capture MIDI"
-              onClick={onCaptureMidi}
-              className="bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/50 text-purple-300 font-semibold py-1 px-2.5 rounded-md text-xs uppercase transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              title="Retroactively capture notes into a new .ten measure"
-            >
-              Capture
-            </button>
-          )}
-
-          {/* Compact Clock & Tempo Pill */}
-          <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-md px-2.5 py-1 text-xs font-mono whitespace-nowrap shrink-0">
+          <div className="flex items-center gap-2 pl-2 text-xs font-mono tabular-nums text-slate-300 whitespace-nowrap shrink-0">
             {!hasSecondTier && (
               <>
                 <span className="text-slate-300 truncate max-w-[140px]" title={title}>
                   {title}
                 </span>
-                <span className="text-slate-700">|</span>
+                <span className="text-slate-600" aria-hidden="true">
+                  ·
+                </span>
               </>
             )}
-            <span className="text-emerald-400 font-semibold whitespace-nowrap">{tempo} BPM</span>
-            <span className="text-slate-400 whitespace-nowrap">{timeSignature}</span>
-            <span className="text-slate-700">|</span>
-            <span className="text-blue-400 font-semibold whitespace-nowrap">
+            <span className="text-slate-100 font-medium">{tempo} BPM</span>
+            <span className="text-slate-600" aria-hidden="true">
+              ·
+            </span>
+            <span className="text-slate-400">{timeSignature}</span>
+            <span className="text-slate-600" aria-hidden="true">
+              ·
+            </span>
+            <span className="text-blue-400 font-medium">
               M{measureNum}:{beatInMeasure}
-            </span>
-            <span className="text-slate-700">|</span>
-            <span
-              data-testid="display-refresh-rate-badge"
-              className="text-cyan-400 font-semibold whitespace-nowrap"
-              title={`Display VSync Refresh Rate: ${displayRefreshRateHz} Hz (${(1000 / Math.max(1, displayRefreshRateHz)).toFixed(2)} ms/frame)`}
-            >
-              {displayRefreshRateHz} Hz
-            </span>
-            <span className="text-slate-700">|</span>
-            <span
-              data-testid="audio-tier-badge"
-              className={`${audioTierBadgeMeta.className} font-semibold whitespace-nowrap`}
-              title={`Active Orchestral Audio Tier: ${audioTierBadgeMeta.label}`}
-            >
-              {audioTierBadgeMeta.label}
             </span>
           </div>
         </div>
 
-        {/* Right: Master Volume, Rotate iPhone 15 Pro & Export WAV */}
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+        {/* Right: Master Volume, Export Menu, Portrait & Fullscreen */}
+        <div className="flex items-center gap-2 shrink-0">
           {onMasterVolumeChange && !isIphonePortrait && (
-            <div className="flex items-center gap-1.5 bg-slate-950 border border-slate-800 rounded-md px-2 py-1 whitespace-nowrap">
-              <label htmlFor="master-volume-slider" className="text-[11px] font-mono text-slate-400">
-                Vol
+            <div className="flex items-center gap-2 px-2 py-1 whitespace-nowrap">
+              <label
+                htmlFor="master-volume-slider"
+                className="inline-flex items-center gap-1 text-xs text-slate-400 cursor-pointer"
+                title="Master Volume"
+              >
+                <Volume2 className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                <span className="sr-only">Master Volume</span>
               </label>
               <input
                 id="master-volume-slider"
@@ -308,82 +279,53 @@ function TransportInner({
                 max="200"
                 value={masterVolume}
                 onChange={(e) => onMasterVolumeChange(parseInt(e.target.value, 10))}
-                className="w-16 accent-blue-500 cursor-pointer"
+                className="w-20 accent-blue-500 cursor-pointer"
               />
-              <span className="text-[11px] font-mono text-slate-300 w-8 text-right">
+              <span className="text-xs font-mono tabular-nums text-slate-300 w-9 text-right">
                 {masterVolume}%
               </span>
             </div>
           )}
 
-          {onPredownloadScore && (
-            <button
-              type="button"
-              data-testid="predownload-score-btn"
-              aria-label="Pre-Download Score Audio and Samples"
-              disabled={predownloadState?.status === 'downloading'}
-              onClick={onPredownloadScore}
-              className={`border text-xs font-semibold py-1 px-2.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                predownloadState?.status === 'ready'
-                  ? 'bg-teal-500/25 border-teal-400/60 text-teal-200'
-                  : predownloadState?.status === 'downloading'
-                    ? 'bg-amber-500/20 border-amber-400/50 text-amber-200 cursor-wait'
-                    : 'bg-sky-600/20 hover:bg-sky-600/30 border-sky-500/50 text-sky-200'
-              }`}
-              title="Pre-download all SoundFont samples and pre-bake all synth voices for offline / bad-internet playback"
-            >
-              {predownloadState?.status === 'downloading'
-                ? `⏳ ${predownloadState.label || `Caching ${predownloadState.percent ?? 0}%...`}`
-                : predownloadState?.status === 'ready'
-                  ? '✓ Cached Offline'
-                  : '⬇ Pre-Download'}
-            </button>
-          )}
+          {exportItems.length > 0 && (
+            <div ref={exportMenuRef} className="relative shrink-0">
+              <button
+                type="button"
+                aria-label="Export Score"
+                aria-expanded={isExportMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => setIsExportMenuOpen((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium py-1 px-2.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                <span>Export</span>
+                <ChevronDown className="w-3 h-3 text-slate-400" aria-hidden="true" />
+              </button>
 
-          {onExportWav && (
-            <button
-              type="button"
-              onClick={onExportWav}
-              className="bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/50 text-emerald-300 text-xs font-semibold py-1 px-3 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              Export WAV
-            </button>
-          )}
-
-          {onExportScd && (
-            <button
-              type="button"
-              data-testid="export-scd-btn"
-              onClick={onExportScd}
-              title="Export score as a standalone SuperCollider (.scd) SynthDef + Pbind script"
-              className="bg-fuchsia-600/20 hover:bg-fuchsia-600/30 border border-fuchsia-500/50 text-fuchsia-300 text-xs font-semibold py-1 px-3 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              Export .scd
-            </button>
-          )}
-
-          {onExportStrudel && (
-            <button
-              type="button"
-              data-testid="export-strudel-btn"
-              onClick={onExportStrudel}
-              title="Export score as a Strudel / TidalCycles (.strudel) live-coding pattern script"
-              className="bg-teal-600/20 hover:bg-teal-600/30 border border-teal-500/50 text-teal-300 text-xs font-semibold py-1 px-3 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              Export .strudel
-            </button>
-          )}
-
-          {onExportMusicXml && (
-            <button
-              type="button"
-              data-testid="export-musicxml-btn"
-              onClick={onExportMusicXml}
-              title="Export score as a MusicXML 4.0 (.musicxml) engraving document for MuseScore / Dorico / Finale"
-              className="bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/50 text-amber-300 text-xs font-semibold py-1 px-3 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              Export .musicxml
-            </button>
+              {isExportMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Export formats"
+                  className="absolute right-0 mt-1.5 w-48 rounded-md bg-slate-900 border border-slate-700 shadow-xl py-1 z-50"
+                >
+                  {exportItems.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="menuitem"
+                      data-testid={item.testId}
+                      onClick={() => {
+                        setIsExportMenuOpen(false);
+                        item.onClick();
+                      }}
+                      className="w-full text-left px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
 
           {onToggleIphonePortrait && (
@@ -393,21 +335,20 @@ function TransportInner({
               aria-label="Rotate to iPhone 15 Pro Vertical Portrait Viewport"
               aria-pressed={isIphonePortrait}
               onClick={onToggleIphonePortrait}
-              className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors border cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors border cursor-pointer whitespace-nowrap shrink-0 ${
                 isIphonePortrait
-                  ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/50 shadow-xs'
-                  : 'bg-slate-950 hover:bg-slate-800 text-slate-300 border-slate-700'
+                  ? 'bg-blue-600/20 text-blue-300 border-blue-500/50'
+                  : 'bg-slate-950 hover:bg-slate-800 text-slate-300 border-slate-800'
               }`}
-              title="Rotate interface to vertical 9:16 portrait resolution (393×852 logical / 1179×2556 native 3x)"
+              title="Rotate interface to vertical 9:16 portrait resolution (393×852 logical)"
             >
               <Smartphone
                 className={`w-3.5 h-3.5 transition-transform ${
-                  isIphonePortrait ? 'rotate-0 text-cyan-300' : '-rotate-90 text-slate-400'
+                  isIphonePortrait ? 'rotate-0 text-blue-300' : '-rotate-90 text-slate-400'
                 }`}
+                aria-hidden="true"
               />
-              <span>
-                {isIphonePortrait ? 'Portrait 9:16 (1179×2556)' : 'Rotate Portrait 9:16'}
-              </span>
+              <span>{isIphonePortrait ? 'Portrait 9:16' : 'Portrait'}</span>
             </button>
           )}
 
@@ -418,59 +359,65 @@ function TransportInner({
               onClick={onToggleFullscreen}
               className={`${
                 isFullscreen
-                  ? 'bg-blue-600/30 border-blue-500 text-blue-200'
-                  : 'bg-slate-950 hover:bg-slate-800 border-slate-700 text-slate-300'
-              } border text-xs font-semibold py-1 px-2.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0`}
+                  ? 'bg-blue-600/25 border-blue-500/60 text-blue-200'
+                  : 'bg-slate-950 hover:bg-slate-800 border-slate-800 text-slate-300'
+              } inline-flex items-center gap-1.5 border text-xs font-medium py-1 px-2.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0`}
               title={isFullscreen ? 'Exit Fullscreen (Esc)' : 'Enter Fullscreen Studio Mode'}
             >
-              {isFullscreen ? '⤓ Exit Full' : '⛶ Fullscreen'}
+              {isFullscreen ? (
+                <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span>{isFullscreen ? 'Exit Full' : 'Fullscreen'}</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Tier 2: Dedicated Studio Navigation, Score Title, Key/Scale Lock & Bottom Dock Bar */}
+      {/* Tier 2: Workspace Navigation, Key/Scale & Bottom Docks */}
       {hasSecondTier && (
         <div
           className={`${
             isIphonePortrait
-              ? 'min-h-8 py-1 px-2 flex flex-wrap items-center justify-between gap-1'
-              : 'h-9 px-3 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar'
+              ? 'min-h-8 py-1 px-2.5 flex flex-wrap items-center justify-between gap-1.5'
+              : 'h-9 px-4 flex items-center justify-between gap-4'
           } w-full bg-slate-950/90 border-t border-slate-800/80`}
         >
-          {/* Left: .ten Code Toggle, Active Score Title & Global Key/Scale Selectors */}
-          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {/* Left: Code Editor Toggle, Active Score Title & Key/Scale */}
+          <div className="flex items-center gap-3 shrink-0 min-w-0">
             {onToggleCodeVisible && (
               <button
                 type="button"
                 aria-label="Toggle Code Editor"
                 onClick={onToggleCodeVisible}
-                className={`px-2.5 py-0.5 rounded text-[11px] font-mono font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   isCodeVisible !== false
-                    ? 'bg-blue-600/20 border-blue-500/60 text-blue-300'
-                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                    ? 'bg-slate-800 border-slate-700 text-slate-100'
+                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
                 }`}
                 title="Show/Hide Tenuto Code Editor"
               >
-                {isCodeVisible !== false ? '◀ Hide .ten Code' : '▶ Show .ten Code'}
+                <Code2 className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                <span>{isCodeVisible !== false ? 'Hide Code' : 'Show Code'}</span>
               </button>
             )}
 
-            <div className="flex items-center gap-2 bg-slate-900 border border-slate-800 rounded px-2.5 py-0.5 text-[11px] font-mono whitespace-nowrap">
-              <span className="text-slate-400">Score:</span>
-              <span className="text-slate-200 font-semibold truncate max-w-[220px]" title={title}>
-                {title}
-              </span>
-            </div>
+            <span
+              className="text-xs font-medium text-slate-300 truncate max-w-[190px]"
+              title={title}
+            >
+              {title}
+            </span>
 
             {onKeyScaleChange && (
-              <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded px-2 py-0.5 text-[11px] font-mono whitespace-nowrap">
-                <span className="text-slate-400">Key:</span>
+              <div className="flex items-center gap-1.5 text-xs whitespace-nowrap shrink-0">
+                <span className="text-slate-500">Key</span>
                 <select
                   aria-label="Key Signature"
                   value={rootKey || 'C'}
                   onChange={(e) => onKeyScaleChange(e.target.value, scaleName || 'chromatic')}
-                  className="bg-slate-950 border border-slate-700 text-amber-300 text-[11px] rounded px-1.5 py-0.2 outline-none cursor-pointer"
+                  className="bg-slate-900 border border-slate-800 hover:border-slate-700 text-slate-200 text-xs rounded px-1.5 py-0.5 outline-none cursor-pointer"
                 >
                   {['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'].map((k) => (
                     <option key={k} value={k}>
@@ -482,7 +429,7 @@ function TransportInner({
                   aria-label="Scale Mode"
                   value={scaleName || 'chromatic'}
                   onChange={(e) => onKeyScaleChange(rootKey || 'C', e.target.value)}
-                  className="bg-slate-950 border border-slate-700 text-cyan-300 text-[11px] rounded px-1.5 py-0.2 outline-none cursor-pointer"
+                  className="bg-slate-900 border border-slate-800 hover:border-slate-700 text-slate-300 text-xs rounded px-1.5 py-0.5 outline-none cursor-pointer"
                 >
                   <option value="chromatic">Chromatic</option>
                   <option value="major">Major</option>
@@ -499,13 +446,13 @@ function TransportInner({
             )}
           </div>
 
-          {/* Center: Main Studio View Switcher (Piano Roll | Session | Arrangement) */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Center: Main Studio View Switcher */}
+          <div className="flex items-center shrink-0">
             {onMainViewChange && (
               <div
                 role="group"
                 aria-label="Main Studio View Switcher"
-                className="flex items-center bg-slate-900 border border-slate-800 rounded-md p-0.5 text-[11px] font-mono whitespace-nowrap"
+                className="flex items-center bg-slate-900 border border-slate-800 rounded-md p-0.5 text-xs whitespace-nowrap"
               >
                 {(
                   [
@@ -520,9 +467,9 @@ function TransportInner({
                     type="button"
                     aria-label={`Switch to ${tab.label} View`}
                     onClick={() => onMainViewChange(tab.id)}
-                    className={`px-3 py-0.5 rounded transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`px-2.5 py-0.5 rounded transition-colors cursor-pointer whitespace-nowrap ${
                       (activeMainView || 'piano_roll') === tab.id
-                        ? 'bg-blue-600 text-white font-semibold shadow-xs'
+                        ? 'bg-blue-600 text-white font-medium'
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
@@ -533,15 +480,14 @@ function TransportInner({
             )}
           </div>
 
-          {/* Right: Bottom Studio Dock Switcher (Mixer | Devices | Inspector) */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Right: Bottom Studio Dock Switcher */}
+          <div className="flex items-center shrink-0">
             {onToggleBottomDock && (
               <div
                 role="group"
                 aria-label="Bottom Studio Dock Switcher"
-                className="flex items-center bg-slate-900 border border-slate-800 rounded-md p-0.5 text-[11px] font-mono whitespace-nowrap"
+                className="flex items-center bg-slate-900 border border-slate-800 rounded-md p-0.5 text-xs whitespace-nowrap"
               >
-                <span className="text-[10px] text-slate-500 px-2 uppercase">Dock:</span>
                 {(
                   [
                     { id: 'mixer', label: 'Mixer' },
@@ -556,7 +502,7 @@ function TransportInner({
                     onClick={() => onToggleBottomDock(dock.id)}
                     className={`px-2.5 py-0.5 rounded transition-colors cursor-pointer whitespace-nowrap ${
                       activeBottomDock === dock.id
-                        ? 'bg-indigo-600 text-white font-semibold shadow-xs'
+                        ? 'bg-slate-700 text-white font-medium'
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
