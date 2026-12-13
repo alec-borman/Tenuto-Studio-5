@@ -25,9 +25,6 @@ import { IncrementalCompiler } from '../parser/IncrementalCompiler';
 import { TopologicalMutator } from '../mutator/TopologicalMutator';
 import { StudioAudioEngine } from '../audio/StudioAudioEngine';
 import { AutomationLane } from '../audio/AutomationEngine';
-import { MetronomeAndCaptureEngine } from '../audio/MetronomeAndCaptureEngine';
-import { SuperColliderEngine } from '../audio/scsynth/SuperColliderEngine';
-import { StrudelAndMusicXmlExporter } from '../audio/export/StrudelAndMusicXmlExporter';
 import {
   MidiTransformAndGeneratorEngine,
   MidiTransformType,
@@ -365,8 +362,6 @@ export default function SplitWorkspace() {
   const [soloedGroups, setSoloedGroups] = useState<string[]>([]);
   const [loopStartMeasure, setLoopStartMeasure] = useState<number | null>(null);
   const [loopEndMeasure, setLoopEndMeasure] = useState<number | null>(null);
-  const [isMetronomeEnabled, setIsMetronomeEnabled] = useState<boolean>(false);
-  const [countInBars, setCountInBars] = useState<number>(0);
   const viewportShellRef = useRef<HTMLDivElement>(null);
   const workspaceRootRef = useRef<HTMLDivElement>(null);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
@@ -381,11 +376,6 @@ export default function SplitWorkspace() {
   });
   const isAudioInitialized = useRef<boolean>(false);
   const { isTopBarHidden, revealTopBar } = usePlaybackAutoHideTopBar(isPlaying);
-  const [predownloadState, setPredownloadState] = useState<{
-    status: 'idle' | 'downloading' | 'ready' | 'error';
-    percent?: number;
-    label?: string;
-  }>({ status: 'idle' });
 
   const isImmersiveStage = isIphonePortrait || isAppFullscreen || isFullscreen;
 
@@ -484,7 +474,6 @@ export default function SplitWorkspace() {
   const topologicalMutator = useMemo(() => new TopologicalMutator(), []);
   const studioAudio = useMemo(() => new StudioAudioEngine(), []);
   const playheadBus = useMemo(() => new PlayheadBus(), []);
-  const metronomeCapture = useMemo(() => new MetronomeAndCaptureEngine(), []);
 
   const [compiledEvents, setCompiledEvents] = useState<any[]>([]);
   const [scoreMeta, setScoreMeta] = useState<ScoreMetaState>({
@@ -513,8 +502,6 @@ export default function SplitWorkspace() {
   isLoopingRef.current = isLooping;
   const loopEndMeasureRef = useRef<number | null>(loopEndMeasure);
   loopEndMeasureRef.current = loopEndMeasure;
-  const isMetronomeEnabledRef = useRef<boolean>(isMetronomeEnabled);
-  isMetronomeEnabledRef.current = isMetronomeEnabled;
   const isFullscreenRef = useRef<boolean>(isFullscreen);
   isFullscreenRef.current = isFullscreen;
   const isIphonePortraitRef = useRef<boolean>(isIphonePortrait);
@@ -573,7 +560,6 @@ export default function SplitWorkspace() {
       return;
     }
     setMemoryStatus('saving');
-    setPredownloadState((prev) => (prev.status === 'ready' ? { status: 'idle' } : prev));
     codeMemory.scheduleSave(sourceCode, () => {
       setMemoryStatus('saved');
     });
@@ -893,24 +879,6 @@ export default function SplitWorkspace() {
     [topologicalMutator, commandManager]
   );
 
-  const handlePredownloadScore = useCallback(async () => {
-    try {
-      studioAudio.unlockAudioContext();
-      setPredownloadState({ status: 'downloading', percent: 0, label: 'Starting...' });
-      const compiledScore = flushPendingCompile();
-      await studioAudio.predownloadAndCacheScore(compiledScore, (prog) => {
-        setPredownloadState({
-          status: prog.done ? 'ready' : 'downloading',
-          percent: prog.percent,
-          label: prog.label,
-        });
-      });
-      setPredownloadState({ status: 'ready', percent: 100, label: 'Cached Offline' });
-    } catch {
-      setPredownloadState({ status: 'error', label: 'Retry Cache' });
-    }
-  }, [studioAudio, flushPendingCompile]);
-
   const handleExportWav = useCallback(async () => {
     try {
       const compiledScore = flushPendingCompile();
@@ -927,60 +895,6 @@ export default function SplitWorkspace() {
       console.error('WAV Export failed:', e);
     }
   }, [studioAudio, flushPendingCompile]);
-
-  const handleExportScd = useCallback(() => {
-    try {
-      const compiledScore = flushPendingCompile();
-      const scdSource = SuperColliderEngine.exportSuperColliderScd(compiledScore);
-      const scdBlob = new Blob([scdSource], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(scdBlob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${(scoreMetaRef.current.title || 'tenuto_score').toLowerCase().replace(/\s+/g, '_')}.scd`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    } catch (e) {
-      console.error('SuperCollider .scd Export failed:', e);
-    }
-  }, [flushPendingCompile]);
-
-  const handleExportStrudel = useCallback(() => {
-    try {
-      const compiledScore = flushPendingCompile();
-      const strudelCode = StrudelAndMusicXmlExporter.compileScoreToStrudel(compiledScore);
-      const blob = new Blob([strudelCode], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${(scoreMetaRef.current.title || 'tenuto_score').toLowerCase().replace(/\s+/g, '_')}.strudel`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    } catch (e) {
-      console.error('Strudel .strudel Export failed:', e);
-    }
-  }, [flushPendingCompile]);
-
-  const handleExportMusicXml = useCallback(() => {
-    try {
-      const compiledScore = flushPendingCompile();
-      const xmlCode = StrudelAndMusicXmlExporter.compileScoreToMusicXml(compiledScore);
-      const blob = new Blob([xmlCode], { type: 'application/vnd.recordare.musicxml+xml;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${(scoreMetaRef.current.title || 'tenuto_score').toLowerCase().replace(/\s+/g, '_')}.musicxml`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    } catch (e) {
-      console.error('MusicXML .musicxml Export failed:', e);
-    }
-  }, [flushPendingCompile]);
 
   const handleUpdateAST = useCallback(
     (newStatePayload: any) => {
@@ -1300,61 +1214,6 @@ export default function SplitWorkspace() {
     [handleCodeEdit]
   );
 
-  const handleToggleMetronome = useCallback(() => {
-    const next = !isMetronomeEnabledRef.current;
-    setIsMetronomeEnabled(next);
-    studioAudio.setMetronomeEnabled(next);
-  }, [studioAudio]);
-
-  const handleCountInBarsChange = useCallback(
-    (bars: number) => {
-      setCountInBars(bars);
-      studioAudio.setCountInBars(bars);
-    },
-    [studioAudio]
-  );
-
-  const handleTapTempo = useCallback(() => {
-    const detectedBpm = metronomeCapture.registerTap(Date.now());
-    if (detectedBpm !== null) {
-      setScoreMeta((prev) => ({ ...prev, tempo: detectedBpm }));
-      handleUpdateAST({
-        mutationType: 'META_UPDATE',
-        metaKey: 'tempo',
-        metaValue: detectedBpm,
-      });
-    }
-  }, [metronomeCapture, handleUpdateAST]);
-
-  const handleCaptureMidi = useCallback(() => {
-    editBatchRef.current = null;
-    const curScore = compiledScoreRef.current;
-    const curCode = sourceCodeRef.current;
-    const firstTrackId = curScore?.defs?.[0]?.id || 'pno';
-    const existingMeasures = (curScore?.events || []).reduce(
-      (maxM: number, ev: any) => Math.max(maxM, ev.measureNumber || 1),
-      0
-    );
-    const nextMeasureNum = existingMeasures + 1;
-    const captured = metronomeCapture.flushCapturedNotesToTenutoMeasure(
-      scoreMetaRef.current.tempo || 120,
-      firstTrackId,
-      nextMeasureNum
-    );
-    if (!captured) return;
-
-    if (/\btenuto\b/i.test(curCode) || /\bmeasure\s+\d+/i.test(curCode)) {
-      const lastBraceIdx = curCode.lastIndexOf('}');
-      const nextCode =
-        lastBraceIdx !== -1
-          ? `${curCode.slice(0, lastBraceIdx)}\n${captured.measureCode}\n}`
-          : `${curCode}\n${captured.measureCode}`;
-      handleCodeEdit(nextCode);
-    } else {
-      const nextCode = `${curCode.trim()} ${captured.tokens.join(' ')}`;
-      handleCodeEdit(nextCode);
-    }
-  }, [metronomeCapture, handleCodeEdit]);
 
   const handlePasteTenFromClipboard = useCallback(async () => {
     try {
@@ -1862,21 +1721,6 @@ export default function SplitWorkspace() {
               📋 Paste .ten
             </button>
 
-            <button
-              type="button"
-              data-testid="stage-predownload-btn"
-              aria-label="Pre-Download Score Offline"
-              onClick={handlePredownloadScore}
-              className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-sky-500 text-black hover:bg-sky-400 cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
-              title="Pre-download SoundFont banks and pre-bake synth voices for offline playback"
-            >
-              {predownloadState.status === 'ready'
-                ? '✓ Cached'
-                : predownloadState.status === 'downloading'
-                  ? `⏳ ${predownloadState.percent ?? 0}%`
-                  : '⬇ Cache'}
-            </button>
-
             {isIphonePortrait && (
               <button
                 type="button"
@@ -1934,12 +1778,7 @@ export default function SplitWorkspace() {
               scaleName={scoreMeta.scale}
               onKeyScaleChange={handleKeyScaleChange}
               onSelectPreset={handleSelectPreset}
-              onPredownloadScore={handlePredownloadScore}
-              predownloadState={predownloadState}
               onExportWav={handleExportWav}
-              onExportScd={handleExportScd}
-              onExportStrudel={handleExportStrudel}
-              onExportMusicXml={handleExportMusicXml}
               masterVolume={masterVolume}
               onMasterVolumeChange={handleMasterVolumeChange}
               activeMainView={activeMainView}
@@ -1948,12 +1787,6 @@ export default function SplitWorkspace() {
               onToggleBottomDock={handleToggleBottomDock}
               isCodeVisible={isCodeVisible}
               onToggleCodeVisible={handleToggleCodeVisible}
-              isMetronomeEnabled={isMetronomeEnabled}
-              onToggleMetronome={handleToggleMetronome}
-              countInBars={countInBars}
-              onCountInBarsChange={handleCountInBarsChange}
-              onTapTempo={handleTapTempo}
-              onCaptureMidi={handleCaptureMidi}
               isFullscreen={isFullscreen}
               onToggleFullscreen={handleToggleFullscreen}
               isIphonePortrait={isIphonePortrait}

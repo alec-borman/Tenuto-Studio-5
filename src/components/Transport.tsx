@@ -22,33 +22,17 @@ interface TransportProps {
   masterVolume?: number;
   onMasterVolumeChange?: (newVolume: number) => void;
   onSelectPreset?: (code: string) => void;
-  onOpenPublishedSongs?: () => void;
   onExportWav?: () => void;
-  onExportScd?: () => void;
-  onExportStrudel?: () => void;
-  onExportMusicXml?: () => void;
   activeMainView?: MainStudioView;
   onMainViewChange?: (view: MainStudioView) => void;
   activeBottomDock?: BottomDockTab;
   onToggleBottomDock?: (tab: 'mixer' | 'devices' | 'inspector') => void;
   isCodeVisible?: boolean;
   onToggleCodeVisible?: () => void;
-  isMetronomeEnabled?: boolean;
-  onToggleMetronome?: () => void;
-  countInBars?: number;
-  onCountInBarsChange?: (bars: number) => void;
-  onTapTempo?: () => void;
-  onCaptureMidi?: () => void;
   isFullscreen?: boolean;
   onToggleFullscreen?: () => void;
   isIphonePortrait?: boolean;
   onToggleIphonePortrait?: () => void;
-  onPredownloadScore?: () => void;
-  predownloadState?: {
-    status: 'idle' | 'downloading' | 'ready' | 'error';
-    percent?: number;
-    label?: string;
-  };
   displayRefreshRateHz?: number;
   audioTierStatus?: AudioTierStatus;
 }
@@ -69,29 +53,17 @@ function TransportInner({
   masterVolume = 80,
   onMasterVolumeChange,
   onSelectPreset,
-  onOpenPublishedSongs,
   onExportWav,
-  onExportScd,
-  onExportStrudel,
-  onExportMusicXml,
   activeMainView = 'piano_roll',
   onMainViewChange,
   activeBottomDock = null,
   onToggleBottomDock,
   isCodeVisible = true,
   onToggleCodeVisible,
-  isMetronomeEnabled = false,
-  onToggleMetronome,
-  countInBars = 0,
-  onCountInBarsChange,
-  onTapTempo,
-  onCaptureMidi,
   isFullscreen = false,
   onToggleFullscreen,
   isIphonePortrait = false,
   onToggleIphonePortrait,
-  onPredownloadScore,
-  predownloadState,
   displayRefreshRateHz = 60,
   audioTierStatus = 'fallback_procedural',
 }: TransportProps) {
@@ -150,19 +122,6 @@ function TransportInner({
               ))}
             </select>
           )}
-
-          {onOpenPublishedSongs && (
-            <button
-              type="button"
-              data-testid="open-published-songs-btn"
-              aria-label="Open Published Songs and Version Diff"
-              onClick={onOpenPublishedSongs}
-              className="bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/50 text-indigo-200 text-xs font-semibold py-1 px-2.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              title="Browse published .txt compositions, inspect version history, and diff updates"
-            >
-              📜 Published
-            </button>
-          )}
         </div>
 
         {/* Center: Transport Action Buttons & Compact Clock Readout */}
@@ -200,61 +159,6 @@ function TransportInner({
               } border font-semibold py-1 px-2.5 rounded-md text-xs uppercase transition-colors cursor-pointer whitespace-nowrap shrink-0`}
             >
               Loop
-            </button>
-          )}
-
-          {onTapTempo && (
-            <button
-              type="button"
-              aria-label="Tap Tempo"
-              onClick={onTapTempo}
-              className="bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-300 font-semibold py-1 px-2 rounded-md text-xs uppercase transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              title="Tap repeatedly to set project BPM"
-            >
-              Tap
-            </button>
-          )}
-
-          {onToggleMetronome && (
-            <button
-              type="button"
-              aria-label="Toggle Metronome"
-              onClick={onToggleMetronome}
-              className={`${
-                isMetronomeEnabled
-                  ? 'bg-amber-500/25 border-amber-500 text-amber-300'
-                  : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
-              } border font-semibold py-1 px-2 rounded-md text-xs uppercase transition-colors cursor-pointer whitespace-nowrap shrink-0`}
-              title="Toggle Metronome Click Track"
-            >
-              Click
-            </button>
-          )}
-
-          {onCountInBarsChange && (
-            <select
-              aria-label="Count-In Bars"
-              value={countInBars}
-              onChange={(e) => onCountInBarsChange(parseInt(e.target.value, 10))}
-              className="bg-slate-950 border border-slate-800 text-slate-300 text-xs rounded-md px-1.5 py-1 outline-none cursor-pointer whitespace-nowrap shrink-0"
-              title="Recording / Launch Count-In Bars"
-            >
-              <option value={0}>No Count-In</option>
-              <option value={1}>1 Bar In</option>
-              <option value={2}>2 Bars In</option>
-              <option value={4}>4 Bars In</option>
-            </select>
-          )}
-
-          {onCaptureMidi && (
-            <button
-              type="button"
-              aria-label="Capture MIDI"
-              onClick={onCaptureMidi}
-              className="bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/50 text-purple-300 font-semibold py-1 px-2.5 rounded-md text-xs uppercase transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              title="Retroactively capture notes into a new .ten measure"
-            >
-              Capture
             </button>
           )}
 
@@ -316,30 +220,6 @@ function TransportInner({
             </div>
           )}
 
-          {onPredownloadScore && (
-            <button
-              type="button"
-              data-testid="predownload-score-btn"
-              aria-label="Pre-Download Score Audio and Samples"
-              disabled={predownloadState?.status === 'downloading'}
-              onClick={onPredownloadScore}
-              className={`border text-xs font-semibold py-1 px-2.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                predownloadState?.status === 'ready'
-                  ? 'bg-teal-500/25 border-teal-400/60 text-teal-200'
-                  : predownloadState?.status === 'downloading'
-                    ? 'bg-amber-500/20 border-amber-400/50 text-amber-200 cursor-wait'
-                    : 'bg-sky-600/20 hover:bg-sky-600/30 border-sky-500/50 text-sky-200'
-              }`}
-              title="Pre-download all SoundFont samples and pre-bake all synth voices for offline / bad-internet playback"
-            >
-              {predownloadState?.status === 'downloading'
-                ? `⏳ ${predownloadState.label || `Caching ${predownloadState.percent ?? 0}%...`}`
-                : predownloadState?.status === 'ready'
-                  ? '✓ Cached Offline'
-                  : '⬇ Pre-Download'}
-            </button>
-          )}
-
           {onExportWav && (
             <button
               type="button"
@@ -347,42 +227,6 @@ function TransportInner({
               className="bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/50 text-emerald-300 text-xs font-semibold py-1 px-3 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               Export WAV
-            </button>
-          )}
-
-          {onExportScd && (
-            <button
-              type="button"
-              data-testid="export-scd-btn"
-              onClick={onExportScd}
-              title="Export score as a standalone SuperCollider (.scd) SynthDef + Pbind script"
-              className="bg-fuchsia-600/20 hover:bg-fuchsia-600/30 border border-fuchsia-500/50 text-fuchsia-300 text-xs font-semibold py-1 px-3 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              Export .scd
-            </button>
-          )}
-
-          {onExportStrudel && (
-            <button
-              type="button"
-              data-testid="export-strudel-btn"
-              onClick={onExportStrudel}
-              title="Export score as a Strudel / TidalCycles (.strudel) live-coding pattern script"
-              className="bg-teal-600/20 hover:bg-teal-600/30 border border-teal-500/50 text-teal-300 text-xs font-semibold py-1 px-3 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              Export .strudel
-            </button>
-          )}
-
-          {onExportMusicXml && (
-            <button
-              type="button"
-              data-testid="export-musicxml-btn"
-              onClick={onExportMusicXml}
-              title="Export score as a MusicXML 4.0 (.musicxml) engraving document for MuseScore / Dorico / Finale"
-              className="bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/50 text-amber-300 text-xs font-semibold py-1 px-3 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              Export .musicxml
             </button>
           )}
 
