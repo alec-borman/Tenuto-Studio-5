@@ -33,9 +33,6 @@ export class MidiTransformAndGeneratorEngine {
     return `${step}${octave}`;
   }
 
-  /**
-   * Returns an array of scale-locked MIDI pitches starting from `baseOctave` for `rootKey` and `scaleName`.
-   */
   public static getScaleMidiPool(
     rootKey: string = 'C',
     scaleName: string = 'minor',
@@ -60,10 +57,6 @@ export class MidiTransformAndGeneratorEngine {
     return pool;
   }
 
-  /**
-   * Generates a complete 4/4 `.ten` token line for `trackId` using Ableton Live 12's
-   * Algorithmic Generators (`'stacks'`, `'seed_melody'`, or `'rhythm_groove'`).
-   */
   public static generateScaleLockedPattern(
     generatorType: MidiGeneratorType,
     rootKey: string = 'C',
@@ -109,23 +102,19 @@ export class MidiTransformAndGeneratorEngine {
       if (isGridTrack) {
         return `<[ v1: (k):3/8 | v2: r:4 s:4 r:4 s:4 | v3: h:16.vel_range(65, 110) * 16 ]>`;
       }
-      // Syncopated octave bass rhythm in key
       return `${n(0)}:8.stacc ${n(7)}:8 ${n(0)}:8.stacc ${n(4)}:8 ${n(5)}:8.stacc ${n(12)}:8 ${n(4)}:8 ${n(6)}:8 |`;
     }
 
     if (generatorType === 'krell_patch') {
-      // Autonomous Buchla 259 Krell cybernetic EOC patch (1 whole-note span subdivided into 5 EOC events)
       return `${n(2)}:1.krell(5).fold(72%) |`;
     }
 
     if (generatorType === 'stacks') {
-      // Lush Live 12 'Stacks' diatonic 9th/add11 chord progression (2 half-note stacks = 4 beats)
       const chord1 = `[${n(0)} ${n(2)} ${n(4)} ${n(6)} ${n(8)}]:2.arp.ped.mf`;
       const chord2 = `[${n(3)} ${n(5)} ${n(7)} ${n(9)} ${n(11)}]:2.arp.ped.f`;
       return `${chord1} ${chord2} |`;
     }
 
-    // 'seed_melody': Expressive scale-locked melodic motif with MPE & articulation (4 beats total)
     const leadPool = MidiTransformAndGeneratorEngine.getScaleMidiPool(rootKey, scaleName, 4);
     const ln = (degIdx: number) =>
       MidiTransformAndGeneratorEngine.midiToNoteToken(
@@ -136,10 +125,6 @@ export class MidiTransformAndGeneratorEngine {
     return `${ln(0)}:8.legato ${ln(2)}:8.legato ${ln(4)}:4.vib ${ln(6)}:8.legato ${ln(5)}:8.legato ${ln(4)}:4.mpe(@{bend: [0, 2, 0], slide: [40, 110], pressure: [70, 115]}) |`;
   }
 
-  /**
-   * Applies an Ableton Live 12 MIDI Transformation (`arpeggiate`, `strum`, `connect_legato`,
-   * `ornament`, `humanize`) surgically to `.ten` source code while preserving comments.
-   */
   public static applyTransformToSource(
     sourceCode: string,
     transformType: MidiTransformType,
@@ -148,7 +133,6 @@ export class MidiTransformAndGeneratorEngine {
     if (!sourceCode.trim()) return sourceCode;
 
     if (transformType === 'strum') {
-      // Append `.arp` to any chord `[...]:dur` that does not already have `.arp`
       return sourceCode.replace(
         /(\[[^\]]+\]:[0-9./]+(?:\.[a-zA-Z0-9_(),@{}\s":%-]+)*)(?!\.arp)/g,
         (match) => (match.includes('.arp') ? match : `${match}.arp`)
@@ -156,7 +140,6 @@ export class MidiTransformAndGeneratorEngine {
     }
 
     if (transformType === 'connect_legato') {
-      // Append `.legato` to melodic note tokens on the target track (or across measures)
       return sourceCode.replace(
         /\b([a-gA-G][#b]*[0-9]+:[0-9]+)(?!\.(?:legato|stacc|pizz))/g,
         '$1.legato'
@@ -164,7 +147,6 @@ export class MidiTransformAndGeneratorEngine {
     }
 
     if (transformType === 'ornament') {
-      // Add `.vib` to half/whole notes (`:2` or `:1`) and `.mordent` to quarter notes (`:4`)
       const withVib = sourceCode.replace(
         /\b([a-gA-G][#b]*[0-9]+:[12]\.?)(?!\.vib)/g,
         '$1.vib'
@@ -176,7 +158,6 @@ export class MidiTransformAndGeneratorEngine {
     }
 
     if (transformType === 'humanize') {
-      // Attach `.vel_range(68, 108)` to notes lacking `.vel_range`
       return sourceCode.replace(
         /\b([a-gA-G][#b]*[0-9]+:[0-9.]+)(?!\.vel_range)/g,
         '$1.vel_range(68, 108)'
@@ -184,7 +165,6 @@ export class MidiTransformAndGeneratorEngine {
     }
 
     if (transformType === 'negative_harmony') {
-      // Append `.neg_harm` to chords and melodic notes that do not already carry `.neg_harm`
       const withChords = sourceCode.replace(
         /(\[[^\]]+\]:[0-9./]+)(?!\.neg_harm)/g,
         '$1.neg_harm'
@@ -196,7 +176,6 @@ export class MidiTransformAndGeneratorEngine {
     }
 
     if (transformType === 'arpeggiate') {
-      // Expand chords `[n1 n2 n3 ...]:2` or `:1` into 16th-note arpeggio runs of equal total duration
       return sourceCode.replace(
         /\[([^\]]+)\]:(1|2|4)\b/g,
         (fullMatch, innerNotes: string, durStr: string) => {
@@ -225,9 +204,6 @@ export class MidiTransformAndGeneratorEngine {
     return sourceCode;
   }
 
-  /**
-   * Injects a newly generated scale-locked measure pattern into `sourceCode` for `trackId`.
-   */
   public static injectGeneratedPatternIntoSource(
     sourceCode: string,
     generatorType: MidiGeneratorType,

@@ -1,11 +1,6 @@
 import { CompiledScore, TrackDefinition } from '../parser/DocumentParser';
 
-/**
- * Maps Tenuto patch names, shorthand aliases, and all 128 General MIDI program names
- * to canonical MIT-wrapped FluidR3_GM SoundFont bank identifiers.
- */
 export const SOUNDFONT_PATCH_MAP: Record<string, string> = {
-  // Pianos & Keyboards
   salamander_grand: 'acoustic_grand_piano',
   gm_piano: 'acoustic_grand_piano',
   piano: 'acoustic_grand_piano',
@@ -30,7 +25,6 @@ export const SOUNDFONT_PATCH_MAP: Record<string, string> = {
   clavinet: 'clavinet',
   clav: 'clavinet',
 
-  // Chromatic Percussion
   celesta: 'celesta',
   glockenspiel: 'glockenspiel',
   glock: 'glockenspiel',
@@ -44,7 +38,6 @@ export const SOUNDFONT_PATCH_MAP: Record<string, string> = {
   chimes: 'tubular_bells',
   dulcimer: 'dulcimer',
 
-  // Organs & Accordions
   drawbar_organ: 'drawbar_organ',
   tonewheel_organ: 'drawbar_organ',
   hammond: 'drawbar_organ',
@@ -59,7 +52,6 @@ export const SOUNDFONT_PATCH_MAP: Record<string, string> = {
   bandoneon: 'tango_accordion',
   tango_accordion: 'tango_accordion',
 
-  // Guitars
   nylon_guitar: 'acoustic_guitar_nylon',
   acoustic_guitar_nylon: 'acoustic_guitar_nylon',
   classical_guitar: 'acoustic_guitar_nylon',
@@ -75,7 +67,6 @@ export const SOUNDFONT_PATCH_MAP: Record<string, string> = {
   distortion_guitar: 'distortion_guitar',
   guitar_harmonics: 'guitar_harmonics',
 
-  // Basses
   acoustic_bass: 'acoustic_bass',
   upright_bass: 'acoustic_bass',
   gm_bass: 'acoustic_bass',
@@ -90,7 +81,6 @@ export const SOUNDFONT_PATCH_MAP: Record<string, string> = {
   synth_bass_1: 'synth_bass_1',
   synth_bass_2: 'synth_bass_2',
 
-  // Solo Strings & Orchestral Sections
   violin: 'violin',
   vln: 'violin',
   viola: 'viola',
@@ -116,7 +106,6 @@ export const SOUNDFONT_PATCH_MAP: Record<string, string> = {
   synth_strings_1: 'synth_strings_1',
   synth_strings_2: 'synth_strings_2',
 
-  // Choir, Voice & Pads
   choir_aahs: 'choir_aahs',
   choir: 'choir_aahs',
   gm_vox: 'choir_aahs',
@@ -138,7 +127,6 @@ export const SOUNDFONT_PATCH_MAP: Record<string, string> = {
   pad_8_sweep: 'pad_8_sweep',
   sweep_pad: 'pad_8_sweep',
 
-  // Brass
   trumpet: 'trumpet',
   tpt: 'trumpet',
   trombone: 'trombone',
@@ -154,7 +142,6 @@ export const SOUNDFONT_PATCH_MAP: Record<string, string> = {
   synth_brass_1: 'synth_brass_1',
   synth_brass_2: 'synth_brass_2',
 
-  // Reed & Pipe Woodwinds
   soprano_sax: 'soprano_sax',
   alto_sax: 'alto_sax',
   tenor_sax: 'tenor_sax',
@@ -177,7 +164,6 @@ export const SOUNDFONT_PATCH_MAP: Record<string, string> = {
   whistle: 'whistle',
   ocarina: 'ocarina',
 
-  // Synth Leads
   lead_1_square: 'lead_1_square',
   square_lead: 'lead_1_square',
   lead_2_sawtooth: 'lead_2_sawtooth',
@@ -188,7 +174,6 @@ export const SOUNDFONT_PATCH_MAP: Record<string, string> = {
   lead_7_fifths: 'lead_7_fifths',
   lead_8_bass_lead: 'lead_8_bass_lead',
 
-  // World & Ethnic
   sitar: 'sitar',
   banjo: 'banjo',
   shamisen: 'shamisen',
@@ -222,10 +207,6 @@ export function midiToSoundfontKey(midi: number): string {
   return `${step}${octave}`;
 }
 
-/**
- * Resolves the best SoundFont instrument name for a given track definition and event.
- * Returns null ONLY for drum grid tracks or pure electronic 808/synthwave tracks when desired.
- */
 export function resolveSoundfontInstrument(
   trackId?: string,
   trackName?: string,
@@ -325,7 +306,6 @@ export function resolveSoundfontInstrument(
     return null;
   }
 
-  // Check if track ID or display name explicitly names an orchestral/acoustic instrument
   if (id.startsWith('vln1') || name.includes('first violin') || name.includes('solo violin')) return 'violin';
   if (id.startsWith('vln2') || name.includes('second violin')) return 'string_ensemble_1';
   if (id.startsWith('vln') || name.includes('violin')) return 'violin';
@@ -371,10 +351,6 @@ export function resolveSoundfontInstrument(
   return 'acoustic_grand_piano';
 }
 
-/**
- * Returns true if the instrument sustains continuously via bow or breath
- * (meaning held notes should crossfade-loop their steady-state body rather than decaying like a piano).
- */
 export function isSustainingOrchestralInstrument(sfInstrument?: string | null, patch?: string): boolean {
   const inst = (sfInstrument || patch || '').toLowerCase();
   return (
@@ -403,10 +379,6 @@ export function isSustainingOrchestralInstrument(sfInstrument?: string | null, p
   );
 }
 
-/**
- * Returns true when a track represents a multi-player orchestral section
- * that should be rendered with multi-desk unison chorus dispersion.
- */
 export function isEnsembleSectionTrack(trackId?: string, trackName?: string, sfInstrument?: string | null): boolean {
   const id = (trackId || '').toLowerCase();
   const name = (trackName || '').toLowerCase();
@@ -442,9 +414,6 @@ export function isEnsembleSectionTrack(trackId?: string, trackName?: string, sfI
   );
 }
 
-/**
- * Permissive MIT-wrapped FluidR3_GM SoundFont CDN mirrors (VETO-1 clean-room compliance).
- */
 const CDN_BASES = [
   'https://gleitz.github.io/midi-js-soundfonts/FluidR3_GM',
   'https://cdn.jsdelivr.net/gh/gleitz/midi-js-soundfonts@gh-pages/FluidR3_GM',
@@ -463,11 +432,9 @@ export interface Int16PcmSample {
   sampleRate: number;
   length: number;
   numberOfChannels: number;
-  /** Peak amplitude before [-32767..32767] quantization (preserves quiet pp resolution). */
   peakScale: number;
   /** Compact Int16 PCM channels (2 bytes/sample = 50% of Float32). */
   channels: Int16Array[];
-  /** Precomputed loop metadata so getSustainedLoopInfo() is an O(1) WeakMap hit. */
   loopInfo: SustainedLoopInfo;
   /** Exact Int16 byte footprint for LRU accounting. */
   byteLength: number;
@@ -479,7 +446,6 @@ export interface SoundfontPreloadOptions {
   frameBudgetMs?: number;
   /** Concurrent notes decoded per chunk (default: 2). */
   notesPerChunk?: number;
-  /** Drop transient base64 strings once bank's score notes finish decoding (default: true). */
   releaseRawAfterDecode?: boolean;
 }
 
@@ -498,22 +464,18 @@ export interface SoundfontMemoryStats {
 }
 
 export class SoundfontBankLoader {
-  // Hard <= 72 MiB total RAM ceiling [MGC-08]: 44 MiB Int16 + 20 MiB Hot Float32 + 8 MiB Raw Base64
   private maxInt16VaultBytes = 44 * 1024 * 1024;
   private maxHotAudioBufferBytes = 20 * 1024 * 1024;
   private maxRawBase64Bytes = 8 * 1024 * 1024;
 
-  // Tier A: Compact Int16 PCM cold vault (key: `${instrumentName}:${midi}`, LRU order)
   private int16Vault = new Map<string, Int16PcmSample>();
   private int16VaultBytes = 0;
   private instrumentMidiIndex = new Map<string, Set<number>>();
   private midiAliasMap = new Map<string, Map<number, number>>();
 
-  // Tier B: Hot Float32 AudioBuffer LRU materialized on demand from int16Vault (counted in Float32 *4 bytes)
   private hotAudioBufferCache = new Map<string, { buffer: AudioBuffer; byteLength: number }>();
   private hotAudioBufferBytes = 0;
 
-  // Tier C: Bounded transient raw base64 cache
   private rawNoteDataCache = new Map<
     string,
     { notes: Map<number, string>; byteLength: number; isComplete: boolean }
@@ -543,10 +505,6 @@ export class SoundfontBankLoader {
     return false;
   }
 
-  /**
-   * Parses MIDI.js soundfont JS payload into MIDI -> base64 audio map.
-   * When `notesToLoad` is provided, retains ONLY requested keys (plus closest ±6 neighbor if sparse).
-   */
   public parseSoundfontJs(jsText: string, notesToLoad?: ReadonlySet<number>): Map<number, string> {
     const filterActive = Boolean(notesToLoad && notesToLoad.size > 0);
     const notesMap = new Map<number, string>();
@@ -566,7 +524,6 @@ export class SoundfontBankLoader {
       }
     }
 
-    // Sparse-bank fallback: if any requested note wasn't an exact key, include closest neighbor within ±6 semitones
     if (filterActive && allOffsets && allOffsets.size > 0) {
       for (const reqMidi of notesToLoad!) {
         if (notesMap.has(reqMidi)) continue;
@@ -611,7 +568,6 @@ export class SoundfontBankLoader {
         try {
           let jsText: string | null = null;
 
-          // Tier 1: CacheStorage (wrapped in try/catch for Safari Private / sandboxed iframes [SE-05])
           try {
             const cs = (globalThis as unknown as { caches?: CacheStorage }).caches;
             if (cs && typeof cs.open === 'function') {
@@ -640,7 +596,6 @@ export class SoundfontBankLoader {
               clearTimeout(timeoutId);
             }
 
-            // Persist complete unmodified bank text to CacheStorage for offline reuse
             if (jsText.length > 1000) {
               try {
                 const cs = (globalThis as unknown as { caches?: CacheStorage }).caches;
@@ -692,7 +647,6 @@ export class SoundfontBankLoader {
         }
       }
       if (!missingRequested) {
-        // Touch LRU
         this.rawNoteDataCache.delete(instrumentName);
         this.rawNoteDataCache.set(instrumentName, cachedRaw);
         return cachedRaw.notes;
@@ -714,10 +668,6 @@ export class SoundfontBankLoader {
     return this.int16Vault.size;
   }
 
-  /**
-   * Computes and caches the true non-silent region `[0..activeEnd]` and high-energy sustain
-   * loop window `[loopStart..loopEnd]` for any decoded AudioBuffer (O(1) WeakMap hit on materialized buffers).
-   */
   public getSustainedLoopInfo(srcBuf: AudioBuffer, isSustaining: boolean): SustainedLoopInfo {
     const cached = this.loopInfoCache.get(srcBuf);
     if (cached) return cached;
@@ -811,11 +761,6 @@ export class SoundfontBankLoader {
     return info;
   }
 
-  /**
-   * Energy-Gated Plateau Looper (preserved for explicit offline tools & regression test contract;
-   * NOT invoked from `decodeNoteBuffer` to eliminate 1.79 GiB Float32 bloat).
-   * Optimized with a precomputed Hann LUT to avoid 312k Math.sin calls per channel.
-   */
   private createSustainedOrchestralBuffer(
     ctx: BaseAudioContext,
     srcBuf: AudioBuffer,
@@ -908,7 +853,6 @@ export class SoundfontBankLoader {
       }
     }
 
-    // Precompute Hann weight table ONCE for grainLen (zero Math.sin inside sample loop)
     const hannLut = new Float32Array(grainLen);
     const piOverGrain = Math.PI / grainLen;
     for (let p = 0; p < grainLen; p++) {
@@ -974,7 +918,6 @@ export class SoundfontBankLoader {
       return this.materializeAudioBuffer(existingSample);
     }
 
-    // Check alias table for previously resolved sparse neighbor
     const aliasTarget = this.midiAliasMap.get(instrumentName)?.get(clampedMidi);
     if (aliasTarget !== undefined) {
       const aliasedSample = this.touchInt16Sample(`${instrumentName}:${aliasTarget}`);
@@ -1038,9 +981,6 @@ export class SoundfontBankLoader {
     }
   }
 
-  /**
-   * Extracts all unique (SoundFont instrument, MIDI note) pairs required by `score`.
-   */
   public extractRequiredScoreAssets(score: CompiledScore): Map<string, Set<number>> {
     const defsById = new Map<string, TrackDefinition>();
     for (const d of score.defs) {
@@ -1080,10 +1020,6 @@ export class SoundfontBankLoader {
     return requiredNotesByInstrument;
   }
 
-  /**
-   * Pipelined, score-scoped, main-thread-safe bank warm-up (fetch -> chunked decode -> evict raw base64)
-   * enforcing <= 72 MiB total RAM ceiling [MGC-08] and closing MessageChannel ports [SE-07].
-   */
   public async predownloadScoreAssets(
     ctx: BaseAudioContext | null,
     score: CompiledScore,
@@ -1135,7 +1071,6 @@ export class SoundfontBankLoader {
     const releaseRaw = options?.releaseRawAfterDecode !== false;
     const canDecode = Boolean(ctx && typeof ctx.decodeAudioData === 'function');
 
-    // Pipeline per-instrument (up to 2 banks in flight): fetch -> decode -> evict raw base64 [MGC-08]
     for (let i = 0; i < instruments.length; i += 2) {
       if (options?.signal?.aborted) break;
       const batch = instruments.slice(i, i + 2);
@@ -1218,10 +1153,6 @@ export class SoundfontBankLoader {
     await this.predownloadScoreAssets(ctx, score, undefined, options);
   }
 
-  /**
-   * Synchronously retrieves a materialized AudioBuffer (or nearest neighbor with playbackRate shift)
-   * from the Int16 vault / Hot AudioBuffer LRU.
-   */
   public getCachedSampleForNote(
     instrumentName: string,
     midiNote: number
@@ -1261,10 +1192,6 @@ export class SoundfontBankLoader {
     return { buffer: buf, playbackRate: Math.pow(2, (clampedMidi - closestMidi) / 12) };
   }
 
-  /**
-   * Retrieves an independent neighbor-key AudioBuffer (±1..4 semitones) pitched to `midiNote`
-   * for Desk 2 section unison so Desk 1 and Desk 2 never play the exact same waveform.
-   */
   public getIndependentDeskSampleForNote(
     instrumentName: string,
     midiNote: number
@@ -1300,8 +1227,6 @@ export class SoundfontBankLoader {
     if (!buf) return null;
     return { buffer: buf, playbackRate: Math.pow(2, (clampedMidi - neighborMidi) / 12) };
   }
-
-  // --- Additive Memory-Control & Telemetry Utilities ---
 
   public getMemoryStats(): SoundfontMemoryStats {
     return {
@@ -1368,8 +1293,6 @@ export class SoundfontBankLoader {
     this.rawBase64Bytes = 0;
   }
 
-  // --- Internal Int16 Vault & Hot AudioBuffer LRU Implementation ---
-
   private yieldToMainThread(): Promise<void> {
     if (this.isTestEnvironment()) {
       return Promise.resolve();
@@ -1378,7 +1301,6 @@ export class SoundfontBankLoader {
       if (typeof MessageChannel !== 'undefined') {
         const ch = new MessageChannel();
         ch.port1.onmessage = () => {
-          // SE-07: always close MessageChannel ports to prevent handle leaks
           ch.port1.close();
           ch.port2.close();
           resolve();
@@ -1488,7 +1410,6 @@ export class SoundfontBankLoader {
     this.int16Vault.delete(key);
     this.int16VaultBytes = Math.max(0, this.int16VaultBytes - sample.byteLength);
 
-    // Clean secondary index and alias table on every eviction [MGC-08]
     const midiSet = this.instrumentMidiIndex.get(sample.instrumentName);
     if (midiSet) {
       midiSet.delete(sample.midi);
@@ -1508,7 +1429,6 @@ export class SoundfontBankLoader {
       }
     }
 
-    // Also drop corresponding hot AudioBuffer if present
     const hot = this.hotAudioBufferCache.get(key);
     let freed = sample.byteLength;
     if (hot) {
@@ -1538,7 +1458,6 @@ export class SoundfontBankLoader {
       return hot.buffer;
     }
 
-    // SE-06: Prefer lastAudioContext.createBuffer, guard new AudioBuffer for Safari
     let buf: AudioBuffer | null = null;
     if (this.lastAudioContext && typeof this.lastAudioContext.createBuffer === 'function') {
       buf = this.lastAudioContext.createBuffer(
@@ -1568,10 +1487,8 @@ export class SoundfontBankLoader {
       }
     }
 
-    // O(1) WeakMap pre-seed
     this.loopInfoCache.set(buf, sample.loopInfo);
 
-    // MGC-08: Explicitly count Float32 byte footprint (length * channels * 4)
     const f32ByteLength = sample.length * sample.numberOfChannels * 4;
     if (f32ByteLength <= this.maxHotAudioBufferBytes) {
       this.hotAudioBufferCache.set(key, { buffer: buf, byteLength: f32ByteLength });

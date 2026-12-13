@@ -73,15 +73,9 @@ export interface SfzSourceAttribution {
   adaptationNote?: string;
 }
 
-/**
- * Full SFZ-subset region definition.
- * All sample indices (`offset`, `loop_start`, `loop_end`) are in POST-TRIM PCM frames.
- * `loop_end` is strictly EXCLUSIVE (`0 <= loop_start < loop_end <= frameCount`, `L = loop_end - loop_start`).
- */
 export interface SfzRegion {
   /** Deterministic unique region identifier within an instrument manifest. */
   id: string;
-  /** Asset URI relative to pack base, or `procedural://<instrument>/<layer>/<midi>`. */
   sample: string;
   codec: SfzAudioCodec;
   /** SHA-256 hex digest of the encoded asset (or procedural parameter hash). */
@@ -90,15 +84,9 @@ export interface SfzRegion {
   sampleRate: number;
   /** Channel count (1 = mono, 2 = stereo). */
   channels: 1 | 2;
-  /** Post-trim frame count (optional before decode, populated by pack builder). */
   frameCount?: number;
-  /**
-   * Codec pre-skip padding samples to strip immediately after decode when decoder did not strip them
-   * (e.g. 312 for 48 kHz Opus; 0 for raw PCM/TS5P/FLAC).
-   */
   pre_skip_samples: number;
 
-  // --- Key & Pitch Mapping ---
   /** Lowest MIDI note triggered by this region (0..127, default 0). */
   lokey: number;
   /** Highest MIDI note triggered by this region (0..127, default 127). */
@@ -110,7 +98,6 @@ export interface SfzRegion {
   /** Fine tuning offset in cents (default 0). */
   tune: number;
 
-  // --- Velocity Mapping ---
   /** Minimum MIDI velocity (0..127, default 0). */
   lovel: number;
   /** Maximum MIDI velocity (0..127, default 127). */
@@ -118,7 +105,6 @@ export interface SfzRegion {
   /** Velocity-to-amplitude tracking in SFZ percent `0..100` (default 100). */
   amp_veltrack?: number;
 
-  // --- CC1 Dynamic Crossfade (Equal-Power cos/sin) ---
   /** CC1 fade-in start (0..127, default 0). */
   xfin_locc1: number;
   /** CC1 fade-in full level (0..127, default 0 -> no fade-in ramp). */
@@ -134,46 +120,34 @@ export interface SfzRegion {
   /** Integer phase-alignment shift applied during offline pack build. */
   phaseAlignOffsetSamples?: number;
 
-  // --- Round-Robin Sequencing ---
   /** Total steps in RR cycle (>= 1, default 1). */
   seq_length: number;
   /** 1-based RR position (1..seq_length, default 1). */
   seq_position: number;
 
-  // --- Keyswitching ---
   /** Optional keyswitch range low key (0..127). */
   sw_lokey?: number;
   /** Optional keyswitch range high key (0..127). */
   sw_hikey?: number;
-  /** Keyswitch MIDI note required to activate this region (0..127). Undefined = wildcard. */
   sw_last?: number;
-  /** Optional semantic articulation label (e.g. `'sustain'`, `'staccato'`, `'pizzicato'`). */
   articulation?: string;
 
-  // --- Exclusive / Choke Groups & Trigger ---
-  /** Choke group ID this region belongs to (`> 0`; `<= 0` or undefined means none). */
   group?: number;
-  /** Choke group ID that cuts off voices of this region when triggered (`> 0`). */
   off_by?: number;
-  /** Choke fade behavior: `'fast'` (8 ms click-free fade, default) or `'normal'` (ampeg_release). */
   off_mode?: SfzOffMode;
   /** `'attack'` (noteOn, default) or `'release'` (noteOff release sample). */
   trigger: SfzTriggerMode;
   /** Release-trigger attenuation in dB/sec of held note duration (default 0). */
   rt_decay?: number;
 
-  // --- Playback & Loop Points (Post-Trim Frame Indices; loop_end is EXCLUSIVE) ---
   loop_mode: SfzLoopMode;
   /** Loop start frame index (>= 0 when looped). */
   loop_start?: number;
-  /** Exclusive loop end frame index (`0 <= loop_start < loop_end <= frameCount`). */
   loop_end?: number;
-  /** Equal-power loop wraparound crossfade length in samples (default 1024, clamped <= loopLen/4). */
   loop_crossfade_samples?: number;
   /** Sample start offset in post-trim frames (>= 0, default 0). */
   offset: number;
 
-  // --- Amplitude Envelope (SFZ ampeg_*) ---
   /** Attack time in seconds (>= 0, default 0.005). */
   ampeg_attack: number;
   /** Hold time in seconds (>= 0, default 0). */
@@ -182,16 +156,9 @@ export interface SfzRegion {
   ampeg_decay: number;
   /** Sustain level in SFZ percent `0..100` (default 100 -> 1.0 linear). */
   ampeg_sustain: number;
-  /** Release time in seconds (>= 0 in schema, clamped >= 0.002 at runtime, default 0.15). */
   ampeg_release: number;
-  /**
-   * Velocity-to-attack modulation in seconds (SFZ convention:
-   * `effectiveAttack = max(0, ampeg_attack + (vel / 127) * ampeg_vel2attack)`).
-   * Negative values sharpen attack at high velocity. Default 0.
-   */
   ampeg_vel2attack: number;
 
-  // --- Gain & Pan ---
   /** Region gain trim in dB (default 0 -> 1.0 linear). */
   volume: number;
   /** Stereo pan in SFZ range `-100..+100` (0 = center). */
@@ -249,7 +216,6 @@ export interface SfzPackManifest {
   };
 }
 
-/** Decoded & trimmed compact Int16 PCM sample stored in OpfsSampleCache and read by SfzSampleEngine. */
 export interface CompactInt16Sample {
   sampleRate: number;
   channels: 1 | 2;
@@ -260,12 +226,10 @@ export interface CompactInt16Sample {
   right: Int16Array | null;
   /** Post-trim loop start frame index, or -1 if unlooped. */
   loopStart: number;
-  /** Exclusive post-trim loop end frame index (`loopStart < loopEnd <= frameCount`), or -1 if unlooped. */
   loopEnd: number;
   preSkipTrimmed: boolean;
   dithered: boolean;
   isProcedural: boolean;
-  /** Exact heap footprint in bytes: `left.byteLength + (right ? right.byteLength : 0)`. */
   byteLength: number;
 }
 
@@ -282,9 +246,6 @@ export function isAllowedLibrary(library: string): library is SfzAllowedLibraryI
   );
 }
 
-/**
- * Fills all SFZ-subset defaults cleanly and ensures monotonic crossfade bounds.
- */
 export function createDefaultSfzRegion(
   partial: Partial<SfzRegion> & Pick<SfzRegion, 'id' | 'sample'>
 ): SfzRegion {
@@ -344,10 +305,6 @@ export function createDefaultSfzRegion(
   };
 }
 
-/**
- * Validates an SfzRegion against strict SFZ-subset invariants (including V-02, V-03, V-08).
- * Returns an array of human-readable error strings (empty array = valid).
- */
 export function validateSfzRegion(region: SfzRegion): string[] {
   const errors: string[] = [];
 
@@ -491,9 +448,6 @@ export function validateSfzInstrumentManifest(manifest: SfzInstrumentManifest): 
   return errors;
 }
 
-/**
- * Converts a canonical `SfzZoneSpec` (from `./types`) to a normalized `SfzRegion`.
- */
 export function sfzZoneSpecToRegion(spec: SfzZoneSpec, sampleUri?: string): SfzRegion {
   return createDefaultSfzRegion({
     id: spec.id,

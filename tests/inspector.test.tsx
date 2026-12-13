@@ -16,17 +16,14 @@ describe('TDB-503: Context Inspector Topography', () => {
   it('renders the deterministic input fields based on selection', () => {
     render(<Inspector selection={mockSelection} onUpdate={vi.fn()} />);
     
-    // Verify Duration Dropdown
     const durationSelect = screen.getByRole('combobox', { name: /duration/i });
     expect(durationSelect).toBeInTheDocument();
     expect(durationSelect).toHaveValue('1/4');
 
-    // Verify Velocity Slider
     const velocitySlider = screen.getByRole('slider', { name: /velocity/i });
     expect(velocitySlider).toBeInTheDocument();
     expect(velocitySlider).toHaveValue('80');
     
-    // Verify AST Origin Footer
     const astFooter = screen.getByText(/Line: 1, Col: 5/i);
     expect(astFooter).toBeInTheDocument();
   });

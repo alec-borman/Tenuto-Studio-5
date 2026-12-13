@@ -17,8 +17,6 @@ describe('TDB-525: JIT Streaming & Audio Buffer Dispatch (Refactored)', () => {
     mockTcal = new TCALManager();
     mockTcal.requestAudioBuffer.mockReturnValue(new ArrayBuffer(128));
 
-    // The PlaybackOrchestrator constructor must be adjusted to not require ASTSerializer.
-    // For this test, we use a minimal mock.
     orchestrator = new PlaybackOrchestrator(mockTcal, mockAudioCtx);
   });
 
@@ -52,7 +50,6 @@ describe('TDB-525: JIT Streaming & Audio Buffer Dispatch (Refactored)', () => {
     await orchestrator.compileAndPlay(mockEvents);
 
     expect(consoleWarnSpy).toHaveBeenCalledWith(expect.stringContaining('Non‑exact tick'));
-    // TCAL should not be called for non‑exact events in this sprint
     expect(mockTcal.requestAudioBuffer).not.toHaveBeenCalled();
     consoleWarnSpy.mockRestore();
   });

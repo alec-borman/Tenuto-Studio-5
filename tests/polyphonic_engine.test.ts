@@ -39,9 +39,7 @@ describe('TDB-507: Polyphonic Engine & Voice Isolation', () => {
     ];
     
     const result = engine.parseVoices(voices);
-    // Verify voice 0 inherited octave 4
     expect(result.voices[0].events[1].pitch.midi).toBe(64); // E4
-    // Verify voice 1 isolated its sticky state and inherited octave 3
     expect(result.voices[1].events[1].pitch.midi).toBe(55); // G3
   });
 });

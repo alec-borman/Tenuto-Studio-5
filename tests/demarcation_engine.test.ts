@@ -15,11 +15,9 @@ describe('TDB-534: Visual-Acoustic Demarcation Pass', () => {
 
     const printableAST = engine.pruneForExport(rawEvents, 'standard', false);
 
-    // Architectural Constraint: Logical time and pitch must remain
     expect(printableAST[0].pitch.midi).toBe(60);
     expect(printableAST[0].duration.numerator).toBe(1);
     
-    // Architectural Constraint: DSP Physics MUST be pruned
     expect(printableAST[0]).not.toHaveProperty('physics.pullMs');
     expect(printableAST[0]).not.toHaveProperty('physics.slice');
   });
@@ -29,11 +27,9 @@ describe('TDB-534: Visual-Acoustic Demarcation Pass', () => {
       { pitch: { midi: 60 }, duration: { numerator: 1, denominator: 4 } }
     ];
 
-    // Standard behavior: Concrete tracks are not printed
     const maskedAST = engine.pruneForExport(concreteEvents, 'concrete', false);
     expect(maskedAST.length).toBe(0);
 
-    // Override behavior: @print(true) forces Graphic Notation Fallback
     const overriddenAST = engine.pruneForExport(concreteEvents, 'concrete', true);
     expect(overriddenAST.length).toBe(1);
   });

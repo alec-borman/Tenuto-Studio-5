@@ -1,9 +1,4 @@
 /// <reference types="vite/client" />
-/**
- * src/audio/orchestra/types.ts
- * Frozen v5.7.2 leaf contract for the Tenuto Orchestral Engine & UI Playhead Seam.
- * ZERO runtime imports. ZERO `const enum` declarations (`isolatedModules: true`).
- */
 
 export type OrchestralFamily =
   | 'strings'
@@ -101,11 +96,6 @@ export type VibratoMode = 'auto' | 'vib' | 'non_vib';
 
 export type SeatingPreset = 'american' | 'european';
 
-/**
- * Unified Z-up architectural acoustics stage coordinates in meters on a
- * 20m (x in [-10, 10] L->R) x 13m (y in [0, 13] front->rear) x 11m (z in [0, 11] floor->canopy)
- * shoebox stage. Main stereo mic pair / conductor sits at (0, 0.8, 3.2).
- */
 export interface StagePosition3D {
   x: number;
   y: number;
@@ -128,10 +118,6 @@ export const STAGE_DIMENSIONS_M = {
   micZ: 3.2,
 } as const;
 
-/**
- * All dynamic/expression/velocity/vibrato controls are normalized [0, 1] at
- * the parser/scheduler boundary before entering DSP.
- */
 export interface DynamicsControlState {
   dynamics: number;
   expression: number;

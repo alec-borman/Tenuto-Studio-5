@@ -91,10 +91,6 @@ export class Lexer {
     return char >= '0' && char <= '9';
   }
 
-  /**
-   * 2-character lookahead check for chronometric unit suffixes (`us`, `ms`, `s`, `m`)
-   * ensuring `:4.stacc` continues to lex as `:4` + `.stacc` without ambiguity.
-   */
   private consumeChronoUnitSuffix(): string {
     const c0 = this.peek(0).toLowerCase();
     const c1 = this.peek(1).toLowerCase();
@@ -116,7 +112,6 @@ export class Lexer {
       return { type: TokenType.EOF, value: '' };
     }
 
-    // Skip `%%` Comments
     if (this.peek() === '%' && this.peek(1) === '%') {
       while (this.peek() !== '\n' && this.peek() !== '\0') {
         this.advance();
@@ -137,7 +132,6 @@ export class Lexer {
       return { type: TokenType.BRACKET, value: ']>' };
     }
 
-    // Couperin unmeasured prelude sustain-liaison brackets `<(` and `)>`
     if (startChar === '<' && this.peek(1) === '(') {
       this.advance();
       this.advance();
@@ -149,7 +143,6 @@ export class Lexer {
       return { type: TokenType.LIAISON_CLOSE, value: ')>' };
     }
 
-    // Temporal Anchor Declaration `%anchor_id` (distinct from `%%` comments handled above)
     if (startChar === '%' && this.isAlpha(this.peek(1))) {
       let id = this.advance();
       while (this.isAlpha(this.peek()) || this.isDigit(this.peek()) || this.peek() === '_') {
@@ -158,7 +151,6 @@ export class Lexer {
       return { type: TokenType.ANCHOR_DEF, value: id };
     }
 
-    // Temporal Anchor / Chronometric Offset Reference `@anchor` or `@4.25s` or `@+250ms` (distinct from `@{` dictionary)
     if (
       startChar === '@' &&
       this.peek(1) !== '{' &&
@@ -246,13 +238,11 @@ export class Lexer {
       }
 
       if (this.peek() === ':') {
-        // 2-char lookahead for `:open`, `:grace`, `:4`, `:3/8`, `:350ms`, `:4.5s`
         if (this.isDigit(this.peek(1))) {
           id += this.advance(); // consume :
           while (this.isDigit(this.peek()) || this.peek() === '/') {
             id += this.advance();
           }
-          // Only consume decimal `.5` if followed by a digit (e.g. `:4.5s`), NOT `.stacc`!
           if (this.peek() === '.' && this.isDigit(this.peek(1))) {
             id += this.advance();
             while (this.isDigit(this.peek())) {

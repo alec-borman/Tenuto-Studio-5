@@ -26,15 +26,12 @@ describe('TDB-504: Pitch Engine & Sticky Octaves', () => {
     const firstNote = engine.parsePitch('c4');
     expect(firstNote.midi).toBe(60); // C4
     
-    // The next note 'd' lacks an explicit octave, so it must inherit octave 4
     const stickyNote = engine.parsePitch('d');
     expect(stickyNote.midi).toBe(62); // D4
     
-    // Explicit override
     const overrideNote = engine.parsePitch('e5');
     expect(overrideNote.midi).toBe(76); // E5
     
-    // Inherits the new octave 5
     const nextStickyNote = engine.parsePitch('f');
     expect(nextStickyNote.midi).toBe(77); // F5
   });

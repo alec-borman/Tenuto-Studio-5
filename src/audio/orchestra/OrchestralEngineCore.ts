@@ -1,13 +1,3 @@
-/**
- * src/audio/orchestra/OrchestralEngineCore.ts
- * Pure-TypeScript, 100% zero-allocation 128-frame unified orchestral DSP engine
- * shared identically by real-time `TenutoProcessor` AudioWorklet AND offline
- * streaming export in `StudioAudioEngine`.
- *
- * ZERO `const enum` declarations (`isolatedModules: true`).
- * ZERO DOM/window/AudioContext/AbletonAudioFxEngine/AudioRingBuffer imports [V3].
- * ZERO heap allocations inside `renderBlock()` [MGC-01..06].
- */
 
 import {
   BOW_CODE,
@@ -64,10 +54,6 @@ import {
 } from './SfzSampleEngine';
 import type { CompactInt16Sample, SfzInstrumentManifest, SfzRegion } from './SfzManifestTypes';
 
-// ---------------------------------------------------------------------------
-// Public Constants & `as const` Code Maps (ZERO `const enum`)
-// ---------------------------------------------------------------------------
-
 export const ENGINE_QUANTUM_FRAMES = 128;
 export const DEFAULT_WEB_MAX_VOICES = 96;
 export const DEFAULT_ELECTRON_MAX_VOICES = 128;
@@ -108,9 +94,6 @@ export const CoreCommandOpcode = {
 } as const;
 export type CoreCommandOpcode = (typeof CoreCommandOpcode)[keyof typeof CoreCommandOpcode];
 
-/**
- * Distinct AudioWorklet wire message types (preserves legacy `'INIT_BUFFER'` 100% untouched).
- */
 export const ORCHESTRA_MSG_TYPES = {
   INIT: 'INIT_ORCHESTRA',
   ZONE: 'ORCHESTRA_ZONE',
@@ -122,33 +105,9 @@ export const ORCHESTRA_MSG_TYPES = {
 } as const;
 export type OrchestraMsgType = (typeof ORCHESTRA_MSG_TYPES)[keyof typeof ORCHESTRA_MSG_TYPES];
 
-/**
- * Flat Float64Array command stride (40 doubles = 320 bytes per command) for zero-GC
- * `ORCHESTRA_CMD` MessagePort transfer & optional SAB SPSC ring [MGC-02].
- *
- * Layout per command at offset `o = cmdIndex * ORCHESTRA_CMD_STRIDE`:
- *   [0] opcode (CoreCommandOpcode)
- *   [1] targetSample (relative to playback epoch)
- *   [2] trackSlot
- *   [3] sectionIdx (0..27)
- *   [4] instrumentIdx (dense integer index registered at ORCHESTRA_ZONE / ensureBuiltinInstrument)
- *   [5] midiNote (or ccNumber for ControlChange)
- *   [6] velocity (0..127, or ccValue01 for ControlChange)
- *   [7] durationSec
- *   [8] packedFlags: familyCode(3b) | muteCode(3b)<<3 | bowCode(3b)<<6 | vibMode(2b)<<9 | flutter(1b)<<11 | role(3b)<<12 | curveCode(4b)<<15 | exprFastDrop(1b)<<19
- *   [9] dynD (start CC1 0..1)
- *   [10] endDynD (end CC1 0..1)
- *   [11] exprE (start CC11 0..1)
- *   [12] endExprE (end CC11 0..1)
- *   [13] vibCc21 (0..1)
- *   [14] pan (-1..+1)
- *   [15] gainScale
- *   [16..39] ArticulationPlan flat payload (24 scalars: artFlags + legato/rebow/portamento/overlay/fp/RR/vibrato/divisi)
- */
 export const ORCHESTRA_ART_FLAT_SLOTS = 24;
 export const ORCHESTRA_CMD_STRIDE = 16 + ORCHESTRA_ART_FLAT_SLOTS; // 40
 
-// Pre-baked raised-cosine de-click LUT (module scope, zero trig in hot loop)
 const STEAL_FADE_LUT = new Float32Array(STEAL_FADE_LUT_SIZE + 1);
 for (let i = 0; i <= STEAL_FADE_LUT_SIZE; i++) {
   STEAL_FADE_LUT[i] = 0.5 * (1.0 + Math.cos(Math.PI * (i / STEAL_FADE_LUT_SIZE)));
@@ -204,10 +163,6 @@ const SECTION_INDEX_MAP: Readonly<Record<string, number>> = (() => {
   return map;
 })();
 
-/**
- * Precomputed 28-entry section -> OrchestralInstrumentPreset lookup table so
- * `executeNoteOn()` performs strictly O(1) zero-allocation preset lookup [Audio-Budget P1].
- */
 const SECTION_PRESET_TABLE: readonly (OrchestralInstrumentPreset | null)[] =
   ORCHESTRAL_SECTION_IDS.map((secId) => resolveDynamicsPreset(secId));
 
@@ -276,11 +231,6 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-// ---------------------------------------------------------------------------
-// Module-Level Read-Only Caches (Manifests, Procedural Int16 Zones, Stage ISM)
-// All cached typed arrays are strictly immutable and shared safely across cores.
-// ---------------------------------------------------------------------------
-
 const MAX_BUILTIN_MANIFEST_CACHE_ENTRIES = 128;
 const MAX_BUILTIN_ZONE_CACHE_BYTES = 16 * 1024 * 1024; // 16 MiB ceiling (keeps offline peak RAM < 150 MiB [B1/B3])
 const MAX_STAGE_STRIP_CACHE_ENTRIES = 16;
@@ -339,11 +289,6 @@ function getCachedBuiltinManifest(instrumentId: string, sampleRate: number): Sfz
   return manifest;
 }
 
-/**
- * Mathematically equivalent coupled-form Float64 phasor + geometric harmonic decay
- * procedural zone synthesizer (correlation > 0.999999 vs `synthesizeProceduralZone`,
- * ~50x faster on cold unlooped instruments such as piano/harp/percussion).
- */
 function synthesizeBuiltinProceduralZoneFast(
   manifest: SfzInstrumentManifest,
   region: SfzRegion
@@ -459,7 +404,6 @@ function synthesizeBuiltinProceduralZoneFast(
   const omega = isLooped ? lockedOmega : twoPiF0OverSr;
   const baseDecay = isPizz ? 5.2 : isStacc ? 7.5 : family === 'harp' ? 2.6 : 1.75;
 
-  // Coupled-form Float64 harmonic accumulation (zero trig/exp/pow in sample loop)
   const acc = new Float64Array(totalFrames);
   if (isLooped) {
     for (let h = 1; h <= maxHarmonics; h++) {
@@ -579,7 +523,6 @@ function getCachedBuiltinProceduralZone(
   const key = `${manifest.instrumentId}:${region.id}:${sampleRate}`;
   const existing = BUILTIN_ZONE_CACHE.get(key);
   if (existing) {
-    // Refresh LRU order
     BUILTIN_ZONE_CACHE.delete(key);
     BUILTIN_ZONE_CACHE.set(key, existing);
     return existing;
@@ -616,10 +559,6 @@ export interface PreparedBuiltinZoneTransfer {
   isProcedural: boolean;
 }
 
-/**
- * Main-thread helper that prepares compact built-in procedural Int16 zones for
- * zero-synthesis Transferable transfer into `TenutoProcessor` [B3].
- */
 export function prepareBuiltinInstrumentZonesForWorklet(
   instrumentId: string,
   sampleRate: number,
@@ -650,7 +589,6 @@ export function prepareBuiltinInstrumentZonesForWorklet(
   for (const rIdx of neededRegionIndices) {
     const r = regions[rIdx];
     const sample = getCachedBuiltinProceduralZone(manifest, r, sampleRate);
-    // Copy Int16Array buffers so transferring does not neuter main-thread BUILTIN_ZONE_CACHE entries
     const leftCopy = sample.left.slice();
     const leftBuffer = leftCopy.buffer;
     transferables.push(leftBuffer);
@@ -927,10 +865,6 @@ export function resolveVoicePriorityRole(
   return VoicePriorityRole.Inner;
 }
 
-// ---------------------------------------------------------------------------
-// Public Options, Commands & Telemetry Interfaces
-// ---------------------------------------------------------------------------
-
 export interface OrchestralEngineCoreOptions {
   sampleRate?: number;
   maxVoices?: number;
@@ -939,7 +873,6 @@ export interface OrchestralEngineCoreOptions {
   irDurationSec?: number;
   hallParams?: ConcertHallParams;
   sampleCache?: OpfsSampleCache;
-  /** When true (AudioWorklet RT thread), control-plane NoteOn NEVER synchronously synthesizes cold zones [B3]. */
   realtimeThread?: boolean;
 }
 
@@ -985,10 +918,6 @@ export interface CoreEngineStats {
   zoneMissCount?: number;
 }
 
-// ---------------------------------------------------------------------------
-// Internal Pre-Allocated Structures (SoA Voice Pool, Min-Heap Queue, Stage Strips)
-// ---------------------------------------------------------------------------
-
 interface SectionStageStrip {
   sectionId: OrchestralSectionId;
   inL: Float32Array;
@@ -1010,9 +939,6 @@ interface SectionStageStrip {
   tailCountdownFrames: number;
 }
 
-/**
- * Zero-allocation binary min-heap for sample-accurate event dispatch [V6.3].
- */
 class ScheduledCoreEventQueue {
   public readonly capacity: number;
   public size: number = 0;
@@ -1141,7 +1067,6 @@ class ScheduledCoreEventQueue {
       this.hasFlatArt[i] = 0;
     }
 
-    // Sift up
     while (i > 0) {
       const p = (i - 1) >> 1;
       if (this.isLess(i, p)) {
@@ -1154,9 +1079,6 @@ class ScheduledCoreEventQueue {
     return true;
   }
 
-  /**
-   * Zero-HeapNumber flat-buffer push reading float64 fields directly from `buf` [B3/MGC-02].
-   */
   public pushNoteOnFromFlat(
     targetSample: number,
     buf: Float64Array,
@@ -1290,7 +1212,6 @@ class ScheduledCoreEventQueue {
     this.vibCurves[last] = null;
     this.hasFlatArt[last] = 0;
 
-    // Sift down
     let i = 0;
     const n = this.size;
     while (true) {
@@ -1450,10 +1371,6 @@ class ScheduledCoreEventQueue {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Main Engine Class: OrchestralEngineCore
-// ---------------------------------------------------------------------------
-
 export class OrchestralEngineCore {
   public readonly sampleRate: number;
   public readonly maxLogicalVoices: number;
@@ -1478,7 +1395,6 @@ export class OrchestralEngineCore {
   private readonly stealFadeSamples: number;
   private readonly attackGuardSamples: number;
 
-  // Dense integer -> instrumentId / cached preset / sample-ref / zero-alloc hydration bitmaps [B1/B3]
   private readonly instrumentIdList: string[] = [];
   private readonly instrumentPresetList: Array<OrchestralInstrumentPreset | null> = [];
   private readonly instrumentManifestList: Array<SfzInstrumentManifest | null> = [];
@@ -1488,12 +1404,10 @@ export class OrchestralEngineCore {
   private readonly sfzInstToCoreInst: Int32Array = new Int32Array(128).fill(-1);
   private readonly instrumentIdToIdx: Map<string, number> = new Map();
 
-  // Per-track live CC overrides (up to 64 tracks)
   private readonly trackCc1: Float32Array = new Float32Array(64).fill(-1);
   private readonly trackCc11: Float32Array = new Float32Array(64).fill(-1);
   private readonly trackCc21: Float32Array = new Float32Array(64).fill(-1);
 
-  // Pre-allocated SoA Voice Pool
   private readonly freeStack: Int32Array;
   private freeTop: number;
   private activeLogicalCount: number = 0;
@@ -1533,11 +1447,9 @@ export class OrchestralEngineCore {
   private readonly vDynStates: OrchestralDynamicsVoiceState[];
   private readonly vDynConfigs: OrchestralDynamicsVoiceConfig[];
 
-  // Per-section LTI Stage Strips (28 sections)
   private readonly sectionStrips: SectionStageStrip[];
   private readonly activeSectionCount: number;
 
-  // Pre-allocated 128-frame scratch buses (ZERO allocations in renderBlock)
   private readonly voiceBufL: Float32Array = new Float32Array(ENGINE_QUANTUM_FRAMES);
   private readonly voiceBufR: Float32Array = new Float32Array(ENGINE_QUANTUM_FRAMES);
   private readonly directBusL: Float32Array = new Float32Array(ENGINE_QUANTUM_FRAMES);
@@ -1551,7 +1463,6 @@ export class OrchestralEngineCore {
   private readonly hallOutL: Float32Array = new Float32Array(ENGINE_QUANTUM_FRAMES);
   private readonly hallOutR: Float32Array = new Float32Array(ENGINE_QUANTUM_FRAMES);
 
-  // Reusable scratch structs (ZERO per-block / per-note object allocations)
   private readonly artBlockOut: ArticulationBlockOut = {
     gainStart: 1.0,
     gainEnd: 1.0,
@@ -1633,7 +1544,6 @@ export class OrchestralEngineCore {
     plannedPan: 0,
   };
 
-  // Master 1st-order DC Blocker (unified R = 0.9985 [Convolver #10])
   private dcX1L: number = 0.0;
   private dcY1L: number = 0.0;
   private dcX1R: number = 0.0;
@@ -1652,8 +1562,6 @@ export class OrchestralEngineCore {
 
     this.seatingPreset = normalizeSeatingPreset(options.seatingPreset ?? 'american');
     this.realtimeThread = Boolean(options.realtimeThread);
-    // Live AudioWorklet playback defaults enableTrueStereoIr to false to bypass pure-JS OLA FFT
-    // on the audio thread; offline WAV export (realtimeThread === false) defaults to true.
     const defaultOla = !this.realtimeThread;
     const requestedOla =
       options.enableTrueStereoIr ?? options.hallParams?.enableTrueStereoIr ?? defaultOla;
@@ -1667,7 +1575,6 @@ export class OrchestralEngineCore {
       enableTrueStereoIr: Boolean(requestedOla),
     };
 
-    // Sub-engines: SfzSampleEngine strictly constructed with totalSlots * 4 [V-11] & 96 MiB zone budget [B1]
     this.sfzCache =
       options.sampleCache ??
       new OpfsSampleCache({
@@ -1710,7 +1617,6 @@ export class OrchestralEngineCore {
     });
     this.eventQueue = new ScheduledCoreEventQueue(MAX_SCHEDULED_EVENTS);
 
-    // Pre-allocate SoA Voice Pool
     const n = this.totalSlots;
     this.freeStack = new Int32Array(n);
     this.freeTop = n;
@@ -1771,7 +1677,6 @@ export class OrchestralEngineCore {
       };
     }
 
-    // Pre-allocate 28 LTI Section Stage Strips
     this.activeSectionCount = ORCHESTRAL_SECTION_IDS.length;
     this.sectionStrips = new Array<SectionStageStrip>(this.activeSectionCount);
     for (let s = 0; s < this.activeSectionCount; s++) {
@@ -1892,10 +1797,6 @@ export class OrchestralEngineCore {
     }
   }
 
-  /**
-   * Ensures a built-in clean-room procedural orchestral instrument manifest and
-   * Int16 zones for the requested MIDI notes (or a compact default range) are loaded.
-   */
   public ensureBuiltinInstrument(
     instrumentId: string,
     midiNotes?: Iterable<number>
@@ -1914,7 +1815,6 @@ export class OrchestralEngineCore {
         this.ensureBuiltinRegionsForNote(instIdx, clean, manifest, rawNote);
       }
     } else {
-      // Pre-populate representative sparse regions (C2..C7) so hot noteOn needs 0 allocs
       for (let m = 36; m <= 96; m += 3) {
         this.ensureBuiltinRegionsForNote(instIdx, clean, manifest, m);
       }
@@ -2067,14 +1967,9 @@ export class OrchestralEngineCore {
       if (d2R > maxD) maxD = d2R;
       if (d3R > maxD) maxD = d3R;
       strip.maxTapDelay = maxD;
-      // Use rear/side mean-path air shelf for the section's 4 ISM taps
       strip.ismAirFilter.setCoeffs(cfg.ismAirFilter);
     }
   }
-
-  // -------------------------------------------------------------------------
-  // Control Plane & Sample-Accurate Command Queue
-  // -------------------------------------------------------------------------
 
   public enqueueNoteOn(cmd: CoreNoteOnCommand): boolean {
     const instIdx = this.getOrRegisterInstrumentIndex(cmd.instrumentId);
@@ -2158,8 +2053,6 @@ export class OrchestralEngineCore {
       noteToken
     );
 
-    // Schedule matching automatic noteOff tagged with noteToken so same-pitch legato re-bow
-    // releases ONLY this outgoing voice and NEVER kills an overlapping incoming voice [P0-2]
     if (ok) {
       const offSample = startSample + Math.max(1, Math.round(durSec * this.sampleRate));
       this.eventQueue.push(
@@ -2188,9 +2081,6 @@ export class OrchestralEngineCore {
     return ok;
   }
 
-  /**
-   * Zero-allocation scalar enqueue for Worklet `ORCHESTRA_CMD` flat Float64 buffers & SAB ring [MGC-02].
-   */
   public enqueueNoteOnFlat(
     targetSample: number,
     trackSlot: number,
@@ -2219,7 +2109,6 @@ export class OrchestralEngineCore {
       ? clamp((flatArtSrc[flatArtSrcOffset] >> 13) & 0x7f, 0, 127)
       : clampedMidi;
 
-    // Zero-alloc instrument resolution; NEVER synchronously synthesize cold zones on RT audio thread [B1/B3]
     let resolvedInstIdx = instIdx | 0;
     if (resolvedInstIdx < 0 || resolvedInstIdx >= this.instrumentIdList.length) {
       const fallbackInstId = defaultBuiltinInstrumentForSection(safeSec);
@@ -2375,9 +2264,6 @@ export class OrchestralEngineCore {
     );
   }
 
-  /**
-   * Decodes a flat `Float64Array` command batch (stride = `ORCHESTRA_CMD_STRIDE`) with ZERO allocations [MGC-02].
-   */
   public enqueueFlatCommandBatch(
     buffer: Float64Array,
     count: number,
@@ -2549,10 +2435,6 @@ export class OrchestralEngineCore {
     this.executeNoteOff(trackSlot | 0, clamp(Math.round(midiNote), 0, 127));
   }
 
-  // -------------------------------------------------------------------------
-  // Priority Voice Stealing & Lifecycle (Zero Heap Allocations)
-  // -------------------------------------------------------------------------
-
   private selectStealVictim(nowSample: number): number {
     const total = this.totalSlots;
     const state = this.vState;
@@ -2582,7 +2464,6 @@ export class OrchestralEngineCore {
       const r = rms[v];
       const b = birth[v];
 
-      // Tier 1: Releasing voices -> lowest RMS (tie-break oldest)
       if (st === CoreVoiceState.Releasing) {
         if (r < t1Rms - 1e-5 || (Math.abs(r - t1Rms) <= 1e-5 && b < t1Birth)) {
           t1Idx = v;
@@ -2592,10 +2473,8 @@ export class OrchestralEngineCore {
         continue;
       }
 
-      // Playing voices
       const isProtected = role[v] === VoicePriorityRole.Melody || role[v] === VoicePriorityRole.Bass;
       if (!isProtected) {
-        // Tier 2: Active non-Melody/Bass past 30ms attack guard -> lowest RMS
         if (nowSample - b >= attackGuard) {
           if (r < t2Rms - 1e-5 || (Math.abs(r - t2Rms) <= 1e-5 && b < t2Birth)) {
             t2Idx = v;
@@ -2603,13 +2482,11 @@ export class OrchestralEngineCore {
             t2Birth = b;
           }
         }
-        // Tier 3: Oldest active non-Melody/Bass
         if (b < t3Birth) {
           t3Idx = v;
           t3Birth = b;
         }
       } else if (b < t4Birth) {
-        // Emergency fallback only when 100% of pool is Melody/Bass
         t4Idx = v;
         t4Birth = b;
       }
@@ -2668,7 +2545,6 @@ export class OrchestralEngineCore {
       }
     }
 
-    // Shadow reserve saturation guard: reclaim StealFadeOut with lowest remaining fade gain (most-faded; tie-break quietest RMS) [T4]
     if (this.freeTop <= 0) {
       let bestIdx = -1;
       let minRem = Infinity;
@@ -2742,7 +2618,6 @@ export class OrchestralEngineCore {
     const borrowedMidi = artPlan ? clamp(Math.round(artPlan.borrowedMidi), 0, 127) : midiNote;
     const f0Hz = 440.0 * Math.pow(2.0, (midiNote - 69) / 12.0);
 
-    // Phase-matched start-sample alignment for legato offsets & note-head overlays (zero alloc [P1-1])
     let sampleOffsetSec = artPlan ? artPlan.sampleOffsetSec : 0.0;
     if (artPlan && (sampleOffsetSec > 0.0 || artPlan.overlayKind !== OverlayKind.None)) {
       const noteRefs =
@@ -2764,7 +2639,6 @@ export class OrchestralEngineCore {
       }
     }
 
-    // Trigger SFZ sample layers directly into pre-allocated SoA voice ID buffer (zero alloc)
     this.sfzNoteOnScratch.sampleOffset = sampleOffsetSec;
     this.sfzNoteOnScratch.pitchShiftCents = 0.0;
     this.sfzNoteOnScratch.gainScale = 1.0;
@@ -2832,9 +2706,6 @@ export class OrchestralEngineCore {
     const manifest = this.sfzEngine.getManifest(instId);
     this.vIsStereoSource[slot] = manifest?.isEnsembleSection ? 1 : 0;
 
-    // Bind optional PerformanceArticulationEngine voice slot.
-    // Coordinate .fp sustain drop ownership so explicit descending endDynamicsD/endExpressionE
-    // never stacks into a double -38 dB drop [P1-6].
     const hasExternalDynamicDrop =
       endDynD < dynD - 1e-4 || endExprE < exprE - 1e-4;
     const suppressFpDrop =
@@ -2843,7 +2714,6 @@ export class OrchestralEngineCore {
       ? this.articulationEngine.allocateVoice(artPlan, f0Hz, this.sampleRate, suppressFpDrop)
       : -1;
 
-    // Configure pre-allocated OrchestralDynamicsVoiceConfig IN-PLACE (zero alloc [Audio-Budget P1])
     const dynCfg = this.vDynConfigs[slot];
     const dspFamily = toDynamicsDspFamily(family, bow === 'pizz');
     const preset: OrchestralInstrumentPreset =
@@ -2863,8 +2733,6 @@ export class OrchestralEngineCore {
     dynCfg.flutterTongue = flutterTongue;
     dynCfg.flutterRateHz = 20.0;
     dynCfg.flutterDepth = 0.72;
-    // Single vibrato ownership: whenever PerformanceArticulationEngine is attached (even when
-    // vibratoEnabled === false on short/pizz/non_vib notes), disable DynamicsDsp AM [P1-3]
     dynCfg.nonVib = isNonVib || artPlan !== null;
     dynCfg.vibRateHz = 5.4;
     dynCfg.harpResonance = family === 'harp' ? 0.65 : 0.0;
@@ -2878,8 +2746,6 @@ export class OrchestralEngineCore {
   private executeNoteOff(trackSlot: number, midiNote: number, noteToken: number = 0): void {
     const total = this.totalSlots;
     if (noteToken === 0) {
-      // Manual release without a specific noteToken: release only the oldest matching playing voice
-      // so same-pitch legato overlaps never prematurely cut off a newer incoming voice.
       let oldestVoice = -1;
       let oldestBirth = Infinity;
       for (let v = 0; v < total; v++) {
@@ -2958,16 +2824,6 @@ export class OrchestralEngineCore {
     }
   }
 
-  // -------------------------------------------------------------------------
-  // Unified 100% Zero-Allocation Audio Kernel (RT Worklet AND Offline Export)
-  // -------------------------------------------------------------------------
-
-  /**
-   * Renders `numFrames` stereo samples into `outL/outR` starting at `outOffset`.
-   * Automatically slices `numFrames > 128` into 128-frame quanta with ZERO heap
-   * allocations and ZERO `.subarray()` calls [V7 / MGC-01].
-   * Returns current active logical voice count.
-   */
   public renderBlock(
     outL: Float32Array,
     outR: Float32Array | null,
@@ -3024,12 +2880,10 @@ export class OrchestralEngineCore {
     const qEndSample = qStartSample + numFrames;
     const eq = this.eventQueue;
 
-    // Step 1: Sample-accurate sub-block event dispatch & voice rendering
     let pos = 0;
     while (pos < numFrames) {
       const nowSample = qStartSample + pos;
 
-      // Dispatch all queued events due at or before nowSample
       while (eq.size > 0 && eq.peekTargetSample() <= nowSample) {
         const op = eq.opcode[0];
         const ts = eq.targetSample[0];
@@ -3052,7 +2906,6 @@ export class OrchestralEngineCore {
         let ap = eq.artPlans[0];
 
         if (ap === null && op === CoreCommandOpcode.NoteOn && eq.hasFlatArt[0] === 1) {
-          // Zero-alloc unpack of flat ArticulationPlan payload into reusable scratch struct [P0-1]
           const af = eq.artFlat;
           const artFlags = af[0] | 0;
           const famCode = ((artFlags >> 1) & 0x7) as ArticulationFamilyCode;
@@ -3137,7 +2990,6 @@ export class OrchestralEngineCore {
       const subLen = subEnd > pos ? subEnd - pos : numFrames - pos;
       if (subLen <= 0) break;
 
-      // Render active voices into section strip buses
       const total = this.totalSlots;
       const vState = this.vState;
       const vBufL = this.voiceBufL;
@@ -3157,7 +3009,6 @@ export class OrchestralEngineCore {
           vBufR[i] = 0.0;
         }
 
-        // Dynamic curve evaluation over note duration (zero-alloc scalar [MGC-04])
         const ageSamples = Math.max(0.0, nowSample - this.vBirthSample[v]);
         const uNote = clamp(ageSamples / this.vDurSamples[v], 0.0, 1.0);
         const curve = CURVE_FROM_CODE[this.vCurveCode[v]] ?? 'linear';
@@ -3174,7 +3025,6 @@ export class OrchestralEngineCore {
             ? exprStart
             : evaluateDynamicCurveScalar(uNote, exprStart, exprEnd, curve, undefined, this.vSeed[v], 0);
 
-        // Articulation block evaluation
         const artSlot = this.vArtSlot[v];
         let gStart = 1.0;
         let gEnd = 1.0;
@@ -3185,8 +3035,6 @@ export class OrchestralEngineCore {
         let rrTiltActive = false;
 
         if (artSlot >= 0) {
-          // Only pass cc21Override when live CC21 has explicitly overridden this voice;
-          // otherwise let plan.vibratoCc21Points / vibratoCc21Default drive Vib(t) [P1-2].
           const cc21Override = this.vVibCc21Override[v] === 1 ? this.vVibCc21[v] : undefined;
           this.articulationEngine.evaluateBlock(artSlot, subLen, cc21Override, artOut);
           gStart = artOut.gainStart;
@@ -3198,7 +3046,6 @@ export class OrchestralEngineCore {
           rrTiltActive = artOut.rrTiltActive;
         }
 
-        // Adaptive interpolation: linear above 64 active voices (and Inner voices > 32) [V6, B5]
         const useLinear = ultraDenseTutti || (denseTutti && this.vRole[v] === VoicePriorityRole.Inner);
         const sfzAlive = this.sfzEngine.renderVoiceGroupInto(
           this.vSfzVoiceIds,
@@ -3218,7 +3065,6 @@ export class OrchestralEngineCore {
           continue;
         }
 
-        // Mono pre-pan optimization for mono zones & dense tutti Inner voices [V6]
         const runMonoDyn = this.vIsStereoSource[v] === 0 || denseTutti;
         if (runMonoDyn && this.vIsStereoSource[v] === 1) {
           for (let i = 0; i < subLen; i++) {
@@ -3247,7 +3093,6 @@ export class OrchestralEngineCore {
           );
         }
 
-        // Stage 5: OrchestralDynamicsDsp (mono pre-pan when runMonoDyn === true)
         dynCtrl.dynamics = curDynD;
         dynCtrl.expression = curExprE;
         dynCtrl.vibrato = this.vVibCc21[v];
@@ -3264,7 +3109,6 @@ export class OrchestralEngineCore {
           dynCtrl
         );
 
-        // Stage 6: Gain ramp, 5ms raised-cosine steal de-click LUT, EWMA RMS, section pan-add
         const secIdx = this.vSectionIdx[v];
         const strip = this.sectionStrips[secIdx];
         const dstL = strip.inL;
@@ -3328,8 +3172,6 @@ export class OrchestralEngineCore {
       pos += subLen;
     }
 
-    // Step 2: Per-Section LTI Stage Strips (Direct ISO air + 4-Tap ISM + Dry Hall Sends)
-    // Separate dry sends (erSendBus, lateSendBus) from section ISM (sectionIsmBus) so OLA runs in PARALLEL [Convolver #2]!
     for (let s = 0; s < this.activeSectionCount; s++) {
       const strip = this.sectionStrips[s];
       const isDirty = (sectionDirtyMask & (1 << s)) !== 0;
@@ -3367,19 +3209,16 @@ export class OrchestralEngineCore {
       const dirPanL = strip.directPanL;
       const dirPanR = strip.directPanR;
 
-      // Write dry section audio into ISM ring + accumulate dry hall sends BEFORE directAirFilter
       for (let i = 0; i < numFrames; i++) {
         const dryL = inL[i];
         const dryR = inR[i];
         const dryMono = 0.5 * (dryL + dryR);
 
-        // Dry distance-scaled sends to OLA True Stereo & Late FDN [Convolver #2]
         erSendBusL[i] += dryL * erSend;
         erSendBusR[i] += dryR * erSend;
         lateSendBusL[i] += dryL * lateSend;
         lateSendBusR[i] += dryR * lateSend;
 
-        // 4-Tap ISM delay ring (mono excitation per section -> stereo ITD/ILD taps)
         rL[wCur] = dryMono;
         rR[wCur] = dryMono;
 
@@ -3400,14 +3239,12 @@ export class OrchestralEngineCore {
       }
       ring.writeCursor = wCur;
 
-      // Filter 4-tap ISM output through section ISO 9613-1 air shelf and accumulate into sectionIsmBus
       strip.ismAirFilter.processInPlace(this.voiceBufL, this.voiceBufR, 0, numFrames);
       for (let i = 0; i < numFrames; i++) {
         sectionIsmBusL[i] += this.voiceBufL[i] * erSend;
         sectionIsmBusR[i] += this.voiceBufR[i] * erSend;
       }
 
-      // Filter direct path through ISO 9613-1 air shelf and accumulate into directBus
       if (isDirty) {
         strip.directAirFilter.processInPlace(inL, inR, 0, numFrames);
         for (let i = 0; i < numFrames; i++) {
@@ -3429,7 +3266,6 @@ export class OrchestralEngineCore {
       }
     }
 
-    // Step 3: Shared Concert Hall Stage (Parallel ISM + OLA ER + Stateful FDN mix=1.0)
     const hallOutL = this.hallOutL;
     const hallOutR = this.hallOutR;
     this.hallProcessor.processSeparateBuses(
@@ -3448,7 +3284,6 @@ export class OrchestralEngineCore {
       this.hallParams
     );
 
-    // Step 4: Unified 1st-Order DC Blocker (R = 0.9985 [Convolver #10]) + Safety Soft-Limiter
     const R_DC = 0.9985;
     let x1L = this.dcX1L;
     let y1L = this.dcY1L;
@@ -3468,7 +3303,6 @@ export class OrchestralEngineCore {
       x1R = rawR;
       y1R = Number.isFinite(dcR) ? dcR : 0.0;
 
-      // Transparent linear below 0.92 (-0.72 dBFS), smooth bounded [-1, +1] above
       let finL = y1L;
       if (finL > 0.92) finL = 0.92 + 0.08 * fastTanh((finL - 0.92) / 0.08);
       else if (finL < -0.92) finL = -0.92 + 0.08 * fastTanh((finL + 0.92) / 0.08);
@@ -3489,10 +3323,6 @@ export class OrchestralEngineCore {
     this.dcY1R = !Number.isFinite(y1R) || Math.abs(y1R) < 1e-25 ? 0.0 : y1R;
     this.currentSample += numFrames;
   }
-
-  // -------------------------------------------------------------------------
-  // Lifecycle & Telemetry
-  // -------------------------------------------------------------------------
 
   public reset(clearZones: boolean = false): void {
     this.eventQueue.clear();

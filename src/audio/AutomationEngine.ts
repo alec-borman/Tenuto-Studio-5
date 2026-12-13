@@ -65,9 +65,6 @@ export function resolveAutomationParamName(
   return { param: clean };
 }
 
-/**
- * Evaluates a normalized curve progress `tNormalized` in [0, 1] between `startValue` and `endValue`.
- */
 export function interpolateCurveValue(
   startValue: number,
   endValue: number,
@@ -91,10 +88,6 @@ export function interpolateCurveValue(
   return startValue + (endValue - startValue) * shaped;
 }
 
-/**
- * Compiles `.cc(controller, [values], curve)` and `.automate(param, [values], curve)`
- * modifiers from a stream of AtomicEvents into per-track, per-parameter AutomationLanes.
- */
 export function compileAutomationLanes(events: AtomicEvent[]): AutomationLane[] {
   const lanesMap = new Map<string, AutomationLane>();
 
@@ -173,9 +166,6 @@ export function compileAutomationLanes(events: AtomicEvent[]): AutomationLane[] 
   return lanes;
 }
 
-/**
- * Evaluates an AutomationLane at an arbitrary rational whole-note position `timeWhole`.
- */
 export function evaluateAutomationLaneAt(
   lane: AutomationLane | undefined,
   timeWhole: number
@@ -215,9 +205,6 @@ export function evaluateAutomationLaneAt(
   return undefined;
 }
 
-/**
- * Maps a raw automation value (either 0..127 MIDI CC 74 or direct Hz 60..16000) to filter cutoff in Hz.
- */
 export function ccOrValueToCutoffHz(val: number): number {
   if (!Number.isFinite(val)) return 2400;
   if (val > 127) {
@@ -227,9 +214,6 @@ export function ccOrValueToCutoffHz(val: number): number {
   return 180 * Math.pow(12000 / 180, norm);
 }
 
-/**
- * Maps a raw automation value (either 0..127 MIDI CC 10 or normalized -1..1) to stereo pan in [-1, 1].
- */
 export function ccOrValueToPan(val: number, isMidiCc: boolean = false): number {
   if (!Number.isFinite(val)) return 0;
   if (isMidiCc || val > 1.0001) {
@@ -240,9 +224,6 @@ export function ccOrValueToPan(val: number, isMidiCc: boolean = false): number {
   return Math.max(-1, Math.min(1, val));
 }
 
-/**
- * Maps a raw automation value (either 0..127 MIDI CC 7/11 or normalized 0..1.5) to an amplitude scalar.
- */
 export function ccOrValueToVolumeScalar(val: number, isMidiCc: boolean = false): number {
   if (!Number.isFinite(val)) return 1.0;
   if (isMidiCc || val > 1.5) {

@@ -9,13 +9,6 @@ export interface PlaybackAutoHideTopBarState {
   hideTopBarNow: () => void;
 }
 
-/**
- * Automatically hides the top bar as soon as playback starts (isPlaying === true).
- * While playing, the top bar only reappears when:
- *  1. The mouse is moved over the top bar zone (clientY <= 64px or onMouseEnter/onMouseMove on the top bar), OR
- *  2. The touchpad / mouse wheel is scrolled ('wheel' event).
- * After 2200ms of no top-bar hover or touchpad scroll during playback, it hides again.
- */
 export function usePlaybackAutoHideTopBar(
   isPlaying: boolean,
   idleHideDelayMs: number = TOP_BAR_IDLE_HIDE_DELAY_MS
@@ -47,14 +40,12 @@ export function usePlaybackAutoHideTopBar(
     setRevealedDuringPlayback(false);
   }, [clearHideTimer]);
 
-  // Immediately hide the top bar whenever playback starts; reset when playback stops
   useEffect(() => {
     clearHideTimer();
     setRevealedDuringPlayback(false);
     return () => clearHideTimer();
   }, [isPlaying, clearHideTimer]);
 
-  // Listen for mouse movement over the top bar zone (clientY <= 64) and touchpad scrolling ('wheel')
   useEffect(() => {
     if (!isPlaying) return;
 

@@ -44,15 +44,12 @@ describe('TDB-733, TDB-736, TDB-739 & TDB-741: Detune-Only Tab Sliding, Sub-Bass
     `);
 
     const trajectories = buildTrueVoiceTrajectories(score.events);
-    // Plain horn note a4:2 (MIDI 69) followed by b4:2 (MIDI 71) WITHOUT .detune or .glide must NOT slide:
     const hornFirst = trajectories.find((t) => t.trackId === 'horns' && t.startWhole === 0)!;
     expect(hornFirst.startMidi).toBe(69);
     expect(hornFirst.targetMidi).toBe(69);
     expect(hornFirst.hasGlide).toBe(false);
-    // At 90% through the first half-note (wholeTime = 0.45), horn pitch stays 69 (A4), never sliding to 70/71
     expect(evaluateTrackedEventMidiAtWhole(hornFirst, 0.45)).toBe(69);
 
-    // Saws note with .detune(85%, 0.3..0.9) DOES have hasDetune=true and slides to the next chord:
     const sawFirst = trajectories.find(
       (t) => t.trackId === 'saws' && t.startWhole === 0 && t.startMidi === 53
     )!;
@@ -165,14 +162,12 @@ describe('TDB-733, TDB-736, TDB-739 & TDB-741: Detune-Only Tab Sliding, Sub-Bass
     const viewRoot = screen.getByTestId('tab-chord-flow-view');
     expect(viewRoot).toHaveAttribute('data-scroll-theme', 'sunset_amber');
 
-    // 1. Switch to Midnight Indigo preset theme
     const themeSelect = screen.getByRole('combobox', { name: /Guitar Scroll Color Theme/i });
     fireEvent.change(themeSelect, { target: { value: 'midnight_indigo' } });
     expect(viewRoot).toHaveAttribute('data-scroll-theme', 'midnight_indigo');
     expect(viewRoot.style.background).toMatch(/#1D4ED8|rgb\(29,\s*78,\s*216\)/i);
     expect(GUITAR_SCROLL_THEMES.midnight_indigo.headerBg).toBe('#0F172A');
 
-    // 2. Pick a custom hex color (#2563EB) via the Custom Guitar Scroll Color input
     const colorInput = screen.getByLabelText(/Custom Guitar Scroll Color/i);
     fireEvent.change(colorInput, { target: { value: '#2563eb' } });
     expect(viewRoot).toHaveAttribute('data-scroll-theme', 'custom');
@@ -211,7 +206,6 @@ describe('TDB-733, TDB-736, TDB-739 & TDB-741: Detune-Only Tab Sliding, Sub-Bass
     expect(screen.getByTestId('tab-undo-rotation-btn')).toBeInTheDocument();
     expect(screen.getByTestId('tab-exit-fullscreen-overlay-btn')).toBeInTheDocument();
 
-    // Pressing Escape immediately exits both Fullscreen and Portrait rotation
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     expect(rootView).toHaveAttribute('data-fullscreen', 'false');
     expect(rootView).toHaveAttribute('data-viewport-mode', 'desktop-landscape');
@@ -274,7 +268,6 @@ describe('TDB-733, TDB-736, TDB-739 & TDB-741: Detune-Only Tab Sliding, Sub-Bass
     expect(trackHeader.className).toContain('max-h-[32px]');
     expect(trackHeader.className).toContain('whitespace-nowrap');
 
-    // Rerender at beat 2.5 (single note instead of 6-note chord) and confirm classes/structure remain identical
     rerender(
       <TabChordFlowView
         events={score.events}
@@ -307,7 +300,6 @@ describe('TDB-733, TDB-736, TDB-739 & TDB-741: Detune-Only Tab Sliding, Sub-Bass
     const rootView = screen.getByTestId('tab-chord-flow-view');
     expect(rootView).toHaveAttribute('data-topbar-hidden', 'false');
 
-    // Start playback -> top bar hides immediately
     rerender(
       <TabChordFlowView
         events={score.events}
@@ -319,11 +311,9 @@ describe('TDB-733, TDB-736, TDB-739 & TDB-741: Detune-Only Tab Sliding, Sub-Bass
     );
     expect(rootView).toHaveAttribute('data-topbar-hidden', 'true');
 
-    // Move mouse over the top hover zone -> top bar reappears
     fireEvent.mouseMove(screen.getByTestId('top-bar-hover-zone'));
     expect(rootView).toHaveAttribute('data-topbar-hidden', 'false');
 
-    // Restart playback -> hidden again, then scroll touchpad (wheel) -> top bar reappears
     rerender(
       <TabChordFlowView
         events={score.events}

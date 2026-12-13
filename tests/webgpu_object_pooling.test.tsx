@@ -4,7 +4,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import WebGPUCanvas from '../src/components/WebGPUCanvas';
 import * as PIXI from 'pixi.js';
 
-// Spy on the Graphics constructor to track object allocations
 const graphicsSpy = vi.fn().mockImplementation(() => ({
   roundRect: vi.fn().mockReturnThis(),
   fill: vi.fn().mockReturnThis(),
@@ -47,17 +46,14 @@ describe('TDB-530: WebGPU Object Pooling', () => {
 
     const { rerender } = render(<WebGPUCanvas events={eventsV1} />);
 
-    // Give PIXI time to mount and allocate the initial pool
     await act(async () => {
       await new Promise(resolve => setTimeout(resolve, 0));
     });
 
     const initialAllocations = graphicsSpy.mock.calls.length;
     
-    // The pool should have allocated at least the 2 objects we needed
     expect(initialAllocations).toBeGreaterThanOrEqual(2); 
 
-    // Act: The user drags the second note to E4 (MIDI 64)
     const eventsV2 = [
       { pitch: { midi: 60 }, duration: { numerator: 1, denominator: 4 }, startTime: { numerator: 0, denominator: 4 }, rawToken: 'c4:4' },
       { pitch: { midi: 64 }, duration: { numerator: 1, denominator: 4 }, startTime: { numerator: 1, denominator: 4 }, rawToken: 'e4:4' } // Mutated
@@ -71,9 +67,6 @@ describe('TDB-530: WebGPU Object Pooling', () => {
 
     const finalAllocations = graphicsSpy.mock.calls.length;
 
-    // The Architectural Constraint: 
-    // Zero new objects should be instantiated when simply mutating coordinates.
-    // The Garbage Collector must remain completely dormant.
     expect(finalAllocations).toBe(initialAllocations);
   });
 });

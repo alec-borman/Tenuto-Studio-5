@@ -401,7 +401,6 @@ export class ASTSerializer {
     maxNormThreshold: number = 100
   ): { scalar: number; spec: WindowedModulationSpec } | null {
     const trimmed = inner.trim();
-    // Case 1: Array curve e.g. [0, 85, 20]
     const arrMatch = trimmed.match(/^\[([^\]]+)\](?:\s*,\s*([0-9.]+)\.\.([0-9.]+))?$/);
     if (arrMatch) {
       const vals = arrMatch[1]
@@ -418,7 +417,6 @@ export class ASTSerializer {
       };
     }
 
-    // Case 2: Value with optional window e.g. (85%, 0.35..0.85) or (85)
     const parts = trimmed.split(',').map((s) => s.trim());
     const rawVal = parseFloat(parts[0].replace(/%|hz|c|st|ms/gi, ''));
     if (isNaN(rawVal)) return null;
@@ -457,7 +455,6 @@ export class ASTSerializer {
       if (!mod.includes('(')) {
         let handledBare = true;
         switch (mod) {
-          // 1. Dynamics
           case 'ppp':
             physics.velocity = 22;
             explicitDynamicVel = 22;
@@ -526,7 +523,6 @@ export class ASTSerializer {
             physics.niente = true;
             break;
 
-          // 2. Primary articulations (never clobbered by mutes/bowing/vibrato)
           case 'stacc':
           case 'staccato':
           case 'marc':
@@ -558,7 +554,6 @@ export class ASTSerializer {
             physics.bowTechnique = 'arco';
             break;
 
-          // 3. Orthogonal bow placements
           case 'sul_pont':
           case 'sul_ponticello':
             physics.bowTechnique = 'sul_pont';
@@ -579,7 +574,6 @@ export class ASTSerializer {
             physics.playingTechnique = 'col_legno';
             break;
 
-          // 4. Orthogonal mutes
           case 'con_sord':
           case 'con_sordino':
           case 'sordino':
@@ -604,7 +598,6 @@ export class ASTSerializer {
             physics.playingTechnique = 'stopped';
             break;
 
-          // 5. Vibrato / non_vib
           case 'vib':
           case 'vibrato':
             physics.vibrato = true;
@@ -617,7 +610,6 @@ export class ASTSerializer {
             physics.vibratoMode = 'non_vib';
             break;
 
-          // 6. Playing techniques (Veto P-07: bare .flutter & .flutter_tongue omit flutterRateHz)
           case 'flutter':
           case 'flutter_tongue':
           case 'flz':
@@ -639,7 +631,6 @@ export class ASTSerializer {
             physics.legato = true;
             break;
 
-          // 7. Ornaments & swells
           case 'ped':
           case 'pedal':
             physics.pedal = true;
@@ -677,7 +668,6 @@ export class ASTSerializer {
             physics.swell = 'diminuendo';
             break;
 
-          // 8. Existing bare DAW / synth / plainchant keywords
           case 'reverse':
             physics.reverse = true;
             break;
@@ -1550,7 +1540,6 @@ export class ASTSerializer {
       }
     }
 
-    // Order-independent post-loop swell & niente reconciliation
     if (physics.swell === 'crescendo' && !physics.hasExplicitSwell) {
       if (physics.niente) {
         physics.startVelocity = 0;
@@ -1729,7 +1718,6 @@ export class ASTSerializer {
       throw new Error('Invalid empty token');
     }
 
-    // Reject incomplete trailing colon syntax errors like "f:"
     if (trimmed.endsWith(':')) {
       throw new Error(`Invalid token format, missing duration: ${token}`);
     }
@@ -1754,14 +1742,12 @@ export class ASTSerializer {
       }
       duration = this.temporalEngine.parseDuration(':' + durationRawStr);
     } else {
-      // Sticky duration inheritance when colon is omitted (e.g. "c4:4 d e")
       duration = this.temporalEngine.getLastDuration();
     }
 
     const pitch = this.pitchEngine.parsePitch(pitchStr, style);
     const physics = this.parseModifiersToPhysics(modifiers);
 
-    // Apply plainchant neume rhythmic modifiers `.episema` (~1.35x = 27/20) and `.mora` (2.0x = 2/1)
     if (physics && !duration.isGrace) {
       if (physics.mora) {
         duration = {

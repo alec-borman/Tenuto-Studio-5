@@ -139,10 +139,6 @@ function areAstStatesStructurallyEqual(a: ASTState, b: ASTState): boolean {
   return true;
 }
 
-/* =========================================================================
- * React.memo Leaf Wrappers for Unowned Components (0 Hz SplitWorkspace renders)
- * ========================================================================= */
-
 type TransportPropType = Parameters<typeof Transport>[0];
 
 type PlayheadBoundTransportProps = Omit<
@@ -499,7 +495,6 @@ export default function SplitWorkspace() {
     scale: 'chromatic',
   });
 
-  // Latest-value refs to keep child callbacks referentially stable across renders
   const sourceCodeRef = useRef<string>(sourceCode);
   sourceCodeRef.current = sourceCode;
   const compiledScoreRef = useRef<CompiledScore | null>(compiledScoreState);
@@ -537,7 +532,6 @@ export default function SplitWorkspace() {
     prevCode: string;
   } | null>(null);
 
-  // Zero-Hz root playhead bridge: `studioAudio.subscribePlayhead` -> `playheadBus.publish(...)` (0 root setState/tick!)
   useEffect(() => {
     const unsubAudio = studioAudio.subscribePlayhead(
       (beat, seconds, _measure, _beatInMeasure, playing, bpm) => {
@@ -768,8 +762,6 @@ export default function SplitWorkspace() {
   const handleTogglePlay = useCallback(async () => {
     const nextPlaying = !isPlayingRef.current;
     if (nextPlaying) {
-      // Unlock WebAudio synchronously inside the immediate user-gesture stack frame
-      // BEFORE any async worklet/sample fetch awaits can expire browser gesture activation!
       studioAudio.unlockAudioContext();
     }
 
@@ -1592,7 +1584,6 @@ export default function SplitWorkspace() {
     [handleCodeEdit]
   );
 
-  // Orchestral DeviceChainDock callbacks
   const handleSoundFontTierChange = useCallback(
     (choice: DeviceSoundFontTierChoice) => {
       const canonical = toCanonicalOrchestralTier(choice);
@@ -1683,7 +1674,6 @@ export default function SplitWorkspace() {
     return studioAudio.getOrchestralTelemetry();
   }, [studioAudio]);
 
-  // Stable UI callbacks for Transport/Session/Arrangement/Inspector/Mixer
   const handleMainViewChange = useCallback((view: MainStudioView) => {
     setActiveMainView(view);
     setMobileFocusPane('visual');
@@ -1731,7 +1721,6 @@ export default function SplitWorkspace() {
     setActiveBottomDock('devices');
   }, []);
 
-  // Base Mixer AST state (no playheadBeat — meter polling lives inside <PlayheadBoundMixer />)
   const baseMixerAstState = useMemo<ASTState>(() => {
     return {
       ...astState,

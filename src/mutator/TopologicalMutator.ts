@@ -83,12 +83,6 @@ function gcdInt(a: number, b: number): number {
   return b === 0 ? a : gcdInt(b, a % b);
 }
 
-/**
- * Complexity-Penalized Farey-Sequence Rational Snapping (`v5.7.0`):
- * Minimizes `|x - p/q| + lambda * q` over clean musical denominators
- * `D = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32}` (`lambda = 5e-4`) so proportional `flow`
- * drags never produce pathological fractions like `37/128`.
- */
 export function snapFareyRational(
   valWhole: number,
   lambda: number = 5e-4
@@ -143,12 +137,6 @@ export class TopologicalMutator {
     return { numerator: bestNum, denominator: bestDen };
   }
 
-  /**
-   * Complexity-Penalized Farey-Sequence Rational Snapping (`v5.7.0`):
-   * Minimizes `|x - p/q| + lambda * q` over clean musical denominators
-   * `D = {1, 2, 3, 4, 6, 8, 12, 16, 24, 32}` (`lambda = 5e-4`) so proportional `flow`
-   * drags never produce pathological fractions like `37/128`.
-   */
   public snapFareyRational(
     valWhole: number,
     lambda: number = 5e-4
@@ -156,10 +144,6 @@ export class TopologicalMutator {
     return snapFareyRational(valWhole, lambda);
   }
 
-  /**
-   * Splits a raw token (e.g. `c4:4.stacc.vol(90)` or `[c4 e4 g4]:2.fx(reverb, @{mix: 0.4})~`)
-   * into its pitch/chord core, duration string, chained modifiers, and trailing tie flag.
-   */
   public decomposeToken(rawToken: string): {
     pitchPart: string;
     durationPart: string | null;
@@ -293,7 +277,6 @@ export class TopologicalMutator {
     const parsedDur = durationPart ? this.temporalEngine.parseDuration(':' + durationPart) : null;
     const dragRatio = deltaWidth / zScale;
 
-    // Chronometric wall-clock duration resize (`:350ms`, `:4.5s`, `:2m`, `:open`)
     if (parsedDur && parsedDur.timebase === 'seconds' && parsedDur.chronoSeconds) {
       const origSec =
         parsedDur.chronoSeconds.numerator / Math.max(1, parsedDur.chronoSeconds.denominator);
@@ -352,11 +335,6 @@ export class TopologicalMutator {
     return `${step}${octave}`;
   }
 
-  /**
-   * Transposes a single note token (`c4:4.stacc`) or chord token (`[c4 e4 g4]:2.mf`)
-   * by `semitoneDelta` semitones while preserving duration, modifiers, and ties.
-   * If `originalMidi` is provided for a chord token, only the matching voice in the chord is transposed.
-   */
   public transposePitch(
     rawToken: string,
     semitoneDelta: number,
@@ -419,10 +397,6 @@ export class TopologicalMutator {
     });
   }
 
-  /**
-   * Surgically updates duration, velocity, pan, probability, or articulation on a token
-   * without clobbering unrelated chained modifiers.
-   */
   public mutateTokenModifiers(rawToken: string, patch: TokenModifierPatch): string {
     const parts = this.decomposeToken(rawToken);
 
@@ -445,7 +419,6 @@ export class TopologicalMutator {
 
     if (patch.velocity !== undefined) {
       const clampedVel = Math.max(0, Math.min(127, Math.round(patch.velocity)));
-      // Veto P-11: keep `sfz` orthogonal to `velocity` (stripped only by `dynamicAccent`)
       mods = mods.filter(
         (m) =>
           !['ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff'].includes(m) &&
@@ -563,7 +536,6 @@ export class TopologicalMutator {
       }
     }
 
-    // Orthogonal orchestral slots appended after existing slots (Veto P-11)
     if (patch.mute !== undefined) {
       mods = mods.filter(
         (m) =>
@@ -645,8 +617,6 @@ export class TopologicalMutator {
     }
 
     if (patch.flutterTongue !== undefined) {
-      // Veto P-07: strip bare flutter/flutter_tongue/flz only (leave synth flutter(...) intact)
-      // and emit canonical `flutter_tongue`
       mods = mods.filter((m) => !['flutter', 'flutter_tongue', 'flz'].includes(m));
       if (patch.flutterTongue === true) {
         mods.push('flutter_tongue');
@@ -654,7 +624,6 @@ export class TopologicalMutator {
     }
 
     if (patch.harmonics !== undefined) {
-      // Never strip parameterized synth `harmonics(val)`
       mods = mods.filter((m) => !['harmonics', 'harmonic', 'flageolet'].includes(m));
       if (patch.harmonics === true) {
         mods.push('harmonics');
@@ -688,11 +657,6 @@ export class TopologicalMutator {
     return this.recomposeToken(parts);
   }
 
-  /**
-   * Replaces a specific event's token in `sourceCode` using its exact character span
-   * (`sourceStartOffset`..`sourceEndOffset`) or `(line, col)` coordinates, falling back
-   * to substring replacement only when span metadata is absent.
-   */
   public replaceEventInSource(
     sourceCode: string,
     event: {
@@ -707,7 +671,6 @@ export class TopologicalMutator {
   ): string {
     if (!event || !event.rawToken || event.fromMacro) return sourceCode;
 
-    // 1. Exact character offset replacement (CRLF-exact)
     if (
       typeof event.sourceStartOffset === 'number' &&
       typeof event.sourceEndOffset === 'number' &&
@@ -724,7 +687,6 @@ export class TopologicalMutator {
       }
     }
 
-    // 2. 1-based Line & Column coordinate replacement (CRLF-safe & comment-safe)
     if (typeof event.line === 'number' && event.line >= 1) {
       const lines = sourceCode.split('\n');
       const lineIdx = event.line - 1;
@@ -734,7 +696,6 @@ export class TopologicalMutator {
         const lineText = hasCr ? fullLine.slice(0, -1) : fullLine;
         const crSuffix = hasCr ? '\r' : '';
 
-        // Strip unquoted trailing comment for search boundaries
         let codeLimit = lineText.length;
         let inQuotes = false;
         for (let c = 0; c < lineText.length; c++) {
@@ -785,16 +746,9 @@ export class TopologicalMutator {
       }
     }
 
-    // 3. Fallback first-match replacement (function replacer avoids `$` expansion)
     return sourceCode.replace(event.rawToken, () => mutatedToken);
   }
 
-  /**
-   * Transposes all melodic and chord events occurring on `targetStartWhole` across the score
-   * (excluding rests, spacers, and `style=grid` drum tokens) by `semitoneDelta` semitones.
-   * Deduplicates shared chord spans and applies replacements in reverse character-offset order
-   * so earlier replacements never shift the offsets of later tokens in the document.
-   */
   public transposeBeatEventsInSource(
     sourceCode: string,
     allEvents: Array<{
@@ -829,8 +783,6 @@ export class TopologicalMutator {
 
     if (matchingEvents.length === 0) return sourceCode;
 
-    // Group events by their exact source span so multi-note chords `[c4 e4 g4]:4` are transposed
-    // once as a complete chord rather than 3 separate times.
     const spanGroups = new Map<
       string,
       {
@@ -868,7 +820,6 @@ export class TopologicalMutator {
       const ev = group.event;
       const rawToken = ev.rawToken!;
       const isBracketChord = rawToken.trim().startsWith('[');
-      // Transpose the entire chord when a beat-wide mutation is active, or use originalMidi for single notes
       const originalMidi = isBracketChord ? undefined : ev.pitch?.midi;
       const mutatedToken = this.transposePitch(
         rawToken,
@@ -884,15 +835,9 @@ export class TopologicalMutator {
     return nextCode;
   }
 
-  /**
-   * Surgically mutates `meta`, `var <track>_vol`, or `def <track>` lines in `sourceCode`
-   * when the Mixer, Device Rack, or Transport dispatches an AST update, preserving all
-   * user comments (`%%`) and document formatting.
-   */
   public applyMixerMutationToSource(sourceCode: string, mutation: MixerASTMutation): string {
     if (!sourceCode.trim()) return sourceCode;
 
-    // 1. Meta block updates (sidechain, tempo, key, scale, crossfader, quantize_launch)
     if (mutation.mutationType === 'META_SIDECHAIN_TAP_UPDATE') {
       return this.applyMixerMutationToSource(sourceCode, {
         mutationType: 'META_UPDATE',
@@ -934,7 +879,6 @@ export class TopologicalMutator {
       const formattedVal =
         typeof rawVal === 'string' ? `"${rawVal}"` : String(rawVal);
 
-      // Find top-level `meta @{ ... }` outside `measure { ... }` blocks
       const measureRanges: Array<[number, number]> = [];
       const mRegex = /\bmeasure\s+\d+(?:\s*-\s*\d+)?\s*\{/gi;
       let mm: RegExpExecArray | null;
@@ -991,7 +935,6 @@ export class TopologicalMutator {
         );
       }
 
-      // Insert top-level `meta @{ ... }` immediately after `tenuto "..." {` or at line 0
       const tenutoHeader = sourceCode.match(/^([^\n]*\btenuto\s+"[^"]*"[^{]*\{\r?\n)/i);
       const newline = sourceCode.includes('\r\n') ? '\r\n' : '\n';
       if (tenutoHeader && tenutoHeader.index !== undefined) {
@@ -1025,7 +968,6 @@ export class TopologicalMutator {
     const trackId = mutation.trackId;
     if (!trackId) return sourceCode;
 
-    // 2. Track Volume update (`var <trackId>_vol = <val>` or `vol=<val>` on `def <trackId>`)
     if (mutation.mutationType === 'VOLUME_UPDATE' && mutation.value !== undefined) {
       const vol = Math.max(0, Math.min(127, Math.round(Number(mutation.value))));
       const varRegex = new RegExp(`(\\bvar\\s+${trackId}_vol\\s*=\\s*)(\\d+)`);
@@ -1048,7 +990,6 @@ export class TopologicalMutator {
       return sourceCode;
     }
 
-    // 3. Track Pan update (`pan=<val>` on `def <trackId>`)
     if (mutation.mutationType === 'PAN_UPDATE' && mutation.value !== undefined) {
       const pan = Math.max(-1, Math.min(1, Number(Number(mutation.value).toFixed(2))));
       const defPanRegex = new RegExp(
@@ -1066,7 +1007,6 @@ export class TopologicalMutator {
       return sourceCode;
     }
 
-    // 4. Add FX to Track (`def <trackId> ... .fx(type, @{mix: 0.5})`)
     if (mutation.mutationType === 'ADD_FX' && mutation.fxType) {
       const params = mutation.fxParams || { mix: 0.5 };
       const paramPairs = Object.entries(params)
@@ -1085,7 +1025,6 @@ export class TopologicalMutator {
       return sourceCode;
     }
 
-    // 4b. Update Track Patch (`patch="<patchName>"` on `def <trackId>`)
     if (mutation.mutationType === 'PATCH_UPDATE' && mutation.patchName) {
       const cleanPatch = mutation.patchName.replace(/^"|"$/g, '').trim();
       const defPatchRegex = new RegExp(
@@ -1102,7 +1041,6 @@ export class TopologicalMutator {
       return sourceCode;
     }
 
-    // 4c. Update Track Macro (`macros=@{key: val}` on `def <trackId>`)
     if (
       mutation.mutationType === 'MACRO_UPDATE' &&
       mutation.macroKey &&
@@ -1129,7 +1067,6 @@ export class TopologicalMutator {
       return sourceCode;
     }
 
-    // 4d. Update FX Parameters on Track (`.fx(type, @{...})`)
     if (mutation.mutationType === 'UPDATE_FX_PARAM' && mutation.fxType && mutation.fxParams) {
       const paramPairs = Object.entries(mutation.fxParams)
         .map(([k, v]) => `${k}: ${typeof v === 'string' ? `"${v}"` : v}`)
@@ -1145,7 +1082,6 @@ export class TopologicalMutator {
       return sourceCode;
     }
 
-    // 4e. Remove FX from Track
     if (mutation.mutationType === 'REMOVE_FX' && mutation.fxType) {
       const removeFxRegex = new RegExp(
         `(^\\s*(?:def|def_return|return|group)\\s+${trackId}\\b[^\\n]*?)\\s*\\.fx\\(\\s*${mutation.fxType}\\b[^)]*\\)`,
@@ -1157,7 +1093,6 @@ export class TopologicalMutator {
       return sourceCode;
     }
 
-    // 5. Update Send level on `def <trackId>` (`sends=@{rev_bus: 0.5}`)
     if (
       mutation.mutationType === 'SEND_UPDATE' &&
       mutation.sendId &&
@@ -1232,11 +1167,6 @@ export class TopologicalMutator {
     return null;
   }
 
-  /**
-   * Surgically updates an existing `.automate("<param>", ...)` modifier on `trackId` in `measureNumber`,
-   * or injects a spacer automation token `s:1.automate(...)` into `measureNumber` while preserving
-   * all comments and formatting.
-   */
   public upsertTrackAutomationInSource(
     sourceCode: string,
     trackId: string,
@@ -1254,7 +1184,6 @@ export class TopologicalMutator {
       'i'
     );
 
-    // 1. Scoped balanced-brace lookup inside `measure <measureNumber> { ... }`
     const span = this.findMeasureBlockSpan(sourceCode, measureNumber);
     if (span) {
       const mBody = sourceCode.slice(span.openBraceIdx + 1, span.closeBraceIdx);
@@ -1286,7 +1215,6 @@ export class TopologicalMutator {
 
         let nextBody: string;
         if (restAfterHeader.startsWith('<[')) {
-          // Balanced scan for single-line or multiline `<[ ... ]>` polyphonic container
           let polyDepth = 0;
           let inQ = false;
           let inComment = false;
@@ -1352,7 +1280,6 @@ export class TopologicalMutator {
             }
             nextBody = mBody.slice(0, rhsStart) + nextPoly + mBody.slice(polyEndIdx);
           } else {
-            // Malformed unclosed `<[`: leave intact rather than corrupting
             nextBody = mBody;
           }
         } else {
@@ -1400,7 +1327,6 @@ export class TopologicalMutator {
       }
     }
 
-    // 2. Non-measure / sketch mode fallback: replace existing automation if present, else append
     if (existingAutoRegex.test(sourceCode)) {
       return sourceCode.replace(existingAutoRegex, () => modStr);
     }

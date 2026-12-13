@@ -52,8 +52,6 @@ describe('TDB-715-SYNC: Piecewise Tempo-Map Playhead Synchronization & Active No
     const engine = new StudioAudioEngine();
     const baseTempo = 116;
 
-    // Test round-trip bijection at key measure boundaries and fractional beats:
-    // M1 (0.0), M5 (4.0), M9 (8.0), M11.5 (10.5 in 68 BPM Adagietto), M13 (12.0), M16 (15.0)
     const testWholeNotes = [0, 1.5, 4.0, 6.25, 8.0, 10.5, 12.0, 14.75, 15.5, 16.0];
 
     for (const whole of testWholeNotes) {
@@ -67,13 +65,10 @@ describe('TDB-715-SYNC: Piecewise Tempo-Map Playhead Synchronization & Active No
     const engine = new StudioAudioEngine();
     const baseTempo = 116;
 
-    // Exact time when M9 starts (wholeNote = 8.0) and M13 starts (wholeNote = 12.0)
     const m9StartSec = engine.wholeNoteToSeconds(8.0, baseTempo, CATHEDRAL_16M_TEMPO_MAP);
     const m11MidSec = engine.wholeNoteToSeconds(10.0, baseTempo, CATHEDRAL_16M_TEMPO_MAP);
     const m13StartSec = engine.wholeNoteToSeconds(12.0, baseTempo, CATHEDRAL_16M_TEMPO_MAP);
 
-    // At M11 (middle of the 68 BPM section), playhead must be at wholeNote 10.0 (beat 40),
-    // NOT racing ahead at 116 BPM!
     const wholeAtM11 = engine.secondsToWholeNote(m11MidSec, baseTempo, CATHEDRAL_16M_TEMPO_MAP);
     expect(wholeAtM11).toBeCloseTo(10.0, 4);
     expect(engine.getTempoAtWholeNote(wholeAtM11, baseTempo, CATHEDRAL_16M_TEMPO_MAP)).toBe(68);
@@ -92,10 +87,8 @@ describe('TDB-715-SYNC: Piecewise Tempo-Map Playhead Synchronization & Active No
     const score = parser.compile(MULTI_TEMPO_CATHEDRAL_SCORE);
 
     const { totalQuarterBeats, totalSeconds } = engine.calculateScoreDuration(score);
-    // 5 measures * 4 beats = 20 quarter beats logical grid length
     expect(totalQuarterBeats).toBe(20);
 
-    // Physical audio duration includes the 1.65x fermata hold on the final measure
     const unheld5WholeSec = engine.wholeNoteToSeconds(5, score.meta.tempo, score.meta.tempoMap);
     expect(totalSeconds).toBeGreaterThan(unheld5WholeSec);
   });

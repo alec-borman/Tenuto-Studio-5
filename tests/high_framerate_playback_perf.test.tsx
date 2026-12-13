@@ -38,10 +38,8 @@ describe('High-Framerate Playback & Viewport Virtualization on 816-Measure Symph
     const slices = extractCodeChordSlices(SYMPHONY_SCORE.events, true, null);
     const sliceElapsedMs = performance.now() - t0;
     expect(slices.length).toBeGreaterThan(100);
-    // Previously quadratic; now O(N) half-bar bucketed (< 350ms even in CI on 20k+ events)
     expect(sliceElapsedMs).toBeLessThan(350);
 
-    // Warm up WeakMap karaoke index once, then measure 240 lookups across M1..M816
     computeActiveKaraokeTokens(SYMPHONY_SCORE.events, 0, true);
     const kStart = performance.now();
     for (let i = 0; i < 240; i++) {
@@ -51,7 +49,6 @@ describe('High-Framerate Playback & Viewport Virtualization on 816-Measure Symph
     const avgKaraokeMs = (performance.now() - kStart) / 240;
     expect(avgKaraokeMs).toBeLessThan(0.5);
 
-    // Verify O(1) bucketed track meter lookup at M701..M710
     const engine = new StudioAudioEngine();
     const mStart = performance.now();
     for (let i = 0; i < 120; i++) {
@@ -72,17 +69,14 @@ describe('High-Framerate Playback & Viewport Virtualization on 816-Measure Symph
       />
     );
 
-    // Instead of mounting all 20,000+ symphony notes simultaneously, horizontal windowing mounts only ~20 bars
     const renderedNoteNodes = container.querySelectorAll('[data-testid^="piano-roll-note-"]');
     expect(renderedNoteNodes.length).toBeGreaterThan(0);
     expect(renderedNoteNodes.length).toBeLessThan(Math.min(1800, SYMPHONY_SCORE.events.length * 0.25));
 
-    // SVG width is capped to the horizontal window rather than 200,000px+
     const mainSvg = screen.getByLabelText('Tenuto Piano Roll');
     const svgWidth = Number(mainSvg.getAttribute('width'));
     expect(svgWidth).toBeLessThan(10000);
 
-    // Simulate 120 consecutive 60-120fps frames sweeping within an active phrase and leaping to M751
     const frameStart = performance.now();
     act(() => {
       for (let f = 0; f < 120; f++) {
@@ -99,7 +93,6 @@ describe('High-Framerate Playback & Viewport Virtualization on 816-Measure Symph
     const avgFrameMs = (performance.now() - frameStart) / 120;
     expect(avgFrameMs).toBeLessThan(4.0);
 
-    // Jump to Measure 751 (quarterBeat = 3000) and verify window shifts smoothly
     act(() => {
       playbackClockBus.publish({
         isPlaying: true,
@@ -155,7 +148,6 @@ describe('High-Framerate Playback & Viewport Virtualization on 816-Measure Symph
       />
     );
 
-    // Ruler renders ~24 windowed measure seek buttons instead of all 816 measures
     const rulerSeekButtons = screen.getAllByRole('button', { name: /^Seek to Measure \d+$/i });
     expect(rulerSeekButtons.length).toBeLessThanOrEqual(30);
 

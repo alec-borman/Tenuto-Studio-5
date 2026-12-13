@@ -42,7 +42,6 @@ describe('TDB-603: Audio Event Scheduler', () => {
     tcal.requestAudioBuffer = vi.fn().mockReturnValue(new ArrayBuffer(0));
     const orch = new PlaybackOrchestrator(tcal, audio);
 
-    // Two events: a C4 eighth note at tick 0 (duration 3000 samples), and a D4 quarter note at tick 480 (startSample 6000)
     const events = [
       {
         pitch: { midi: 60, frequency: 261.63 },
@@ -70,11 +69,8 @@ describe('TDB-603: Audio Event Scheduler', () => {
     processor.process([], outputs, {});
     const channel = outputs[0][0];
 
-    // First note is active around sample 100
     expect(channel[100]).not.toBe(0);
-    // Silence between note 1 (ends at 3000) and note 2 (starts at 6000)
     expect(channel[5999]).toBeCloseTo(0, 5);
-    // Second note starts at sample 6000
     expect(channel[6000]).not.toBe(0);
   });
 });

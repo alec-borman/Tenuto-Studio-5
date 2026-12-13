@@ -53,7 +53,6 @@ tenuto "5.0" {
     expect(score.defs.length).toBe(2);
 
     const pnoEvents = score.events.filter((e) => e.trackId === 'pno');
-    // v1 has 3 melody notes, v2 has a 2-note chord = 5 note events
     expect(pnoEvents.length).toBe(5);
     expect(pnoEvents[0].physics?.articulation).toBe('stacc');
 
@@ -64,7 +63,6 @@ tenuto "5.0" {
     expect(chordNotes[0].physics?.fx?.[0]?.type).toBe('reverb');
 
     const drumEvents = score.events.filter((e) => e.trackId === 'drums');
-    // (k):3/8 produces 3 hits and 5 rests (rests are not emitted as note events)
     expect(drumEvents.length).toBe(3);
     expect(drumEvents[0].pitch.midi).toBe(36); // Kick MIDI 36
   });

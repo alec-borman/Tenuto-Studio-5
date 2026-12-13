@@ -140,10 +140,6 @@ export interface DubstepInvariantAudit {
   monoSubVerified: boolean;
 }
 
-/**
- * Exact 2-step off-beat 16th-note swing delay in milliseconds:
- *   delta_ms = (S / 100 - 0.5) * 30000 / BPM
- */
 export function computeTwoStepSwingPullMs(swingPercent: number, bpm: number): number {
   const clampedSwing = Math.max(50, Math.min(75, Number(swingPercent) || 50));
   const safeBpm = Math.max(20, Math.min(300, Number(bpm) || 140));
@@ -158,13 +154,8 @@ function midiToToken(midi: number, preferFlats: boolean = false): string {
   return `${(preferFlats ? NOTE_NAMES_FLAT : NOTE_NAMES_SHARP)[semi]}${oct}`;
 }
 
-/**
- * Maps any pitch into the optimal club sub-bass fundamental band [D1 (MIDI 26) .. A1 (MIDI 33)]
- * so sub-bass energy concentrates cleanly between 36.7 Hz and 55.0 Hz.
- */
 export function foldMidiToClubSubBand(midi: number): number {
   const semi = ((Math.round(midi) % 12) + 12) % 12;
-  // Octave 1: C1 = 24, D1 = 26 .. A1 = 33, B1 = 35
   let candidate = 24 + semi;
   if (candidate < 26) candidate += 12; // C1/C#1 -> C2/C#2 (38..39 -> wait: keep <= 37 so C2=36 is 65.4Hz)
   if (candidate > 37) candidate -= 12;
@@ -175,14 +166,6 @@ export class DubstepPcfgEngine {
   public static computeTwoStepSwingPullMs = computeTwoStepSwingPullMs;
   public static foldMidiToClubSubBand = foldMidiToClubSubBand;
 
-  /**
-   * Generates a single 4/4 hocketed Dubstep bar line for a specific role (`drums`, `growl`, `yoi`, `sub`, `chords`)
-   * satisfying all 4 Dubstep PCFG hard invariants:
-   *  1. Exact 1/1 rational whole-note sum (4.0 quarter beats)
-   *  2. Mutual exclusion between `growl` (Call) and `yoi` (Response)
-   *  3. Beat-3 snare clearance [2.0, 2.5) quarter-beats (`r:4` on `[0.5, 0.75)` whole-note window)
-   *  4. Deterministic mono `sub` shadow (`d1..c2`, zero stereo/formant/comb modifiers)
-   */
   public static generateRoleMeasureLine(
     subgenre: DubstepSubgenre,
     role: 'drums' | 'growl' | 'yoi' | 'sub' | 'chords',
@@ -217,7 +200,6 @@ export class DubstepPcfgEngine {
       if (phraseSlot === 'turn_c' || phraseSlot === 'turnaround_e') {
         return `<[ v1: k:4${kickMod} r:8 k:8${kickMod} r:4 k:8${kickMod} k:8${kickMod} | v2: r:2 ${sn}:4.f ${sn}:8.mf ${sn}:8.ff | v3: h:8 ch:8${hatSwingMod} h:8 oh:8${hatSwingMod} h:8 ch:8${hatSwingMod} cr:4 ]>`;
       }
-      // Classic Half-Time Dubstep Backbeat: Kick on Beat 1 (0.0), Heavy Snare/Clap on Beat 3 (0.5 whole = beat 3)
       return `<[ v1: k:4${kickMod} r:4 r:4 r:8 k:8${kickMod} | v2: r:2 ${sn}:4.ff r:4 | v3: h:8 ch:8${hatSwingMod} h:8 ch:8${hatSwingMod} r:4 h:8 oh:8${hatSwingMod} ]>`;
     }
 
@@ -233,7 +215,6 @@ export class DubstepPcfgEngine {
       ? `.chord_res([${chordVoicing.map((c) => `"${c}"`).join(', ')}], 0.84, 0.28)`
       : '';
 
-    // Hocketed Call (`growl` occupies Beats 1-2 = 0.0..0.5, clears Beat 3 = r:4, optional Beat 4 tail ONLY when yoi is silent)
     if (role === 'growl') {
       if (phraseSlot === 'call_a' || phraseSlot === 'climax_d') {
         if (subgenre === 'riddim') {
@@ -244,36 +225,27 @@ export class DubstepPcfgEngine {
         }
         return `${nRoot}:4.ff.lr4_highpass(100).vowel("oh", "ah", 2.0).filter(320, 3400)${colorMod} ${nB2}:4.f.lr4_highpass(100).detune(72%, 0.1..0.9)${colorMod} r:4 r:4 |`;
       }
-      // In resp_b / turn_c / turnaround_e, growl plays only Beat 1 (0.0..0.25) and yields Beat 2 & Beat 4 to `yoi`!
       return `${nRoot}:4.ff.lr4_highpass(100).filter(280, 2900)${colorMod} r:4 r:4 r:4 |`;
     }
 
     if (role === 'yoi') {
       if (phraseSlot === 'call_a' || phraseSlot === 'climax_d') {
-        // Growl occupies [0.0, 0.5); Beat 3 [0.5, 0.75) is cleared for Snare (`r:4`); Yoi answers on Beat 4 [0.75, 1.0)!
         return `r:2 r:4 ${nFifth}:8.f.lr4_highpass(100).vowel("ee", "oh", 4.0).freq_shift(-24) ${nB2}:8.ff.lr4_highpass(100).disperser(310, 0.75, 10) |`;
       }
-      // In resp_b / turn_c / turnaround_e, Growl plays Beat 1 [0.0, 0.25); Yoi answers on Beat 2 [0.25, 0.5), clears Beat 3 `r:4`, and rips Beat 4 [0.75, 1.0)!
       return `r:4 (${nB2}:8 ${nFifth}:8 ${nRoot}:8):3/2.f.lr4_highpass(100).vowel("ah", "ee", 6.0) r:4 ${nB2}:16.ff.lr4_highpass(100) ${nRoot}:16.f.lr4_highpass(100) ${nB2}:8.ff.lr4_highpass(100) |`;
     }
 
     if (role === 'chords') {
-      // Beat-3 snare pocket cleared via `r:4` on [0.5, 0.75)
       const stackStr = `[${chordVoicing.slice(0, 5).join(' ')}]`;
       return `${stackStr}:2.f.open_voice.lr4_highpass(100).detune(74%, 0.1..0.9).filter(900, 4800) r:4 ${stackStr}:4.mf.open_voice.lr4_highpass(100) |`;
     }
 
-    // Deterministic Mono Sub Shadow (`role === 'sub'`): mirrors active mid-bass rhythm strictly in [d1..c2] mono sine/lowpass, clearing Beat 3 (`r:4`)
     if (phraseSlot === 'call_a' || phraseSlot === 'climax_d') {
       return `${subRoot}:4.ff.lr4_lowpass(100) ${subB2}:4.f.lr4_lowpass(100) r:4 ${subFifth}:8.f.lr4_lowpass(100) ${subB2}:8.ff.lr4_lowpass(100) |`;
     }
     return `${subRoot}:4.ff.lr4_lowpass(100) ${subB2}:4.f.lr4_lowpass(100) r:4 ${subB2}:8.ff.lr4_lowpass(100) ${subRoot}:8.f.lr4_lowpass(100) |`;
   }
 
-  /**
-   * Generates a complete multi-track 16-bar (`bars = 16`, `3+1, 3+1, 3+1, 2+2` phrase grammar) or custom-length
-   * Dubstep Drop `.ten` document with LR-4 100 Hz sub/mid crossover, 3-band OTT, Disperser, and Ghost VCA sidechain.
-   */
   public static generateDubstepDropScore(
     subgenre: DubstepSubgenre = 'brostep',
     bars: number = 16,
@@ -283,9 +255,6 @@ export class DubstepPcfgEngine {
     const key = customKey || spec.defaultKey;
     const totalBars = Math.max(1, Math.min(32, Math.round(bars)));
 
-    // 16-bar nested `3+1, 3+1, 3+1, 2+2` phrase architecture:
-    // Bars 1-3: call_a, Bar 4: resp_b, Bars 5-7: call_a, Bar 8: turn_c,
-    // Bars 9-11: call_a, Bar 12: resp_b, Bars 13-14: climax_d, Bars 15-16: turnaround_e
     const slotForBar = (bar1Based: number): 'call_a' | 'resp_b' | 'turn_c' | 'climax_d' | 'turnaround_e' => {
       const idx = ((bar1Based - 1) % 16) + 1;
       if (idx === 4 || idx === 12) return 'resp_b';
@@ -359,13 +328,6 @@ export class DubstepPcfgEngine {
     return lines.join('\n');
   }
 
-  /**
-   * Audits a compiled `.ten` Dubstep score against all 4 Hard Invariants:
-   *  1. Every measure's active track span <= 1.0 whole note (exact 4/4 bar alignment)
-   *  2. Mutual exclusion between hocketed mid-bass tracks (`growl` vs `yoi`)
-   *  3. Beat-3 Snare clearance [0.5, 0.625) whole-note ([2.0, 2.5) quarter-beat) on mid-bass/sub unless `.duck(>=80%)`
-   *  4. Mono `sub` track constrained to low fundamental band (MIDI <= 41) with zero stereo/formant/comb modifiers
-   */
   public static auditDubstepInvariants(
     sourceOrParser: string,
     midBassTrackIds: string[] = ['growl', 'yoi'],
@@ -377,7 +339,6 @@ export class DubstepPcfgEngine {
 
     const maxMeasure = Math.max(1, ...score.events.map((e) => e.measureNumber || 1));
 
-    // 1. Check 4/4 measure bounds
     for (const ev of score.events) {
       if (!ev.startTime || !ev.duration || ev.duration.isGrace) continue;
       const m = ev.measureNumber || 1;
@@ -388,7 +349,6 @@ export class DubstepPcfgEngine {
       }
     }
 
-    // 2. Check Mid-Bass Hocket Mutual Exclusion (`growl` vs `yoi`)
     let checkedPairs = 0;
     const midEvents = score.events.filter(
       (e) => midBassTrackIds.includes(e.trackId || '') && !e.pitch?.isRest && !e.pitch?.isSpacer
@@ -411,7 +371,6 @@ export class DubstepPcfgEngine {
       }
     }
 
-    // 3. Check Beat-3 Snare Pocket Clearance [0.5, 0.625) whole-note ([2.0, 2.5) quarter-beat) inside each bar
     let snarePocketClear = true;
     for (const ev of score.events) {
       if (ev.style === 'grid' || ev.trackId === 'drums' || ev.pitch?.isRest || ev.pitch?.isSpacer) continue;
@@ -429,7 +388,6 @@ export class DubstepPcfgEngine {
       }
     }
 
-    // 4. Check Mono Sub Shadowing
     let monoSubVerified = true;
     const subDef = score.defs.find((d) => d.id === subTrackId);
     if (subDef && Math.abs(subDef.pan || 0) > 1e-6) {
@@ -464,12 +422,6 @@ export class DubstepPcfgEngine {
     };
   }
 
-  /**
-   * Drop-2 ("VIP") AST Mutators:
-   *  - `vip_fakeout`: Silences Beats 2-4 of Measure 1 after a Beat-1 impact stab (`r:4 r:2`) before slamming back in Measure 2
-   *  - `triplet_groove`: Converts straight eighth-note pairs on mid-bass/lead tracks into `(p1:8 p2:8 p1:8):3/2` triplet flows
-   *  - `double_time_drums`: Transforms half-time drum backbeats into a double-time `k:4 s:4 k:4 s:4` pumping cadence
-   */
   public static applyVipMutation(sourceCode: string, mutation: VipMutationType): string {
     if (!sourceCode.trim()) return sourceCode;
 
@@ -493,7 +445,6 @@ export class DubstepPcfgEngine {
           }
         );
       }
-      // Also support standalone track lines (without an enclosing `measure 1 { ... }` block)
       return sourceCode.replace(
         /^(\s*(?:growl|yoi|bass|sub|lead|chords)\s*:\s*)([^\n|]+)(\|?)/gm,
         (_line, prefix: string, rhs: string, pipe: string) => {
@@ -528,10 +479,6 @@ export class DubstepPcfgEngine {
     return this.applyVipMutation(sourceCode, mutation);
   }
 
-  /**
-   * Structured helper that generates a complete multi-bar Dubstep drop `.ten` score,
-   * splits per-measure blocks, and runs `auditDubstepInvariants` in one step.
-   */
   public static generateDrop(opts: {
     subgenre?: DubstepSubgenre;
     rootKey?: string;

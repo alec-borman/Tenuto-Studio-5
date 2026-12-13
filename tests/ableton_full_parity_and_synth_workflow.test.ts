@@ -47,7 +47,6 @@ describe('TDB-727 & TDB-728: Fix Windows Electron Piano Fallback, Prioritize Nat
     expect(resolveSoundfontInstrument('riser', 'Noise Riser', 'riser', 'synth')).toBeNull();
     expect(resolveSoundfontInstrument('arp', 'Synth Arp Pluck', 'custom_synth', 'synth')).toBeNull();
 
-    // Ensure genuine orchestral harp and piano still resolve properly
     expect(resolveSoundfontInstrument('harp', 'Concertgebouw Harp', 'orchestral_harp', 'standard')).toBe('orchestral_harp');
     expect(resolveSoundfontInstrument('pno', 'Steinway Grand', 'acoustic_grand_piano', 'standard')).toBe('acoustic_grand_piano');
   });
@@ -92,11 +91,9 @@ describe('TDB-727 & TDB-728: Fix Windows Electron Piano Fallback, Prioritize Nat
 
     const timeline = (engine as any).buildScheduledTimeline(score);
     const sawEvents = timeline.filter((t: any) => t.event.trackId === 'saws');
-    // All 7 notes of the chord are coalesced into 1 unified chord event
     expect(sawEvents).toHaveLength(1);
     expect(sawEvents[0].chordVoices).toHaveLength(7);
 
-    // Verify rendering the coalesced 7-note chord executes in under 25ms
     const t0 = performance.now();
     const left = new Float32Array(44100 * 2);
     const right = new Float32Array(44100 * 2);
@@ -142,18 +139,15 @@ describe('TDB-727 & TDB-728: Fix Windows Electron Piano Fallback, Prioritize Nat
       }
     `);
 
-    // Ensure measure 2's lead note was not swallowed by the dangling label above it
     const m2Lead = score.events.filter((e) => e.measureNumber === 2 && e.trackId === 'lead');
     expect(m2Lead.length).toBe(2);
 
     const timeline = (engine as any).buildScheduledTimeline(score);
     const padChords = timeline.filter((t: any) => t.event.trackId === 'pad');
-    // Both Measure 1 and Measure 2 pad chords must be coalesced into 3-voice chords
     expect(padChords).toHaveLength(2);
     expect(padChords[0].chordVoices).toHaveLength(3);
     expect(padChords[1].chordVoices).toHaveLength(3);
 
-    // Verify neither pad chord nor bass note suffers from phase-null silence or keytrack mute
     const sr = 44100;
     for (const item of [...padChords, ...timeline.filter((t: any) => t.event.trackId === 'bass')]) {
       const frames = Math.floor(item.durSec * sr);
@@ -181,21 +175,18 @@ describe('TDB-727 & TDB-728: Fix Windows Electron Piano Fallback, Prioritize Nat
     const score = parser.compile(cruciblePreset!.code);
     expect(score.defs.length).toBeGreaterThanOrEqual(9);
 
-    // 1. Verify multiline def lines starting with group="synth_bus" groove="tape_pocket" folded properly
     const seqDef = score.defs.find((d) => d.id === 'seq');
     expect(seqDef?.groupId).toBe('synth_bus');
     expect(seqDef?.groove).toBe('tape_pocket');
     expect(seqDef?.volume).toBe(82);
     expect(seqDef?.fx).toContain('fet_fast_limiter');
 
-    // 2. Verify multiline group synth_bus folded its .fx(...) chain
     const synthGroup = score.groups?.find((g) => g.id === 'synth_bus');
     expect(synthGroup).toBeDefined();
     expect(synthGroup?.fx).toContain('dual_bus_silk_sum');
     expect(synthGroup?.fx).toContain('glue_compressor');
     expect(synthGroup?.fx).toContain('mastering_clip_limiter');
 
-    // 3. Verify all 30 measures align strictly to 1.0 whole note per measure (M30 starts at whole note 29.0)
     const m30Events = score.events.filter((e) => e.measureNumber === 30);
     expect(m30Events.length).toBeGreaterThan(0);
     for (const ev of m30Events) {
@@ -203,7 +194,6 @@ describe('TDB-727 & TDB-728: Fix Windows Electron Piano Fallback, Prioritize Nat
       expect(startWhole).toBeCloseTo(29.0, 4);
     }
 
-    // 4. Verify PlaybackOrchestrator does not throw on >255 events
     const mockTcal = { requestAudioBuffer: () => Promise.resolve() } as any;
     const mockAudioCtx = {
       sampleRate: 48000,
@@ -212,7 +202,6 @@ describe('TDB-727 & TDB-728: Fix Windows Electron Piano Fallback, Prioritize Nat
     const orchestrator = new PlaybackOrchestrator(mockTcal, mockAudioCtx);
     await expect(orchestrator.compileAndPlay(score.events)).resolves.toBeUndefined();
 
-    // 5. Verify vox track with .fx(vocoder) and .lyric(...) is routed to ContinuousSynthEngine and baked with Vocoder FX without +19dB resonator clipping
     const { AbletonAudioFxEngine } = await import('../src/audio/fx/AbletonAudioFxEngine');
     const timeline = (engine as any).buildScheduledTimeline(score);
     const voxEvents = timeline.filter((t: any) => t.event.trackId === 'vox');
@@ -247,7 +236,6 @@ describe('TDB-727 & TDB-728: Fix Windows Electron Piano Fallback, Prioritize Nat
     expect(voxPeak).toBeGreaterThan(0.02);
     expect(voxPeak).toBeLessThan(1.2);
 
-    // 6. Verify whole-note .legato / .glide() synth voices do NOT overrun the 4/4 barline by 1.08x
     const m1Lead = timeline.find(
       (t: any) => t.event.trackId === 'lead' && t.event.measureNumber === 1
     );
@@ -259,5 +247,4 @@ describe('TDB-727 & TDB-728: Fix Windows Electron Piano Fallback, Prioritize Nat
     expect(m1Lead.startSec + m1Lead.durSec).toBeLessThanOrEqual(m2Lead.startSec + 0.02);
   });
 });
-
 

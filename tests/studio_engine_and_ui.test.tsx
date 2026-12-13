@@ -158,31 +158,25 @@ describe('TDB-603 & TDB-604: Syntax-Highlighted Code Editor, Scrolling Player & 
 
     render(<WebGPUCanvas events={score.events} />);
 
-    // Verify All Instruments button and individual track pills render
     expect(screen.getByRole('button', { name: /Show All Instruments/i })).toBeInTheDocument();
     const leadBtn = screen.getByRole('button', { name: /Isolate track lead/i });
     const drumsBtn = screen.getByRole('button', { name: /Isolate track drums/i });
     expect(leadBtn).toBeInTheDocument();
     expect(drumsBtn).toBeInTheDocument();
 
-    // Click 'lead' pill to isolate just the lead synth track
     fireEvent.click(leadBtn);
 
-    // Click 'All Instruments' to restore all tracks
     fireEvent.click(screen.getByRole('button', { name: /Show All Instruments/i }));
 
-    // Test trackpad pinch-to-zoom (ctrlKey + wheel) on the scroll viewport
     const viewport = screen.getByTestId('piano-roll-scroll-viewport');
     expect(screen.getByRole('button', { name: /Reset Zoom/i })).toHaveTextContent('100%');
 
     fireEvent.wheel(viewport, { deltaY: -100, ctrlKey: true });
     expect(screen.getByRole('button', { name: /Reset Zoom/i })).not.toHaveTextContent('100%');
 
-    // Test Reset Zoom button returns to 100%
     fireEvent.click(screen.getByRole('button', { name: /Reset Zoom/i }));
     expect(screen.getByRole('button', { name: /Reset Zoom/i })).toHaveTextContent('100%');
 
-    // Test Fit All button scales down to fit multi-measure score
     fireEvent.click(screen.getByRole('button', { name: /Fit All/i }));
     expect(screen.getByRole('button', { name: /Reset Zoom/i })).not.toHaveTextContent('100%');
   });
@@ -212,7 +206,6 @@ describe('TDB-603 & TDB-604: Syntax-Highlighted Code Editor, Scrolling Player & 
     expect(choirEvents[3].physics?.startVelocity).toBe(120);
     expect(choirEvents[3].physics?.endVelocity).toBe(25);
 
-    // Multi-note phrase interpolation: each consecutive .cresc 8th note should step up in velocity
     const vlnCresc = score.events.filter((e) => e.trackId === 'vln' && e.physics?.swell === 'crescendo');
     expect(vlnCresc.length).toBe(4);
     expect(vlnCresc[0].physics!.startVelocity!).toBeLessThan(vlnCresc[3].physics!.endVelocity!);
@@ -241,7 +234,6 @@ describe('TDB-603 & TDB-604: Syntax-Highlighted Code Editor, Scrolling Player & 
       }
     `);
 
-    // 1. Verify .arp chord staggered pullMs across the 3 chord notes (0ms, 28ms, 56ms)
     const arpChord = score.events.filter(
       (e) => e.trackId === 'pno' && e.measureNumber === 1 && e.startTime?.numerator === 0
     );
@@ -251,19 +243,15 @@ describe('TDB-603 & TDB-604: Syntax-Highlighted Code Editor, Scrolling Player & 
     expect(arpChord[2].physics?.pullMs).toBe(56);
     expect(arpChord[0].physics?.pedal).toBe(true);
 
-    // 2. Verify repeat 2 { e4:8 g4:8 } expanded into 4 eighth-note events in measure 1
     const pnoM1 = score.events.filter((e) => e.trackId === 'pno' && e.measureNumber === 1);
     expect(pnoM1.length).toBe(3 + 4);
 
-    // 3. Verify d5:2~ d5:4 merged into a single dotted-half note (3/4 duration) on 'vln'
     const vlnM1 = score.events.filter((e) => e.trackId === 'vln' && e.measureNumber === 1);
     expect(vlnM1.length).toBe(2); // Merged d5 (3/4) + e5:4.trill (1/4)
     expect(vlnM1[0].duration).toEqual({ numerator: 3, denominator: 4 });
     expect(vlnM1[1].physics?.trill).toBe(true);
 
-    // 4. Verify c5:4.roll(4) subdivided into four 1/16 notes in measure 2
     const pnoM2 = score.events.filter((e) => e.trackId === 'pno' && e.measureNumber === 2);
-    // 4 roll notes + 1 grace note + 1 fermata note = 6 events
     expect(pnoM2.length).toBe(6);
     expect(pnoM2[0].duration).toEqual({ numerator: 1, denominator: 16 });
     expect(pnoM2[4].duration.isGrace).toBe(true);
@@ -346,7 +334,6 @@ describe('TDB-603 & TDB-604: Syntax-Highlighted Code Editor, Scrolling Player & 
     `);
 
     const vlnEvents = score.events.filter((e) => e.trackId === 'vln1');
-    // First slice of .trem has normal attack; continuation slices (index >= 2) are marked legato
     expect(vlnEvents[2].physics?.legato).toBe(true);
 
     const timpEvents = score.events.filter((e) => e.trackId === 'timp');
@@ -383,7 +370,6 @@ describe('TDB-603 & TDB-604: Syntax-Highlighted Code Editor, Scrolling Player & 
     expect(timeline[1].isPhraseContinuation).toBe(true);
     expect(timeline[2].isPhraseContinuation).toBe(true);
 
-    // Verify connected legato notes skip >= 85ms past the recorded attack transient
     const profileLegato = (engine as any).getInstrumentArticulationProfile(
       'violin',
       'violin',
@@ -394,7 +380,6 @@ describe('TDB-603 & TDB-604: Syntax-Highlighted Code Editor, Scrolling Player & 
     );
     expect(profileLegato.sampleOffsetSec).toBeGreaterThanOrEqual(0.085);
 
-    // Verify dynamic velocity morphs filter cutoff (.p is warmer/darker than .f)
     const profileQuiet = (engine as any).getInstrumentArticulationProfile(
       'violin',
       'violin',
@@ -432,10 +417,8 @@ describe('TDB-603 & TDB-604: Syntax-Highlighted Code Editor, Scrolling Player & 
 
     const tptEvents = score.events.filter((e) => e.trackId === 'tpt');
     expect(tptEvents.length).toBe(4);
-    // Each eighth note in a :3/2 triplet must be 1/12 of a whole note (3 notes = 1/4 note total)
     expect(tptEvents[0].duration.numerator).toBe(1);
     expect(tptEvents[0].duration.denominator).toBe(12);
-    // Measure 2 starts at exactly 1 whole note (startTime 1/1), proving measure 1 was not stretched to 5.25 beats
     expect(tptEvents[3].startTime.numerator / tptEvents[3].startTime.denominator).toBeCloseTo(1.0, 5);
 
     const wavBlob = await engine.exportWavBlob(score);
@@ -455,7 +438,6 @@ describe('TDB-603 & TDB-604: Syntax-Highlighted Code Editor, Scrolling Player & 
     expect(score.meta.tempoMap?.length).toBe(7);
 
     const { totalQuarterBeats, totalSeconds } = engine.calculateScoreDuration(score);
-    // 60 measures * 4 beats = 240 quarter beats with zero tuplet or fused-token spillover
     expect(totalQuarterBeats).toBe(240);
     expect(totalSeconds).toBeGreaterThan(100);
 
@@ -497,7 +479,6 @@ describe('TDB-603 & TDB-604: Syntax-Highlighted Code Editor, Scrolling Player & 
     expect(outBuf.duration).toBeGreaterThanOrEqual(6.0);
 
     const outData = outBuf.getChannelData(0);
-    // Measure RMS at t = 1.5s, t = 3.0s, and t = 5.0s — none of them may drop to zero!
     for (const checkSec of [1.5, 3.0, 5.0]) {
       const startIdx = Math.floor(checkSec * sr);
       let sumSq = 0;
@@ -518,7 +499,6 @@ describe('TDB-603 & TDB-604: Syntax-Highlighted Code Editor, Scrolling Player & 
     render(<WebGPUCanvas events={score.events} onMutation={onMutation} />);
 
     const noteEl = screen.getByTestId('piano-roll-note-0');
-    // Drag note vertically upward by 80px (4 rows at rowH=20 -> +4 semitones: C4 -> E4)
     fireEvent.mouseDown(noteEl, { clientX: 120, clientY: 200 });
     fireEvent.mouseMove(window, { clientX: 120, clientY: 120 });
     fireEvent.mouseUp(window);
@@ -530,7 +510,6 @@ describe('TDB-603 & TDB-604: Syntax-Highlighted Code Editor, Scrolling Player & 
       260
     );
 
-    // Drag right-edge resize handle horizontally by +65px (1/4 whole note at wholeNoteScale=260)
     onMutation.mockClear();
     const resizeHandle = screen.getByTestId('note-resize-handle-0');
     fireEvent.mouseDown(resizeHandle, { clientX: 120, clientY: 200 });
@@ -562,7 +541,6 @@ describe('TDB-603 & TDB-604: Syntax-Highlighted Code Editor, Scrolling Player & 
     const onMutation = vi.fn();
     render(<WebGPUCanvas events={score.events} onMutation={onMutation} />);
 
-    // 1. Shift + Click on pitch row F4 (MIDI 65) at Beat 1 -> dispatches beat-wide +5st mutation (C4 -> F4)
     const rowF4 = screen.getByTestId('piano-roll-row-65');
     fireEvent.click(rowF4, { shiftKey: true, clientX: 60 });
 
@@ -576,7 +554,6 @@ describe('TDB-603 & TDB-604: Syntax-Highlighted Code Editor, Scrolling Player & 
       260
     );
 
-    // 2. Shift + Drag on note 0 vertically by -40px (+2 semitones at rowH=20) -> dispatches beat-wide +2st mutation
     onMutation.mockClear();
     const note0 = screen.getByTestId('piano-roll-note-0');
     fireEvent.mouseDown(note0, { shiftKey: true, clientX: 80, clientY: 200 });
@@ -636,5 +613,4 @@ describe('TDB-603 & TDB-604: Syntax-Highlighted Code Editor, Scrolling Player & 
     expect(stats.synthVoicesBaked).toBeGreaterThanOrEqual(0);
   });
 });
-
 

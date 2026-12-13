@@ -44,23 +44,18 @@ describe('TDB-707: Session View Clip Matrix & Quantized Scene Launcher', () => {
       />
     );
 
-    // Verify both scene rows render
     expect(screen.getByTestId('session-scene-row-1')).toBeInTheDocument();
     expect(screen.getByTestId('session-scene-row-2')).toBeInTheDocument();
 
-    // Launch individual clip scene_1_drums
     fireEvent.click(screen.getByRole('button', { name: /Launch clip scene_1_drums/i }));
     expect(onLaunchClip).toHaveBeenCalledWith(expect.objectContaining({ id: 'scene_1_drums', trackId: 'drums' }));
 
-    // Launch Scene 2 row
     fireEvent.click(screen.getByRole('button', { name: /Launch scene 2/i }));
     expect(onLaunchScene).toHaveBeenCalledWith(2, expect.any(Array), 128);
 
-    // Scene 2 has an empty slot on 'lead' -> click '+ Clip' to inject code into that slot
     fireEvent.click(screen.getByRole('button', { name: /Create clip on lead scene 2/i }));
     expect(onCreateClipInSlot).toHaveBeenCalledWith('lead', 2);
 
-    // Stop track lead
     fireEvent.click(screen.getByRole('button', { name: /^Stop track lead$/i }));
     expect(onStopTrackClip).toHaveBeenCalledWith('lead');
   });

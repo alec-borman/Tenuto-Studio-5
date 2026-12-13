@@ -30,11 +30,9 @@ describe('TDB-711: Live Studio Mixer Console with Peak/RMS Metering & Split Ster
       />
     );
 
-    // Verify Peak/RMS meter and 0 dB readout render
     expect(screen.getByTestId('meter-lead')).toBeInTheDocument();
     expect(screen.getByTestId('peak-db-lead')).toHaveTextContent('0 dB');
 
-    // Update stereo pan via spinbutton -> dispatches PAN_UPDATE
     const panInput = screen.getByRole('spinbutton', { name: /lead pan/i });
     fireEvent.change(panInput, { target: { value: '0.4' } });
     expect(onUpdateAST).toHaveBeenCalledWith(
@@ -45,12 +43,10 @@ describe('TDB-711: Live Studio Mixer Console with Peak/RMS Metering & Split Ster
       })
     );
 
-    // Toggle Split Stereo Pan mode -> renders independent Left and Right pan spinbuttons
     fireEvent.click(screen.getByRole('button', { name: /Toggle split pan for lead/i }));
     expect(screen.getByRole('spinbutton', { name: /lead left pan/i })).toBeInTheDocument();
     expect(screen.getByRole('spinbutton', { name: /lead right pan/i })).toBeInTheDocument();
 
-    // Test Mute, Solo, and Record Arm buttons
     fireEvent.click(screen.getByRole('button', { name: /Mute mixer track lead/i }));
     expect(onToggleMute).toHaveBeenCalledWith('lead');
 
@@ -76,7 +72,6 @@ describe('TDB-711: Live Studio Mixer Console with Peak/RMS Metering & Split Ster
     expect(levels.lead).toBeDefined();
     expect(levels.lead.peakNorm).toBeGreaterThan(0);
 
-    // Muting the track drops meter output to -60 dB (0 norm)
     engine.toggleTrackMute('lead');
     const mutedLevels = engine.getTrackMeterLevels(score, 0);
     expect(mutedLevels.lead.peakDb).toBe(-60);
@@ -100,15 +95,12 @@ describe('TDB-711: Live Studio Mixer Console with Peak/RMS Metering & Split Ster
       <Mixer astState={mockASTState} onInspectTrackDevices={onInspectTrackDevices} onUpdateAST={vi.fn()} />
     );
 
-    // Master Bus strip is rendered
     expect(screen.getByTestId('mixer-master-strip')).toBeInTheDocument();
 
-    // Filter by Returns only -> hides 'fl' track and 'winds_bus' group, keeps 'hall_bus'
     fireEvent.click(screen.getByRole('button', { name: /Filter mixer by returns/i }));
     expect(screen.queryByTestId('mixer-strip-fl')).not.toBeInTheDocument();
     expect(screen.getByTestId('mixer-strip-hall_bus')).toBeInTheDocument();
 
-    // Restore All channels and click 'FX ↗' on 'fl' -> opens 'fl' in Devices Dock
     fireEvent.click(screen.getByRole('button', { name: /Filter mixer by all/i }));
     fireEvent.click(screen.getByRole('button', { name: /Open devices for fl/i }));
     expect(onInspectTrackDevices).toHaveBeenCalledWith('fl');

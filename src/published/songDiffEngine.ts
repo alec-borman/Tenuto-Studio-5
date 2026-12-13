@@ -27,16 +27,10 @@ export interface SongDiffResult {
   unifiedDiffText: string;
 }
 
-/**
- * Validates that a song version follows strict MAJOR.MINOR.PATCH semantic versioning.
- */
 export function isValidSongVersion(version: string): boolean {
   return /^\d+\.\d+\.\d+$/.test((version || '').trim());
 }
 
-/**
- * Increments a song's semantic version number whenever the song is updated.
- */
 export function bumpSongVersion(
   currentVersion: string,
   bump: VersionBumpType = 'patch'
@@ -321,18 +315,12 @@ function diffSlice(
   }
 }
 
-/**
- * Computes a line-by-line edit script using Patience unique-line anchor splitting + bounded Myers O(ND) diff.
- */
 function computeLineEdits(oldLines: string[], newLines: string[]): RawEditOp[] {
   const ops: RawEditOp[] = [];
   diffSlice(oldLines, 0, oldLines.length, newLines, 0, newLines.length, ops, 0);
   return ops;
 }
 
-/**
- * Generates a measure-aware unified diff between two versions of a Tenuto song (.txt / .ten).
- */
 export function diffSongVersions(
   oldSource: string,
   newSource: string,

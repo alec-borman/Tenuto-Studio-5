@@ -49,9 +49,6 @@ export interface WavetablePatchParams {
 const NUM_HARMONICS = 24;
 
 export class WavetableEngine {
-  /**
-   * Extracts WavetablePatchParams from a TrackDefinition's `macros`, `env`, `fxChain`, and `patch` name.
-   */
   public static resolveParams(
     def?: TrackDefinition,
     eventPhysics?: AtomicEvent['physics'],
@@ -170,16 +167,6 @@ export class WavetableEngine {
     };
   }
 
-  /**
-   * Computes the Fourier sine (`imag`) and cosine (`real`) harmonic amplitudes (indices 1..NUM_HARMONICS)
-   * for a given wavetable bank at normalized wave position `pos` in `[0.0, 1.0]`.
-   *
-   * For `'basic_shapes'`:
-   * - pos = 0.00 -> Pure Sine (only fundamental harmonic 1)
-   * - pos = 0.33 -> Triangle (odd harmonics 1/n^2 alternating sign)
-   * - pos = 0.66 -> Sawtooth (all harmonics 1/n)
-   * - pos = 1.00 -> Square (odd harmonics 1/n)
-   */
   public static computeHarmonicSpectrum(
     bank: WavetableBankName,
     pos: number
@@ -207,24 +194,20 @@ export class WavetableEngine {
           imag[n] = sawAmp * (1 - u) + sqAmp * u;
         }
       } else if (bank === 'harmonics') {
-        // Emphasizes drawbar / formant harmonic clusters that sweep upward with `pos`
         const centerHarmonic = 1 + p * 10;
         const dist = (n - centerHarmonic) / 2.2;
         const bell = Math.exp(-dist * dist);
         imag[n] = (0.45 / n) + 0.65 * bell * (1 / Math.sqrt(n));
       } else if (bank === 'digital_pwm') {
-        // Pulse-width modulation spectrum: sin(n * pi * duty) / (n * pi)
         const duty = 0.08 + 0.42 * (1 - p);
         imag[n] = Math.sin(n * Math.PI * duty) / (n * Math.PI * 0.35);
       } else if (bank === 'formant_vocal') {
-        // Morphs vowel formant peaks between Aah (pos=0) -> Eeh (pos=0.5) -> Ooh (pos=1)
         const f1Harm = 2 + (1 - p) * 2;
         const f2Harm = 5 + p * 6;
         const d1 = (n - f1Harm) / 1.5;
         const d2 = (n - f2Harm) / 2.0;
         imag[n] = (0.5 / n) + 0.5 * Math.exp(-d1 * d1) + 0.35 * Math.exp(-d2 * d2);
       } else {
-        // 'vintage_analog': Warm saw/square blend with gentle high-harmonic roll-off
         const rollOff = Math.exp(-n * 0.06);
         imag[n] = (sawAmp * (1 - p * 0.5) + sqAmp * (p * 0.5)) * rollOff;
       }
@@ -233,9 +216,6 @@ export class WavetableEngine {
     return { real, imag };
   }
 
-  /**
-   * Computes per-voice unison detune (in cents) and stereo pan offset for `voiceIdx` of `totalVoices`.
-   */
   public static getUnisonVoiceOffsets(
     voiceIdx: number,
     totalVoices: number,
@@ -246,7 +226,6 @@ export class WavetableEngine {
       return { detuneCents: 0, panOffset: 0, posOffset: 0 };
     }
 
-    // Normalized spread in [-1, +1]
     const norm = (voiceIdx / (totalVoices - 1)) * 2 - 1;
     const maxCents =
       mode === 'shimmer'
@@ -264,10 +243,6 @@ export class WavetableEngine {
     return { detuneCents, panOffset, posOffset };
   }
 
-  /**
-   * Schedules a real-time WebAudio Wavetable synthesizer voice using PeriodicWave tables,
-   * multi-voice Unison, Sub-Oscillator, and Modulation Matrix envelopes.
-   */
   public static scheduleRealtimeVoice(
     ctx: BaseAudioContext,
     output: AudioNode,
@@ -332,7 +307,6 @@ export class WavetableEngine {
       }
     };
 
-    // Modulated effective wave position for Osc 1
     const modPos1 = Math.max(
       0,
       Math.min(1, params.osc1Pos + params.env2ToPos * 0.35 + params.lfo1ToPos * 0.15)
@@ -377,7 +351,6 @@ export class WavetableEngine {
       activeGains.push(g1);
     }
 
-    // Osc 2
     if (params.osc2Enabled && params.osc2Gain > 0.01) {
       const osc2 = ctx.createOscillator();
       const spec2 = WavetableEngine.computeHarmonicSpectrum(params.bank2, params.osc2Pos);
@@ -405,7 +378,6 @@ export class WavetableEngine {
       activeGains.push(g2);
     }
 
-    // Sub-Oscillator
     if (params.subEnabled && params.subGain > 0.01) {
       const subOsc = ctx.createOscillator();
       subOsc.type = params.subTone > 0.45 ? 'triangle' : 'sine';
@@ -500,10 +472,6 @@ export class WavetableEngine {
     return cleanup;
   }
 
-  /**
-   * Renders a Wavetable synthesizer note directly into stereo Float32 PCM buffers (`left`, `right`)
-   * with real-time wavetable position morphing (Env2 + LFO1), Unison stereo spread, and Sub-Oscillator.
-   */
   public static renderNoteToStereoBuffer(
     left: Float32Array,
     right: Float32Array,
@@ -619,7 +587,6 @@ export class WavetableEngine {
         }
       }
 
-      // Morph ratio between startSpectrum1 and endSpectrum1 driven by Env2 + LFO1
       const env2Val = Math.exp(-t / Math.max(0.05, params.envDecaySec));
       const lfo1Val = 0.5 + 0.5 * Math.sin(2 * Math.PI * params.lfo1RateHz * t);
       const morphMix = Math.max(0, Math.min(1, 0.6 * env2Val + 0.4 * lfo1Val));
@@ -646,7 +613,6 @@ export class WavetableEngine {
       sigL *= invSqrtUnison;
       sigR *= invSqrtUnison;
 
-      // Add Sub-Oscillator
       if (params.subEnabled && params.subGain > 0.01) {
         const subPhase = basePhase * subRatio;
         const subWave =

@@ -27,18 +27,14 @@ describe('TDB-706: Multi-View Studio Shell & Tab View Switcher', () => {
   it('switches between Piano Roll, Session View, and Arrangement View via toolbar buttons and the Tab key', () => {
     render(<SplitWorkspace />);
 
-    // Default view is Piano Roll
     expect(screen.getByText(/Scrolling Piano Roll View/i)).toBeInTheDocument();
 
-    // Press Tab key (outside text input) -> switches to Session View
     fireEvent.keyDown(window, { key: 'Tab', code: 'Tab' });
     expect(screen.getByTestId('session-view-container')).toBeInTheDocument();
 
-    // Press Tab key again -> switches to Arrangement View
     fireEvent.keyDown(window, { key: 'Tab', code: 'Tab' });
     expect(screen.getByTestId('arrangement-view-container')).toBeInTheDocument();
 
-    // Click Piano Roll view button -> switches back to Piano Roll
     fireEvent.click(screen.getByRole('button', { name: /Switch to Piano Roll View/i }));
     expect(screen.getByText(/Scrolling Piano Roll View/i)).toBeInTheDocument();
   });
@@ -49,15 +45,12 @@ describe('TDB-706: Multi-View Studio Shell & Tab View Switcher', () => {
     const bottomDock = screen.getByTestId('bottom-studio-dock');
     expect(bottomDock).toHaveClass('sr-only');
 
-    // Open Mixer dock
     fireEvent.click(screen.getByRole('button', { name: /Toggle Mixer Dock/i }));
     expect(bottomDock).not.toHaveClass('sr-only');
 
-    // Click Mixer dock button again to collapse
     fireEvent.click(screen.getByRole('button', { name: /Toggle Mixer Dock/i }));
     expect(bottomDock).toHaveClass('sr-only');
 
-    // Toggle Code Editor visibility
     const codePane = screen.getByTestId('code-editor-pane');
     expect(codePane).not.toHaveClass('hidden');
     fireEvent.click(screen.getByRole('button', { name: /Toggle Code Editor/i }));
@@ -74,13 +67,11 @@ describe('TDB-706: Multi-View Studio Shell & Tab View Switcher', () => {
       },
     });
 
-    // Open Devices dock
     fireEvent.click(screen.getByRole('button', { name: /Toggle Devices Dock/i }));
     expect(screen.getByTestId('device-chain-dock')).toBeInTheDocument();
     expect(screen.getByTestId('instrument-device-card-lead')).toBeInTheDocument();
     expect(screen.getByTestId('fx-device-card-roar')).toBeInTheDocument();
 
-    // Change macro cutoff value -> writes macros=@{cutoff: 95} into .ten source code
     const cutoffMacro = screen.getByRole('spinbutton', { name: /Macro cutoff for lead/i });
     fireEvent.change(cutoffMacro, { target: { value: '95' } });
     expect(editor.value).toContain('macros=@{cutoff: 95}');
@@ -92,16 +83,13 @@ describe('TDB-706: Multi-View Studio Shell & Tab View Switcher', () => {
     const root = screen.getByTestId('studio-workspace-root');
     expect(root).not.toHaveClass('tenuto-fullscreen-active');
 
-    // Click Fullscreen button in Transport -> activates fullscreen studio class
     const fsBtn = screen.getByRole('button', { name: /Toggle Fullscreen/i });
     fireEvent.click(fsBtn);
     expect(root).toHaveClass('tenuto-fullscreen-active');
 
-    // Click Fullscreen button again -> exits fullscreen
     fireEvent.click(fsBtn);
     expect(root).not.toHaveClass('tenuto-fullscreen-active');
 
-    // Verify Mobile Bottom Navigation Bar renders and switches views/docks
     const mobileNav = screen.getByTestId('mobile-bottom-nav');
     expect(mobileNav).toBeInTheDocument();
 
@@ -134,18 +122,15 @@ describe('TDB-706: Multi-View Studio Shell & Tab View Switcher', () => {
     expect(screen.getByTestId('iphone15pro-dynamic-island-bar')).toBeInTheDocument();
     expect(window.localStorage.getItem('tenuto_viewport_iphone15pro_v1')).toBe('true');
 
-    // Visible floating Undo Rotation & Exit Fullscreen buttons are rendered
     const undoBtn = screen.getByTestId('undo-rotation-btn');
     const exitBtn = screen.getByTestId('exit-fullscreen-btn');
     expect(undoBtn).toBeInTheDocument();
     expect(exitBtn).toBeInTheDocument();
 
-    // Clicking Undo Rotation restores desktop landscape mode
     fireEvent.click(undoBtn);
     expect(viewportShell).toHaveAttribute('data-viewport-mode', 'desktop-landscape');
     expect(window.localStorage.getItem('tenuto_viewport_iphone15pro_v1')).toBe('false');
 
-    // Re-enter portrait mode and verify pressing Escape key immediately exits to desktop mode
     fireEvent.click(rotateBtn);
     expect(viewportShell).toHaveAttribute('data-viewport-mode', 'iphone-15-pro-portrait');
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
@@ -168,7 +153,6 @@ describe('TDB-706: Multi-View Studio Shell & Tab View Switcher', () => {
     });
     expect(textarea.value).toContain('Mobile Paste Test');
 
-    // Verify one-tap clipboard paste button (paste-ten-code-btn)
     const clipScore = `tenuto "6.0" {\n  meta @{ title: "Clipboard Button Score", tempo: 110, time: "4/4", key: "A", scale: "minor" }\n  def gtr "Lead Guitar" style=synth patch="pluck_lead"\n  measure 1 { gtr: a3:1 | }\n}`;
     Object.assign(navigator, {
       clipboard: {

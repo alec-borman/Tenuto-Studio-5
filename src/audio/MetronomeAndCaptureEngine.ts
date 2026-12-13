@@ -22,10 +22,6 @@ export class MetronomeAndCaptureEngine {
   private capturedNotes: CapturedNoteInput[] = [];
   private maxCaptureBufferSize: number = 128;
 
-  /**
-   * Registers a tap timestamp (in ms) and returns the computed BPM (clamped to 40..240)
-   * once at least 2 taps within 2200ms of each other have been recorded.
-   */
   public registerTap(nowMs: number = Date.now()): number | null {
     if (this.tapTimestampsMs.length > 0) {
       const lastTap = this.tapTimestampsMs[this.tapTimestampsMs.length - 1];
@@ -60,9 +56,6 @@ export class MetronomeAndCaptureEngine {
     this.tapTimestampsMs = [];
   }
 
-  /**
-   * Records a spontaneous note event into the rolling Capture MIDI buffer.
-   */
   public recordNoteInput(note: CapturedNoteInput): void {
     this.capturedNotes.push(note);
     if (this.capturedNotes.length > this.maxCaptureBufferSize) {
@@ -109,10 +102,6 @@ export class MetronomeAndCaptureEngine {
     return best;
   }
 
-  /**
-   * Converts the rolling buffer of captured notes into a quantized 4/4 `.ten` measure token stream
-   * (padded to 4.0 beats with a trailing rest if needed) so Capture MIDI never produces invalid bar math.
-   */
   public flushCapturedNotesToTenutoMeasure(
     tempoBpm: number = 120,
     trackId: string = 'pno',
@@ -122,7 +111,6 @@ export class MetronomeAndCaptureEngine {
       this.capturedNotes.length > 0
         ? [...this.capturedNotes]
         : [
-            // Default musical motif if user clicks Capture MIDI before playing external notes
             { midi: 60, velocity: 95, timestampMs: 0, durationMs: 450 },
             { midi: 64, velocity: 95, timestampMs: 500, durationMs: 450 },
             { midi: 67, velocity: 100, timestampMs: 1000, durationMs: 450 },
@@ -159,9 +147,6 @@ export class MetronomeAndCaptureEngine {
     return { measureCode, tokens };
   }
 
-  /**
-   * Builds a deterministic schedule of Metronome click events (including optional pre-roll count-in bars).
-   */
   public static buildMetronomeSchedule(
     totalQuarterBeats: number,
     tempoBpm: number = 120,

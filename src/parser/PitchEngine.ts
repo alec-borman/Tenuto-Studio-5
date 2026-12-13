@@ -34,10 +34,6 @@ const JUST_INTONATION_CENTS_OFFSET: Record<number, number> = {
   11: -11.73,
 };
 
-/**
- * Applies non-octave equal temperaments (Alpha: 78.0c/step, Beta: 63.8c/step,
- * Gamma: 35.1c/step), pure Just Intonation, and global master_tune cent offsets (-100..+100c).
- */
 export function applyTemperamentAndMasterTune(
   baseFreqHz: number,
   midiNote: number,
@@ -50,13 +46,10 @@ export function applyTemperamentAndMasterTune(
   const normTemperament = (temperament || '12tet').toLowerCase();
 
   if (normTemperament === 'non_octave_alpha' || normTemperament === 'carlos_alpha') {
-    // 78.0 cents per step instead of 100 cents
     centsDelta += stepsFromRoot * (78.0 - 100.0);
   } else if (normTemperament === 'non_octave_beta' || normTemperament === 'carlos_beta') {
-    // 63.8 cents per step instead of 100 cents
     centsDelta += stepsFromRoot * (63.8 - 100.0);
   } else if (normTemperament === 'non_octave_gamma' || normTemperament === 'carlos_gamma') {
-    // 35.1 cents per step instead of 100 cents
     centsDelta += stepsFromRoot * (35.1 - 100.0);
   } else if (normTemperament === 'just') {
     const degree = ((stepsFromRoot % 12) + 12) % 12;
@@ -146,10 +139,6 @@ export const SCALE_INTERVALS: Record<string, number[]> = {
   arabic: [0, 1, 4, 5, 7, 8, 11],
 };
 
-/**
- * Built-in microtonal tuning cent tables (relative to root 0c).
- * The final element represents the period (typically 1200c octave, or 1901.955c tritave for Bohlen-Pierce).
- */
 export const BUILTIN_TUNING_CENTS: Record<string, number[]> = {
   '12tet': [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200],
   just_intonation: [
@@ -248,9 +237,6 @@ export function quantizeMidiToScale(midi: number, rootKey: string = 'C', scaleNa
   return bestMidi;
 }
 
-/**
- * Parses a standard Scala (.scl) file format string into an array of cent values.
- */
 export function parseScalaScl(sclText: string): number[] {
   const lines = sclText
     .split(/\r?\n/)
@@ -259,7 +245,6 @@ export function parseScalaScl(sclText: string): number[] {
 
   if (lines.length < 2) return BUILTIN_TUNING_CENTS['12tet'];
 
-  // Line 0 is description, Line 1 is note count, Line 2+ are pitch values
   const noteCount = parseInt(lines[1], 10);
   if (isNaN(noteCount) || noteCount <= 0) return BUILTIN_TUNING_CENTS['12tet'];
 
@@ -415,7 +400,6 @@ export class PitchEngine {
       }
     }
 
-    // Support SPEC.md 2.2 PitchLit: [a-g](tqs|tqf|qs|qf|x|#|b|n)*[0-9]*([+-][0-9]+c?)?
     const match = clean.match(/^([a-g])((?:tqs|tqf|qs|qf|x|#|b|n)*)([0-9]*)(?:([+-]\d+(?:\.\d+)?)c?)?$/);
 
     if (!match) {
@@ -439,7 +423,6 @@ export class PitchEngine {
     let semitoneOffset = this.noteOffsets[note];
     let microtoneCents = centDeviationStr ? parseFloat(centDeviationStr) : 0;
 
-    // Parse compound microtonal & standard accidentals left-to-right
     let accCursor = 0;
     while (accCursor < accidentalsStr.length) {
       if (accidentalsStr.startsWith('tqs', accCursor)) {

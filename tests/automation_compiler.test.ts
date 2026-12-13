@@ -98,7 +98,6 @@ describe('TDB-704: Continuous Automation & Clip Envelope Compiler', () => {
 
     expect(timeline).toHaveLength(4);
 
-    // Note 1 (beat 1) vs Note 4 (beat 4): volume, pan, and filter cutoff must ramp upward
     const firstNote = timeline[0];
     const lastNote = timeline[3];
 

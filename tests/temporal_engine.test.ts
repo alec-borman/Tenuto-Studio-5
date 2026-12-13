@@ -17,11 +17,9 @@ describe('TDB-505: Temporal Engine & Rational Time', () => {
   });
 
   it('correctly calculates augmented dotted notes', () => {
-    // A dotted quarter note is 1/4 + 1/8 = 3/8
     const dottedQuarter = engine.parseDuration(':4.');
     expect(dottedQuarter).toEqual(expect.objectContaining({ numerator: 3, denominator: 8 }));
     
-    // A dotted eighth note is 1/8 + 1/16 = 3/16
     const dottedEighth = engine.parseDuration(':8.');
     expect(dottedEighth).toEqual(expect.objectContaining({ numerator: 3, denominator: 16 }));
   });

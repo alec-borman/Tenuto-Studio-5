@@ -33,7 +33,6 @@ export class TCALManager {
       return buffered;
     }
 
-    // AST-Aware Zero-Latency Resolution triggers fallback MicroSynth while awaiting HTTP streaming worker tasks
     return new MicroSynth(midiNote);
   }
 }

@@ -4,7 +4,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import SplitWorkspace from '../src/components/SplitWorkspace';
 import '@testing-library/jest-dom';
 
-// Mock child components to isolate Workspace layout and state binding
 vi.mock('../src/components/WebGPUCanvas', () => ({
   default: () => <div data-testid="mock-canvas">Mock Canvas</div>
 }));
@@ -38,7 +37,6 @@ describe('TDB-520: Stateless Mixer Workspace Integration', () => {
     const mixer = screen.getByTestId('mock-mixer');
     expect(mixer).toBeInTheDocument();
     
-    // Verify the default ASTState is piped down successfully
     expect(mixer).toHaveTextContent('Mixer Active: vox');
   });
 });

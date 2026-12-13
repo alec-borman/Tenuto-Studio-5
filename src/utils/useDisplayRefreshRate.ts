@@ -1,8 +1,5 @@
 import { useState, useEffect } from 'react';
 
-/**
- * Standard VESA / ProMotion / Gaming monitor refresh rates (in Hz).
- */
 export const STANDARD_DISPLAY_REFRESH_RATES = [
   60, 72, 75, 90, 100, 120, 144, 165, 180, 200, 240, 300, 360, 480,
 ] as const;
@@ -14,18 +11,11 @@ export interface DisplayRefreshRateTelemetry {
   snappedHz: number;
   /** Duration of a single VSync frame in milliseconds (1000 / snappedHz) */
   frameBudgetMs: number;
-  /** True when the active display is running above standard 60Hz (e.g. >= 90Hz) */
   isHighRefresh: boolean;
-  /** Number of valid VSync frame deltas collected in the current calibration window */
   sampleCount: number;
-  /** True once sufficient VSync samples have been collected to lock the estimate */
   isCalibrated: boolean;
 }
 
-/**
- * Snaps a raw measured frame rate (Hz) to the nearest standard hardware display refresh rate
- * if within an 8% relative tolerance, otherwise rounds to the nearest integer Hz.
- */
 export function snapToStandardRefreshRate(rawHz: number): number {
   if (!Number.isFinite(rawHz) || rawHz <= 0) return 60;
   const clamped = Math.max(30, Math.min(500, rawHz));
@@ -40,22 +30,15 @@ export function snapToStandardRefreshRate(rawHz: number): number {
     }
   }
 
-  // Snap to standard tier if within 8% tolerance of that VESA/ProMotion frequency
   if (minDiff / bestRate <= 0.08) {
     return bestRate;
   }
   return Math.round(clamped);
 }
 
-/**
- * TestUFO-style statistical VSync frame-delta analyzer.
- * Filters out background-tab pauses and OS compositor hiccups, trims the top and bottom
- * 15% outliers (IQR/trimmed mean), and computes the hardware display's native refresh rate.
- */
 export function estimateRefreshRateFromDeltas(
   deltasMs: readonly number[]
 ): DisplayRefreshRateTelemetry {
-  // Valid VSync intervals lie between 1.8ms (~555Hz) and 50ms (20Hz)
   const valid = deltasMs.filter((d) => Number.isFinite(d) && d >= 1.8 && d <= 50);
 
   if (valid.length < 4) {
@@ -112,11 +95,6 @@ function isHeadlessTestEnv(): boolean {
   return false;
 }
 
-/**
- * React hook that automatically measures and tracks the user's native monitor refresh rate
- * via `requestAnimationFrame` high-resolution timestamps, and re-calibrates whenever the
- * window is resized, moved between monitors, or regains foreground visibility.
- */
 export function useDisplayRefreshRate(sampleWindowSize: number = 45): DisplayRefreshRateTelemetry {
   const [telemetry, setTelemetry] = useState<DisplayRefreshRateTelemetry>(() => ({
     measuredHz: 60,

@@ -1,16 +1,3 @@
-/**
- * src/audio/orchestra/ConcertHallStage.ts
- * Concertgebouw / Musikverein-class 20m x 13m x 11m Z-up orchestral stage,
- * 28-section American/European seating tables, 4-tap Image Source Method (ISM),
- * ISO 9613-1 air-absorption variable-slope RBJ high-shelf biquad,
- * 4-channel True Stereo convolution (Blink parity + Hermitian zero-latency OLA FFT),
- * and pure zero-DOM stateful Signalsmith 4x4 Hadamard FDN late reverb.
- *
- * ZERO imports from AbletonAudioFxEngine.ts or AudioRingBuffer.ts so the
- * AudioWorklet IIFE bundle stays 100% DOM-free [V3 / Seam Lock #5].
- * ZERO `const enum` declarations (`isolatedModules: true`).
- * ZERO heap allocations in per-block DSP paths [MGC-05, MGC-06].
- */
 
 import {
   normalizeSeatingPreset,
@@ -20,10 +7,6 @@ import {
 } from './types';
 
 export { normalizeSeatingPreset, type SeatingPreset, type StagePoint3D, type StagePosition3D };
-
-// ---------------------------------------------------------------------------
-// Stage Geometry & Physical Constants (20m x 13m x 11m Z-up Shoebox)
-// ---------------------------------------------------------------------------
 
 export const STAGE_WIDTH_M = 20.0; // x in [-10, +10] (L -> R)
 export const STAGE_DEPTH_M = 13.0; // y in [0, 13] (front -> rear)
@@ -43,18 +26,15 @@ export const MAIN_MIC_RIGHT: Readonly<StagePoint3D> = Object.freeze({
   z: MAIN_MIC_CENTER.z,
 });
 
-// Boundary broadband reflection coefficients
 export const R_FLOOR = 0.82;
 export const R_REAR_WALL = 0.76;
 export const R_SIDE_WALL = 0.78;
 export const R_CANOPY = 0.74;
 
-// Exact Chromium Blink ConvolverNode calibration constants (third_party/blink/renderer/platform/audio/reverb.cc)
 export const BLINK_GAIN_CALIBRATION = 0.00125;
 export const BLINK_GAIN_CALIBRATION_SAMPLE_RATE = 44100;
 export const BLINK_MIN_POWER = 0.000125;
 
-// Exact ISO 9613-1 reference attenuation constants at 20 C / 50% RH / 101.325 kPa (dB/m)
 export const ALPHA_4KHZ_DB_PER_M = 0.029666;
 export const ALPHA_8KHZ_DB_PER_M = 0.105291;
 export const ALPHA_16KHZ_DB_PER_M = 0.364541;
@@ -84,7 +64,6 @@ function dist3(a: StagePoint3D, b: StagePoint3D): number {
   return Math.sqrt(dx * dx + dy * dy + dz * dz);
 }
 
-/** Module-scope linear fractional ring reader (zero closure allocation per block [MGC-05]). */
 function readRingLerp(buf: Float32Array, mask: number, pos: number): number {
   const i0 = Math.floor(pos);
   const frac = pos - i0;
@@ -93,13 +72,6 @@ function readRingLerp(buf: Float32Array, mask: number, pos: number): number {
   return s0 + (s1 - s0) * frac;
 }
 
-// ---------------------------------------------------------------------------
-// Zero-DOM Inline Stereo Delay Ring & Stateful Signalsmith 4x4 Hadamard FDN
-// ---------------------------------------------------------------------------
-
-/**
- * Pure zero-DOM power-of-two circular stereo delay buffer for AudioWorklet & offline DSP.
- */
 export class InlineStereoDelayRing {
   public readonly size: number;
   public readonly mask: number;
@@ -133,13 +105,6 @@ export interface SignalsmithReverbFdnParams {
 
 const DEFAULT_FDN_PARAMS: Readonly<SignalsmithReverbFdnParams> = Object.freeze({});
 
-/**
- * Stateful 4x4 Hadamard Feedback Delay Network (FDN) stereo late diffuser.
- * Survives arbitrarily sized streaming chunks with zero chunk-start mute gates,
- * fractional linear delay interpolation, per-line RT60 feedback (<= 0.992),
- * pre-fastTanh steady-state energy normalization [Convolver #5], and ZERO heap
- * allocations per block [MGC-05].
- */
 export class SignalsmithReverbFdnState {
   public readonly sampleRate: number;
   private readonly d0: number;
@@ -203,14 +168,12 @@ export class SignalsmithReverbFdnState {
     const d2 = this.d2;
     const d3 = this.d3;
 
-    // Per-line physical RT60 decay coefficients (up to 0.992 for concert hall tails)
     const invSrDecay = 1.0 / (sr * decaySec);
     const fb0 = clamp(Math.pow(0.001, d0 * invSrDecay), 0.25, 0.992);
     const fb1 = clamp(Math.pow(0.001, d1 * invSrDecay), 0.25, 0.992);
     const fb2 = clamp(Math.pow(0.001, d2 * invSrDecay), 0.25, 0.992);
     const fb3 = clamp(Math.pow(0.001, d3 * invSrDecay), 0.25, 0.992);
 
-    // Pre-fastTanh steady-state RMS gain normalization [Convolver #5 / VETO #9]
     const meanFbSq = 0.25 * (fb0 * fb0 + fb1 * fb1 + fb2 * fb2 + fb3 * fb3);
     const fdnEnergyNorm = Math.sqrt(Math.max(0.015, 1.0 - meanFbSq)) / LEGACY_FDN_NORM_REF;
     const injDirect = 0.7 * fdnEnergyNorm;
@@ -247,13 +210,11 @@ export class SignalsmithReverbFdnState {
       lfoPhase += lfoInc;
       if (lfoPhase >= twoPi) lfoPhase -= twoPi;
 
-      // Fractional linear interpolation, zero chunk-start mute gates
       const x0 = readRingLerp(abL, maskAB, wAB - d0 + modOff);
       const x1 = readRingLerp(abR, maskAB, wAB - d1 - modOff);
       const x2 = readRingLerp(cdL, maskCD, wCD - d2 + modOff);
       const x3 = readRingLerp(cdR, maskCD, wCD - d3 - modOff);
 
-      // Orthogonal 4x4 Hadamard matrix (0.5 * H4)
       const s01 = x0 + x1;
       const d01 = x0 - x1;
       const s23 = x2 + x3;
@@ -279,7 +240,6 @@ export class SignalsmithReverbFdnState {
       outL[idx] = dryL * dryMix + wetL * mix;
       outR[idx] = dryR * dryMix + wetR * mix;
 
-      // Wrap cursor modulo largest power-of-2 ring size to prevent 32-bit overflow
       cursor = (cursor + 1) & maskCD;
     }
 
@@ -310,10 +270,6 @@ export class SignalsmithReverbFdnState {
     this.processInto(left, right, left, right, startFrame, frameCount, params);
   }
 }
-
-// ---------------------------------------------------------------------------
-// 28-Section American & European (German Alias) Seating Tables
-// ---------------------------------------------------------------------------
 
 export const ORCHESTRAL_SECTION_IDS = [
   'violin_1',
@@ -478,10 +434,6 @@ export function resolveSectionFromTrackMeta(
   return 'viola';
 }
 
-// ---------------------------------------------------------------------------
-// ISO 9613-1 Air-Absorption Variable-Slope RBJ High-Shelf Biquad
-// ---------------------------------------------------------------------------
-
 export interface IsoAirBiquadCoeffs {
   b0: number;
   b1: number;
@@ -495,9 +447,6 @@ export interface IsoAirBiquadCoeffs {
   sampleRate: number;
 }
 
-/**
- * Exact ISO 9613-1:1993 atmospheric sound attenuation in dB/m.
- */
 export function computeIso9613AirAbsorptionDbPerMeter(
   freqHz: number,
   tempC: number = 20.0,
@@ -528,10 +477,6 @@ export function computeIso9613AirAbsorptionDbPerMeter(
   return 8.686 * f2 * (termClass + Math.pow(T / T0, -2.5) * (termO + termN));
 }
 
-/**
- * Closed-form variable-slope RBJ high-shelf matching ISO 9613-1 within <= ±0.12 dB
- * (target <= ±0.3 dB) at 4, 8, and 16 kHz across 1..25 m at 44.1 kHz and 48 kHz.
- */
 export function designIso9613AirShelfBiquad(
   distanceMeters: number,
   sampleRate: number,
@@ -598,9 +543,6 @@ export function designIso9613AirShelfBiquad(
   };
 }
 
-/**
- * Exact analytical transfer magnitude (dB) of an IsoAirBiquadCoeffs at `freqHz`.
- */
 export function evaluateBiquadMagnitudeDb(
   coeffs: Pick<IsoAirBiquadCoeffs, 'b0' | 'b1' | 'b2' | 'a1' | 'a2'>,
   freqHz: number,
@@ -620,9 +562,6 @@ export function evaluateBiquadMagnitudeDb(
   return 10.0 * Math.log10(magSq + 1e-24);
 }
 
-/**
- * Stateful zero-allocation Direct Form II Transposed stereo biquad filter.
- */
 export class StereoBiquadFilter {
   public b0: number = 1.0;
   public b1: number = 0.0;
@@ -708,10 +647,6 @@ export class StereoBiquadFilter {
   }
 }
 
-// ---------------------------------------------------------------------------
-// 4-Tap Image Source Method (ISM) & Direct-to-Reverb Send Scaling
-// ---------------------------------------------------------------------------
-
 export interface IsmReflectionTap {
   surface: 'floor' | 'rear_wall' | 'side_wall_left' | 'side_wall_right' | 'canopy';
   imagePos: StagePoint3D;
@@ -719,7 +654,6 @@ export interface IsmReflectionTap {
   relativeDelaySec: number;
   delaySamplesL: number;
   delaySamplesR: number;
-  /** Fixed Veto M-07 sign: (dL - dR) / c * sampleRate -> matches sign(imagePos.x)! */
   itdSamples: number;
   distanceAtten: number;
   azimuthRad: number;
@@ -734,7 +668,6 @@ export interface SectionIsmResult {
   directDistanceM: number;
   directAzimuthRad: number;
   directPan: number;
-  /** Fixed Veto M-07 sign: (d0L - d0R) / c * sampleRate -> matches sign(sourcePos.x)! */
   directItdSamples: number;
   directAirFilter: IsoAirBiquadCoeffs;
   /** Strict 4 primary taps: [floor, rear_wall, side_wall_near, canopy]. */
@@ -759,14 +692,12 @@ function buildIsmTap(
   const relativeDelaySec = Math.max(1e-5, (pathLengthM - d0) / SPEED_OF_SOUND_M_S);
   const delaySamplesL = Math.max(1, Math.round(((dL - dRef) / SPEED_OF_SOUND_M_S) * sampleRate));
   const delaySamplesR = Math.max(1, Math.round(((dR - dRef) / SPEED_OF_SOUND_M_S) * sampleRate));
-  // Veto M-07: (dL - dR) > 0 when imagePos.x > 0 (closer to right mic), matching sign(imagePos.x)
   const itdSamples = ((dL - dR) / SPEED_OF_SOUND_M_S) * sampleRate;
 
   const distanceAtten = clamp(reflectivity * (d0 / Math.max(0.25, pathLengthM)), 0.01, 0.98);
   const azimuthRad = Math.atan2(imagePos.x, Math.max(0.25, imagePos.y - MAIN_MIC_CENTER.y));
   const pan = clamp(Math.sin(azimuthRad), -1.0, 1.0);
 
-  // Equal-power pan + ±3 dB ILD head/cardioid shading preserving gainL^2 + gainR^2 = distanceAtten^2
   const rawL = Math.cos((pan + 1.0) * Math.PI * 0.25) * Math.pow(10.0, -0.075 * pan);
   const rawR = Math.sin((pan + 1.0) * Math.PI * 0.25) * Math.pow(10.0, 0.075 * pan);
   const norm = 1.0 / Math.max(1e-9, Math.hypot(rawL, rawR));
@@ -804,7 +735,6 @@ export function computeSectionIsmReflections(
   const dRef = Math.min(d0L, d0R);
 
   const directAzimuthRad = Math.atan2(sx, Math.max(0.25, sy - MAIN_MIC_CENTER.y));
-  // Veto M-07: (d0L - d0R) matches sign(sx)
   const directItdSamples = ((d0L - d0R) / SPEED_OF_SOUND_M_S) * sr;
   const directPan = clamp(Math.sin(directAzimuthRad) * 1.15, -0.95, 0.95);
 
@@ -893,10 +823,6 @@ export function computeDirectReverbScaling(
   };
 }
 
-// ---------------------------------------------------------------------------
-// 4-Channel True Stereo IR Synthesis & Chromium Blink Calibration Parity
-// ---------------------------------------------------------------------------
-
 export interface TrueStereoIr {
   hLL: Float32Array; // ch 0: inL -> outL
   hLR: Float32Array; // ch 1: inL -> outR
@@ -916,10 +842,6 @@ export interface CalibratedTrueStereoIr extends TrueStereoIr {
   realtimePostCompensationGain: number;
 }
 
-/**
- * Exact Chromium Blink `ConvolverNode` normalization scale (W3C Web Audio §1.15).
- * Includes equal-length channel guard [Convolver #1] and 4-channel 0.5x (-6.02 dB) scaling.
- */
 export function computeBlinkConvolverScale(
   channels: readonly Float32Array[],
   sampleRate: number
@@ -970,7 +892,6 @@ function addFractionalImpulseFiltered(
   const len = dest.length;
   if (delaySamples < 0 || delaySamples >= len - 4 || Math.abs(gain) < 1e-7) return;
 
-  // Generate short windowed-sinc fractional impulse (7 taps) then filter through 16-sample IIR tail
   const center = Math.floor(delaySamples);
   const frac = delaySamples - center;
   const kernelHalf = 3;
@@ -997,10 +918,6 @@ function addFractionalImpulseFiltered(
   }
 }
 
-/**
- * Synthesizes a deterministic 4-channel True Stereo Early Reflection impulse response
- * (hLL, hLR, hRL, hRR) from the 20m x 13m x 11m Concertgebouw shoebox geometry.
- */
 export function synthesizeTrueStereoHallIr(
   sampleRate: number = 48000,
   irDurationSec: number = 0.085
@@ -1020,7 +937,6 @@ export function synthesizeTrueStereoHallIr(
   const ismL = computeSectionIsmReflections(srcL, sr);
   const ismR = computeSectionIsmReflections(srcR, sr);
 
-  // First-order shoebox reflections (all 5 walls/surfaces)
   for (let i = 0; i < ismL.allTaps.length; i++) {
     const tL = ismL.allTaps[i];
     addFractionalImpulseFiltered(hLL, tL.delaySamplesL, tL.gainL, tL.airFilter);
@@ -1032,7 +948,6 @@ export function synthesizeTrueStereoHallIr(
     addFractionalImpulseFiltered(hRR, tR.delaySamplesR, tR.gainR, tR.airFilter);
   }
 
-  // Deterministic 2nd-order shoebox scatter cluster (18..82 ms) for smooth lateral LF80 density
   const addSecondOrderCluster = (
     src: StagePoint3D,
     destL: Float32Array,
@@ -1073,7 +988,6 @@ export function synthesizeTrueStereoHallIr(
   addSecondOrderCluster(srcL, hLL, hLR, 0x57201a2b);
   addSecondOrderCluster(srcR, hRL, hRR, 0x57209c4d);
 
-  // Smooth fade-out at end of IR (last 4 ms) to prevent truncation clicks
   const fadeLen = Math.min(length >> 2, Math.max(16, Math.round(0.004 * sr)));
   for (let i = 0; i < fadeLen; i++) {
     const w = 0.5 * (1.0 + Math.cos((Math.PI * (i + 1)) / fadeLen));
@@ -1087,10 +1001,6 @@ export function synthesizeTrueStereoHallIr(
   return { hLL, hLR, hRL, hRR, sampleRate: sr, length };
 }
 
-/**
- * Calibrates a 4-channel True Stereo IR to `targetEnergyGain` and resolves mutually exclusive
- * RT vs Offline scaling scalars per Convolver Audit VETO #2 (`blinkParityMode`).
- */
 export function calibrateTrueStereoIr(
   rawIr: TrueStereoIr,
   options?: {
@@ -1161,7 +1071,6 @@ export function calibrateTrueStereoIr(
     };
   }
 
-  // 'physical_compensated': RT applies 1/blinkScale post-gain, offline keeps 1.0 -> identical physical energy
   return {
     hLL,
     hLR,
@@ -1176,10 +1085,6 @@ export function calibrateTrueStereoIr(
     realtimePostCompensationGain: blinkScale > 1e-9 ? 1.0 / blinkScale : 1.0,
   };
 }
-
-// ---------------------------------------------------------------------------
-// Zero-Alloc Partitioned OLA True Stereo Convolver (B=128 default, Hermitian N/2+1)
-// ---------------------------------------------------------------------------
 
 interface CachedFftTables {
   readonly cosTable: Float32Array;
@@ -1244,25 +1149,16 @@ function getCachedFftTables(N: number): CachedFftTables {
   return tables;
 }
 
-/**
- * Partitioned Overlap-Add (OLA) 4-channel True Stereo convolver:
- * - Default `partitionSize = 128` (`N = 256`) for 0-sample AudioWorklet quantum latency [Convolver #4].
- * - Hermitian half-spectrum storage (`halfBins = N/2 + 1`) WITH explicit conjugate mirror
- *   before N-point IFFT [Convolver #1, V6].
- * - Zero heap allocations inside `processBlock(...)` [MGC-06].
- */
 export class PartitionedOlaTrueStereoConvolver {
   public readonly partitionSize: number; // B (power of 2, default 128)
   public readonly fftSize: number; // N = 2 * B
   public readonly halfBins: number; // N/2 + 1
   private numPartitions: number = 1;
 
-  // Pre-computed radix-2 FFT tables
   private readonly cosTable: Float32Array;
   private readonly sinTable: Float32Array;
   private readonly bitRev: Uint32Array;
 
-  // Pre-transformed IR partition half-spectra (flat P * halfBins)
   private h0LL: Float32Array;
   private h0LR: Float32Array;
   private h0RL: Float32Array;
@@ -1276,14 +1172,12 @@ export class PartitionedOlaTrueStereoConvolver {
   private hRRRe: Float32Array;
   private hRRIm: Float32Array;
 
-  // Frequency-Domain Delay Line (FDL, flat P * halfBins)
   private fdlLRe: Float32Array;
   private fdlLIm: Float32Array;
   private fdlRRe: Float32Array;
   private fdlRIm: Float32Array;
   private fdlHead: number = 0;
 
-  // Pre-allocated N-point FFT scratch buffers
   private readonly fftLRe: Float32Array;
   private readonly fftLIm: Float32Array;
   private readonly fftRRe: Float32Array;
@@ -1293,7 +1187,6 @@ export class PartitionedOlaTrueStereoConvolver {
   private readonly accRRe: Float32Array;
   private readonly accRIm: Float32Array;
 
-  // Overlap-Add tail & staging buffers (length B)
   private readonly overlapL: Float32Array;
   private readonly overlapR: Float32Array;
   private readonly inStageL: Float32Array;
@@ -1315,13 +1208,11 @@ export class PartitionedOlaTrueStereoConvolver {
     const halfBins = (N >> 1) + 1;
     this.halfBins = halfBins;
 
-    // Reuse immutable precomputed trig & bit-reversal tables (never mutated)
     const tables = getCachedFftTables(N);
     this.cosTable = tables.cosTable;
     this.sinTable = tables.sinTable;
     this.bitRev = tables.bitRev;
 
-    // Initialize 1-partition identity placeholders until loadIr()
     this.h0LL = new Float32Array(B);
     this.h0LR = new Float32Array(B);
     this.h0RL = new Float32Array(B);
@@ -1404,7 +1295,6 @@ export class PartitionedOlaTrueStereoConvolver {
       dstIm: Float32Array
     ): void => {
       for (let p = 0; p < P; p++) {
-        // Explicit zero-pad h_p[B..N-1] = 0 and im[0..N-1] = 0 [Convolver #1]
         tmpRe.fill(0);
         tmpIm.fill(0);
         const srcOff = p * B;
@@ -1429,10 +1319,6 @@ export class PartitionedOlaTrueStereoConvolver {
     this.reset();
   }
 
-  /**
-   * Binds immutable pre-transformed IR partition spectra (read-only Float32Arrays shared
-   * safely across processor instances) while allocating fresh per-instance FDL state.
-   */
   public loadPrecomputedSpectra(spectra: CachedOlaIrSpectra): void {
     const P = spectra.numPartitions;
     const totalBins = P * this.halfBins;
@@ -1459,9 +1345,6 @@ export class PartitionedOlaTrueStereoConvolver {
     this.reset();
   }
 
-  /**
-   * Exports read-only references to the currently loaded partition spectra for module-level caching.
-   */
   public exportImmutableSpectra(): CachedOlaIrSpectra {
     return {
       partitionSize: this.partitionSize,
@@ -1500,10 +1383,6 @@ export class PartitionedOlaTrueStereoConvolver {
     this.hasPendingOutStage = false;
   }
 
-  /**
-   * Zero-allocation stereo convolution with strict zero-latency fast path for B-aligned blocks
-   * and exact zero-latency chunk-invariant causal evaluation for unaligned / sub-B chunks.
-   */
   public processBlock(
     inL: Float32Array,
     inR: Float32Array,
@@ -1524,8 +1403,6 @@ export class PartitionedOlaTrueStereoConvolver {
     while (pos < frameCount) {
       const remaining = frameCount - pos;
 
-      // Strict zero-latency fast path [Convolver #4 / VETO #7]:
-      // Only enter when no partial partition is staged and no pending outStage remains.
       if (this.stageCount === 0 && !this.hasPendingOutStage && remaining >= B) {
         const srcBase = inOffset + pos;
         const dstBase = outOffset + pos;
@@ -1542,10 +1419,6 @@ export class PartitionedOlaTrueStereoConvolver {
         continue;
       }
 
-      // Unaligned / sub-B exact zero-latency causal path (zero allocations, in-place safe).
-      // Precomputes FDL past-partition tail (p = 1..P-1) + overlap once per partial partition,
-      // then adds exact causal time-domain convolution with h0[0..B-1] sample-by-sample so
-      // arbitrary chunk splits (e.g. 1000+1000 vs 2000, 64+64+128 vs 256) match bit-for-bit.
       if (this.stageCount === 0 && !this.hasPendingOutStage) {
         this.computePastTailContribution();
         this.hasPendingOutStage = true;
@@ -1563,7 +1436,6 @@ export class PartitionedOlaTrueStereoConvolver {
       const pastTailR = this.pastTailR;
 
       for (let i = 0; i < take; i++) {
-        // Hoist input reads BEFORE writing outputs so in-place sub-B calls never clobber inputs.
         const xL = inL[srcBase + i];
         const xR = inR[srcBase + i];
         const n = this.stageCount;
@@ -1585,7 +1457,6 @@ export class PartitionedOlaTrueStereoConvolver {
       }
       pos += take;
       if (this.stageCount === B) {
-        // All B samples of this partition have already been emitted causally; commit to FDL & overlap.
         this.processPartition();
         this.stageCount = 0;
         this.hasPendingOutStage = false;
@@ -1593,10 +1464,6 @@ export class PartitionedOlaTrueStereoConvolver {
     }
   }
 
-  /**
-   * Computes exact contribution of previously completed FDL partitions (p = 1..P-1)
-   * plus current overlapL/R into pastTailL/R without mutating FDL, fdlHead, or overlap.
-   */
   private computePastTailContribution(): void {
     const B = this.partitionSize;
     const P = this.numPartitions;
@@ -1710,7 +1577,6 @@ export class PartitionedOlaTrueStereoConvolver {
     const fftRRe = this.fftRRe;
     const fftRIm = this.fftRIm;
 
-    // 1. Copy B samples + zero-pad [B..N-1]
     for (let n = 0; n < B; n++) {
       fftLRe[n] = this.inStageL[n];
       fftRRe[n] = this.inStageR[n];
@@ -1720,7 +1586,6 @@ export class PartitionedOlaTrueStereoConvolver {
     fftLIm.fill(0);
     fftRIm.fill(0);
 
-    // 2. Forward radix-2 FFT & store Hermitian half-spectrum (0..half) into FDL
     this.fftInPlace(fftLRe, fftLIm);
     this.fftInPlace(fftRRe, fftRIm);
 
@@ -1737,9 +1602,6 @@ export class PartitionedOlaTrueStereoConvolver {
       fdlRIm[fdlHeadOff + k] = fftRIm[k];
     }
 
-    // 3. True Stereo complex MAC over unique Hermitian bins k = 0..half (halfBins = 129 @ N=256)
-    //    outL = inL * hLL + inR * hRL
-    //    outR = inL * hLR + inR * hRR
     const accLRe = this.accLRe;
     const accLIm = this.accLIm;
     const accRRe = this.accRRe;
@@ -1790,7 +1652,6 @@ export class PartitionedOlaTrueStereoConvolver {
       }
     }
 
-    // 4. Reconstruct Hermitian conjugate bins BEFORE N-point IFFT [Convolver #1 / VETO #6]
     accLIm[0] = 0.0;
     accLIm[half] = 0.0;
     accRIm[0] = 0.0;
@@ -1803,7 +1664,6 @@ export class PartitionedOlaTrueStereoConvolver {
       accRIm[mk] = -accRIm[k];
     }
 
-    // 5. Inverse FFT via conjugate -> forward FFT -> scale 1/N
     for (let k = 0; k < N; k++) {
       accLIm[k] = -accLIm[k];
       accRIm[k] = -accRIm[k];
@@ -1867,10 +1727,6 @@ export class PartitionedOlaTrueStereoConvolver {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Unified Concert Hall Stage Processor (Parallel ISM + OLA ER + Stateful FDN)
-// ---------------------------------------------------------------------------
-
 export interface ConcertHallParams {
   dryGain?: number;
   erGain?: number;
@@ -1933,15 +1789,6 @@ function getCachedConcertHallIrBundle(
   return bundle;
 }
 
-/**
- * Unified Concert Hall acoustic engine shared identically by real-time Worklet
- * (`OrchestralEngineCore`) and offline streaming export (`StudioAudioEngine`).
- *
- * - Runs per-section 4-tap ISM in PARALLEL with True Stereo OLA (`0.55 * ism + 0.45 * ola`,
- *   NEVER cascaded! [Convolver #2]).
- * - Enforces `mix: 1.0` on parallel `SignalsmithReverbFdnState` [Convolver #5].
- * - Zero heap allocations in `processSeparateBuses`, `processChunk`, and `flushTail` [MGC-06].
- */
 export class ConcertHallStageProcessor {
   public readonly sampleRate: number;
   public readonly partitionSize: number;
@@ -2001,12 +1848,6 @@ export class ConcertHallStageProcessor {
     this.lateFdn.reset();
   }
 
-  /**
-   * Primary zero-alloc entry point for `OrchestralEngineCore` (128-frame quantum):
-   * - `erSendL/R`: dry distance-scaled ER send bus -> fed into `olaConvolver`
-   * - `sectionIsmL/R`: per-section 4-tap ISM reflection bus -> blended in PARALLEL with `olaOut`
-   * - `lateSendL/R`: dry distance-scaled late send bus -> blended with `erCombined` into FDN (`mix: 1.0`)
-   */
   public processSeparateBuses(
     directL: Float32Array,
     directR: Float32Array,
@@ -2056,7 +1897,6 @@ export class ConcertHallStageProcessor {
 
       for (let i = 0; i < subLen; i++) {
         const srcIdx = pos + i;
-        // Parallel ER blend (0.55 * ISM + 0.45 * OLA) — NEVER cascaded [Convolver #2]
         const erCombL = useOla
           ? sectionIsmL[srcIdx] * 0.55 + erScratchL[i] * 0.45
           : sectionIsmL[srcIdx];
@@ -2084,10 +1924,6 @@ export class ConcertHallStageProcessor {
     }
   }
 
-  /**
-   * In-place stereo chunk processor (for standalone / Tier 1 SpessaSynth streaming chunks).
-   * Slices arbitrarily large chunks into `<= maxBlockFrames` internally with ZERO heap allocs.
-   */
   public processChunk(
     left: Float32Array,
     right: Float32Array,
@@ -2150,9 +1986,6 @@ export class ConcertHallStageProcessor {
     }
   }
 
-  /**
-   * Drains the OLA + FDN tail into `outL/outR[startFrame..startFrame+maxFrames-1]` by feeding zeros.
-   */
   public flushTail(
     outL: Float32Array,
     outR: Float32Array,
@@ -2208,10 +2041,6 @@ export class ConcertHallStageProcessor {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Real-Time WebAudio Helper (Guarded IIRFilterNode & 4ch ConvolverNode Fallbacks)
-// ---------------------------------------------------------------------------
-
 export interface RealtimeConcertHallGraph {
   input: GainNode;
   output: GainNode;
@@ -2222,10 +2051,6 @@ export interface RealtimeConcertHallGraph {
   dispose: () => void;
 }
 
-/**
- * Builds a WebAudio True Stereo early-reflection graph with safe fallbacks for
- * jsdom/Safari contexts that omit `createIIRFilter` or 4-channel `ConvolverNode`.
- */
 export function createRealtimeConcertHallGraph(
   ctx: BaseAudioContext,
   options?: {
@@ -2283,7 +2108,6 @@ export function createRealtimeConcertHallGraph(
 
   let mode: RealtimeConcertHallGraph['mode'] = 'dry_bypass';
 
-  // Primary Path: W3C 4-channel ConvolverNode (ch0=hLL, ch1=hLR, ch2=hRL, ch3=hRR)
   if (typeof ctx.createConvolver === 'function' && typeof ctx.createBuffer === 'function') {
     try {
       const conv = ctx.createConvolver();
@@ -2292,7 +2116,6 @@ export function createRealtimeConcertHallGraph(
       irBuf.getChannelData(1).set(calibratedIr.hLR);
       irBuf.getChannelData(2).set(calibratedIr.hRL);
       irBuf.getChannelData(3).set(calibratedIr.hRR);
-      // MUST assign normalize BEFORE buffer per W3C Web Audio spec
       conv.normalize = calibratedIr.normalize;
       conv.buffer = irBuf;
 
@@ -2303,7 +2126,6 @@ export function createRealtimeConcertHallGraph(
       nodesToDisconnect.push(conv);
       mode = 'true_stereo_4ch';
     } catch {
-      // Fallback Path: Dual-Stereo Matrix (forced normalize=false + explicit channelCount=1 [Convolver #3])
       try {
         if (typeof ctx.createChannelSplitter === 'function') {
           const splitter = ctx.createChannelSplitter(2);

@@ -96,10 +96,6 @@ const KARAOKE_POINT_QUERY_OPTS = {
   endEps: 1e-5,
 } as const;
 
-/**
- * Extracts strictly the playable pitch/chord + duration prefix from a raw Tenuto token,
- * stripping all trailing `.modifier(...)` chains and `~` ties.
- */
 export function extractCoreNoteAndDurationToken(rawToken: string): string {
   const trimmed = (rawToken || '').trim().replace(/~/g, '');
   if (!trimmed) return '';
@@ -230,10 +226,6 @@ export function computeActiveKaraokeTokens(
   return active;
 }
 
-/**
- * Single `O(L)` pass over split code lines returning an `O(1)` lookup map from 1-based measure
- * number to its `[startLine, endLine, centerLine]` scroll target.
- */
 export function buildMeasureLineRangeMap(
   codeLines: readonly string[]
 ): Map<number, ActiveMeasureScrollTarget> {
@@ -274,9 +266,6 @@ export function buildMeasureLineRangeMap(
   return map;
 }
 
-/**
- * Scans editor code text to detect the exact 1-based [startLine, endLine] boundaries of `measure N { ... }`.
- */
 export function findMeasureLineRange(
   code: string,
   measureNumber: number
@@ -311,10 +300,6 @@ export function findMeasureLineRange(
   return { startLine, endLine };
 }
 
-/**
- * Computes the exact vertical center line and [startLine, endLine] span of the active measure
- * so the Monaco editor always keeps the currently playing measure centered in the viewport.
- */
 export function computeActiveMeasureScrollTarget(
   code: string,
   activeTokens: ActiveKaraokeToken[],
@@ -650,11 +635,9 @@ const CodeEditor = React.memo(function CodeEditor({
   const eventsRef = useRef(events);
   eventsRef.current = events;
 
-  // Imperative fill-bar refs keyed by spanKey (cleaned up on unmount/null)
   const pillFillRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const queryBufRef = useRef<KaraokeIndexedEvent[]>([]);
 
-  // Low-frequency state driven by PlayheadBus ONLY on token-span / measure / playing transitions
   const [busState, setBusState] = useState<{
     tokens: ActiveKaraokeToken[];
     spanSig: string;
@@ -674,7 +657,6 @@ const CodeEditor = React.memo(function CodeEditor({
   const codeLines = useMemo(() => code.replace(/\r\n?/g, '\n').split('\n'), [code]);
   const measureLineRanges = useMemo(() => buildMeasureLineRangeMap(codeLines), [codeLines]);
 
-  // Prop-driven fallback path (synchronous & deterministic when `playheadBus` is omitted)
   const propActiveTokens = useMemo(() => {
     if (playheadBus) return EMPTY_TOKENS;
     return computeActiveKaraokeTokens(events, playheadBeat, isPlaying);
@@ -687,7 +669,6 @@ const CodeEditor = React.memo(function CodeEditor({
       .join('|');
   }, [playheadBus, propActiveTokens]);
 
-  // High-frequency PlayheadBus subscription (gated by `isVisible` so hidden editor does 0 work)
   useEffect(() => {
     if (!playheadBus || !isVisible) {
       return;
@@ -738,7 +719,6 @@ const CodeEditor = React.memo(function CodeEditor({
       const nextMeasure =
         count > 0 ? Math.max(1, snap.measureNumber, firstMeasure) : 0;
 
-      // Fast path: same active token span, same measure, same playing state -> update pill fill bars imperatively (0 React renders!)
       if (
         playing === lastBusPlayingRef.current &&
         nextSpanSig === lastBusSigRef.current &&
@@ -762,7 +742,6 @@ const CodeEditor = React.memo(function CodeEditor({
         return;
       }
 
-      // Transition path: build ActiveKaraokeToken[] once per note/measure transition
       const tokens: ActiveKaraokeToken[] = [];
       const dedupe = new Set<string>();
       for (let i = 0; i < count; i++) {
@@ -824,7 +803,6 @@ const CodeEditor = React.memo(function CodeEditor({
     setEditorMountSeq((s) => s + 1);
   }, []);
 
-  // Effect 1: Surgical Core-Note Token Decorations ONLY (NO `playheadBeat` dependency!)
   useEffect(() => {
     const editor = editorRef.current;
     const monaco = monacoRef.current;
@@ -911,7 +889,6 @@ const CodeEditor = React.memo(function CodeEditor({
     }
   }, [activeSpanSignature, codeLines, isPlayingEffective, editorMountSeq]);
 
-  // Effect 2: Measure Auto-Scroll ONLY (fires at most once per integer measure transition; O(1) lookup)
   useEffect(() => {
     const editor = editorRef.current;
     if (!editor || !isPlayingEffective || targetMeasure <= 0) return;

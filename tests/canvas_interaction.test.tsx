@@ -4,7 +4,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import WebGPUCanvas from '../src/components/WebGPUCanvas';
 import * as PIXI from 'pixi.js';
 
-// Mock PIXI to capture event listener attachments
 const mockOn = vi.fn();
 const mockRoundRect = vi.fn().mockReturnThis();
 const mockFill = vi.fn().mockReturnThis();
@@ -42,10 +41,8 @@ describe('TDB-518: Canvas Interaction & Topological Mutation', () => {
     
     render(<WebGPUCanvas events={mockEvents} onMutation={vi.fn()} />);
 
-    // Defer to macro-task queue to allow PIXI async init to resolve
     await new Promise(resolve => setTimeout(resolve, 0));
 
-    // Verify pointer events were mapped to the object
     expect(mockOn).toHaveBeenCalledWith('pointerdown', expect.any(Function));
     expect(mockOn).toHaveBeenCalledWith('globalpointermove', expect.any(Function));
     expect(mockOn).toHaveBeenCalledWith('pointerup', expect.any(Function));

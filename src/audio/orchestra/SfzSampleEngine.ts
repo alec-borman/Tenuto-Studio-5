@@ -1,15 +1,3 @@
-/**
- * src/audio/orchestra/SfzSampleEngine.ts
- * Zero-allocation Struct-of-Arrays (SoA) SFZ-subset sample engine with direct
- * Int16Array * (1/32768) 4-point Hermite / linear interpolation, equal-power
- * cos/sin CC1 dynamic crossfading (smoothed CC1 [V-02]), zero-click crossfaded
- * loop wraparound [V-03/V-04], keyswitches, per-region round-robin [V-06],
- * exclusive choke groups & release triggers [V-07], progressive notesToLoad
- * fetcher with conditional pre-skip trim [V-09], and offline procedural Int16
- * orchestral zone synthesis.
- *
- * ZERO `const enum` declarations [V-01]. ZERO heap allocations on hot paths [MGC-03].
- */
 
 import type { CompiledScore, TrackDefinition } from '../../parser/DocumentParser';
 import {
@@ -34,7 +22,6 @@ import {
 
 const INV_INT16 = 1 / 32768;
 export const SFZ_INV_INT16 = INV_INT16; // 0.000030517578125
-/** Default engine-side pinned Int16 zone budget (96 MiB fits a full 15-track symphony without eviction thrashing). */
 export const DEFAULT_SFZ_MAX_ZONE_BYTES = 96 * 1024 * 1024;
 const HALF_PI = Math.PI * 0.5;
 const MAX_INSTRUMENTS = 64;
@@ -97,7 +84,6 @@ export interface SfzVoicePoolSoA {
   offModeFast: Uint8Array;
   isReleaseTrigger: Uint8Array;
 
-  // Sample playback kinematics (Float64 playhead prevents drift on long sustains)
   playhead: Float64Array;
   basePhaseStep: Float64Array;
   pitchModRatio: Float64Array;
@@ -110,7 +96,6 @@ export interface SfzVoicePoolSoA {
   loopXfadePower: Uint8Array;
   isStereo: Uint8Array;
 
-  // Amplitude envelope
   ampegStage: Uint8Array;
   ampegLevel: Float32Array;
   ampegStageLeft: Int32Array;
@@ -122,7 +107,6 @@ export interface SfzVoicePoolSoA {
   chokeStep: Float32Array;
   holdSamples: Int32Array;
 
-  // Gain, pan & CC1 crossfade bounds
   baseGain: Float32Array;
   panL: Float32Array;
   panR: Float32Array;
@@ -131,16 +115,13 @@ export interface SfzVoicePoolSoA {
   xfoutLoCc1: Float32Array;
   xfoutHiCc1: Float32Array;
   xfCurvePower: Uint8Array;
-  /** Smoothed CC1 value [0..127] — evaluated through cos/sin AFTER smoothing [V-02]. */
   smoothedCc1: Float32Array;
 
-  // Pre-sized reference slots (never resized during renderBlock)
   pcmLeft: Array<Int16Array | null>;
   pcmRight: Array<Int16Array | null>;
 }
 
 export interface SfzNoteOnOptions {
-  /** Sample start offset in seconds (legato transient bypass from PerformanceArticulationEngine). */
   sampleOffset?: number;
   /** Pitch shift in cents (detune / RR micro-humanization). */
   pitchShiftCents?: number;
@@ -183,13 +164,11 @@ export type SfzZoneEvictedListener = (
 
 export interface SfzSampleEngineOptions {
   sampleRate?: number;
-  /** Default 128; OrchestralEngineCore passes `totalSlots * 4` (448/576) [V-11]. */
   maxVoices?: number;
   interpolation?: 'hermite' | 'linear';
   loopXfadeMode?: 'power' | 'linear';
   /** Maximum pinned Int16 zone bytes inside engine (default 96 MiB [MGC-09]). */
   maxZoneBytes?: number;
-  /** Optional listener invoked whenever an evicted region sample is nulled out. */
   onZoneEvicted?: SfzZoneEvictedListener;
 }
 
@@ -199,17 +178,12 @@ interface RegisteredInstrument {
   manifest: SfzInstrumentManifest;
   swLo: number;
   swHi: number;
-  /** Zero-alloc bitmask (1 = MIDI note matches at least one region's sw_last [B2]). */
   swValidMask: Uint8Array;
   regionIdToIndex: Map<string, number>;
   regionCacheKeys: string[];
   regionSamples: Array<CompactInt16Sample | null>;
 }
 
-/**
- * Equal-power cos/sin (or linear) CC1 crossfade gain evaluator.
- * Uses half-open step boundaries when lo === hi so adjacent layers never double-sum [V-02].
- */
 export function computeCc1CrossfadeGain(
   cc1: number,
   xfinLo: number,
@@ -241,16 +215,12 @@ export function computeCc1CrossfadeGain(
       gOut = isPowerCurve ? Math.cos(v * HALF_PI) : 1.0 - v;
     }
   } else if (xfoutLo < 127 && c >= xfoutLo) {
-    // Half-open [V-02]: avoids +3.01 dB double-hit when xfinLo === xfoutLo === c
     gOut = 0.0;
   }
 
   return gIn * gOut;
 }
 
-/**
- * Safari-safe decodeAudioData wrapper with buffer copy & callback-form support [SE-09].
- */
 function decodeAudioDataSafe(ctx: BaseAudioContext, buf: ArrayBuffer): Promise<AudioBuffer> {
   const copy = buf.slice(0);
   return new Promise((resolve, reject) => {
@@ -347,10 +317,6 @@ function classifyFamily(instrumentId: string): SfzInstrumentFamily {
   return 'keyboard';
 }
 
-/**
- * Generates physically plausible, loop-seamless, phase-aligned multi-layer orchestral
- * Int16 PCM completely offline (zero network, deterministic LCG PRNG).
- */
 export function synthesizeProceduralZone(
   manifest: SfzInstrumentManifest,
   region: SfzRegion
@@ -378,7 +344,6 @@ export function synthesizeProceduralZone(
   if (isRelease) {
     totalFrames = Math.max(512, Math.round(0.14 * sr));
   } else if (isLooped) {
-    // Pitch-period-locked loop: exact integer cycles for zero-click wraparound
     const attackFrames = Math.max(2048, Math.round(0.055 * sr));
     const loopCycles = Math.max(16, Math.round((0.65 * sr) / periodSamples));
     const loopFrames = Math.max(2048, Math.round(loopCycles * periodSamples));
@@ -389,7 +354,6 @@ export function synthesizeProceduralZone(
     const durSec = family === 'harp' ? 1.1 : family === 'percussion' ? 0.9 : isPizz ? 0.55 : 0.35;
     totalFrames = Math.max(2048, Math.round(durSec * sr));
   } else {
-    // Piano / keyboard unlooped decay
     totalFrames = Math.max(4096, Math.round(1.35 * sr));
   }
 
@@ -404,7 +368,6 @@ export function synthesizeProceduralZone(
     return (rng >>> 0) / 4294967296 - 0.5;
   };
 
-  // Determine harmonic spectrum
   const nyquist = sr * 0.45;
   const maxHarmonics = Math.min(20, Math.max(3, Math.floor(nyquist / Math.max(20, f0))));
   const harmAmps = new Float32Array(maxHarmonics + 1);
@@ -418,7 +381,6 @@ export function synthesizeProceduralZone(
     if (family === 'strings') {
       const slope = 1.85 - dynLevel * 0.7;
       a = 1 / Math.pow(h, slope);
-      // Fixed-Hz wood body P1 (~460 Hz) & bridge hill (~2400 Hz)
       const bodyBoost = 1 + 0.45 * Math.exp(-Math.pow((fh - 460) / 180, 2)) + 0.35 * Math.exp(-Math.pow((fh - 2400) / 600, 2));
       a *= bodyBoost;
     } else if (family === 'brass') {
@@ -435,7 +397,6 @@ export function synthesizeProceduralZone(
         const f2 = id.includes('bassoon') ? 1150 : 2950;
         a = (1 / Math.pow(h, 1.35)) * (1 + 0.9 * Math.exp(-Math.pow((fh - f1) / 300, 2)) + 0.7 * Math.exp(-Math.pow((fh - f2) / 550, 2)));
       } else {
-        // Flute: pure fundamental + soft 2nd/3rd
         a = 1 / Math.pow(h, 2.2 - dynLevel * 0.5);
       }
     } else if (family === 'choir') {
@@ -445,11 +406,9 @@ export function synthesizeProceduralZone(
     } else if (family === 'harp') {
       a = 1 / Math.pow(h, 1.75 - dynLevel * 0.35);
     } else {
-      // Piano / keyboard
       a = 1 / Math.pow(h, 1.5 - dynLevel * 0.35);
     }
     harmAmps[h] = a;
-    // Keep phases coherent across dynamic layers (phase-aligned!) and only perturb slightly for RR > 1
     harmPhases[h] = rrPhaseSpread * (h % 3 === 0 ? 0.6 : -0.4);
     ampNorm += a;
   }
@@ -460,7 +419,6 @@ export function synthesizeProceduralZone(
   const lockedOmega = (2 * Math.PI) / exactLoopPeriod;
   const omega = isLooped ? lockedOmega : twoPiF0OverSr;
 
-  // Percussion membrane ratios for timpani
   const timpRatios = [1.0, 1.504, 1.997, 2.44];
   const timpAmps = [0.55, 0.24, 0.14, 0.07];
   const isTimpani = manifest.instrumentId.toLowerCase().includes('timpani');
@@ -472,7 +430,6 @@ export function synthesizeProceduralZone(
     let sig = 0;
 
     if (isRelease) {
-      // Soft damper thump / key-off release noise
       const env = Math.exp(-t * 28) * Math.min(1, t / 0.004);
       const rawN = nextRand();
       noiseLp = noiseLp * 0.86 + rawN * 0.14;
@@ -485,7 +442,6 @@ export function synthesizeProceduralZone(
       }
       sig *= env * 0.85;
     } else {
-      // Harmonic additive sum
       for (let h = 1; h <= maxHarmonics; h++) {
         let hDecay = 1.0;
         if (!isLooped) {
@@ -496,13 +452,11 @@ export function synthesizeProceduralZone(
       }
       sig *= invNorm;
 
-      // Brass nonlinear harmonic enrichment at loud dynamics
       if (family === 'brass' && dynLevel > 0.5) {
         const drive = 1.0 + (dynLevel - 0.5) * 2.4;
         sig = fastTanh(sig * drive) / Math.max(1.0, drive * 0.72);
       }
 
-      // Transient noise burst (bow rosin / flute chiff / mallet) strictly in attack [0..35 ms]
       if (t < 0.038) {
         const nEnv = Math.sin((Math.PI * t) / 0.038) * (0.04 + 0.06 * dynLevel);
         const rawN = nextRand();
@@ -510,31 +464,26 @@ export function synthesizeProceduralZone(
         sig += (rawN - noiseLp) * nEnv;
       }
 
-      // Attack fade-in (12 ms bowed/blown, 2 ms plucked/struck)
       const atkSec = isPizz || family === 'harp' || family === 'keyboard' ? 0.0025 : 0.014;
       if (t < atkSec) {
         sig *= t / atkSec;
       }
 
-      // Tremolo modulation if sw_last === 27
       if (isTrem) {
         sig *= 0.78 + 0.22 * Math.sin(2 * Math.PI * 10.5 * t);
       }
 
-      // Smooth fade-out at buffer end for non-looped zones
       if (!isLooped && i > totalFrames - 256) {
         sig *= (totalFrames - i) / 256;
       }
     }
 
-    // Quantize to Int16 with symmetric scaling
     let vL = sig;
     if (vL > 0.99) vL = 0.99;
     else if (vL < -0.99) vL = -0.99;
     left[i] = Math.round(vL * 32767);
 
     if (right) {
-      // Subtle stereo decorrelation for stereo sections without breaking phase alignment
       const vR = isLooped ? vL * 0.992 : vL * 0.985 + noiseLp * 0.015;
       const clampedR = vR > 0.99 ? 0.99 : vR < -0.99 ? -0.99 : vR;
       right[i] = Math.round(clampedR * 32767);
@@ -556,10 +505,6 @@ export function synthesizeProceduralZone(
   };
 }
 
-/**
- * Built-in manifest factory producing valid sparse 3-semitone multi-layer
- * orchestral `SfzInstrumentManifest` instances (pp/mf/ff CC1 crossfaded + 2x RR + keyswitches).
- */
 export function createBuiltinOrchestraManifest(
   instrumentId: string,
   sampleRate: number = 48000
@@ -569,7 +514,6 @@ export function createBuiltinOrchestraManifest(
   const isEnsemble = isEnsembleSectionTrack(instrumentId, instrumentId, instrumentId);
   const loopMode = isSustaining ? 'loop_continuous' : 'no_loop';
 
-  // Instrument-appropriate sparse 3-semitone zone centers
   let lowMidi = 36;
   let highMidi = 96;
   const lower = instrumentId.toLowerCase();
@@ -773,25 +717,20 @@ export class SfzSampleEngine {
   private readonly maxZoneBytes: number;
   private forceLinearInterp = false;
 
-  // Pre-allocated Float64 scratch so zero Float64 values cross JS call boundaries (0 HeapNumber GC [B5])
   private readonly kernelParams = new Float64Array(16);
 
-  // Eviction listeners [B1]
   private onZoneEvicted?: SfzZoneEvictedListener;
   private onZoneEvictByIndex?: (instIdx: number, regionIdx: number) => void;
 
-  // Dense integer-indexed instrument registry (eliminates string/Map churn in hot paths [MGC-03])
   private instruments: Array<RegisteredInstrument | null> = new Array(MAX_INSTRUMENTS).fill(null);
   private instrumentIndexById = new Map<string, number>();
   private nextInstrumentIdx = 0;
 
-  // Zero-alloc RR & keyswitch tables [MGC-03]
   private readonly rrCounters = new Uint16Array(MAX_INSTRUMENTS * 128);
   private readonly activeKeyswitches = new Int16Array(MAX_INSTRUMENTS).fill(-1);
   private readonly matchedRegionScratch = new Int32Array(MAX_MATCHED_REGIONS);
   private readonly tempVoiceIdScratch = new Int32Array(MAX_MATCHED_REGIONS);
 
-  // Zone RAM tracking & eviction mapping [MGC-09]
   private cacheKeyToZoneRef = new Map<string, { instIdx: number; regionIdx: number }>();
   private zoneLru = new Map<string, { instIdx: number; regionIdx: number; byteLength: number }>();
   private loadedZoneBytes = 0;
@@ -818,7 +757,6 @@ export class SfzSampleEngine {
     );
     this.onZoneEvicted = options.onZoneEvicted;
 
-    // Sync cache evictions so engine never dual-pins evicted L1 samples [MGC-09]
     this.cache.setOnEvict((key) => {
       this.handleCacheEvict(key);
     });
@@ -918,7 +856,6 @@ export class SfzSampleEngine {
       this.instrumentIndexById.set(manifest.instrumentId, instIdx);
     }
 
-    // Derive fallback sw_lokey / sw_hikey and swValidMask from region definitions [V-14, B2]
     let swLo = manifest.sw_lokey ?? 128;
     let swHi = manifest.sw_hikey ?? -1;
     const swValidMask = new Uint8Array(128);
@@ -977,9 +914,6 @@ export class SfzSampleEngine {
     return this.instruments[idx]?.manifest;
   }
 
-  /**
-   * Seam contract for AudioWorklet `TenutoProcessor` / `OrchestralEngineCore` (zero DOM/OPFS).
-   */
   public registerZoneDirect(
     instrumentId: string,
     regionId: string,
@@ -994,9 +928,6 @@ export class SfzSampleEngine {
     this.attachSampleToRegion(inst, regionIdx, sample);
   }
 
-  /**
-   * Frees pinned zone references for one instrument or all instruments (used on ORCHESTRA_RESET [MGC-09]).
-   */
   public clearInstrumentZones(instrumentId?: string): void {
     const targetIdx = instrumentId !== undefined ? this.instrumentIndexById.get(instrumentId) : undefined;
     for (let idx = 0; idx < this.nextInstrumentIdx; idx++) {
@@ -1020,9 +951,6 @@ export class SfzSampleEngine {
     }
   }
 
-  /**
-   * Prunes loaded zones to only keys in `keepKeys`, skipping PCM currently referenced by active voices.
-   */
   public pruneZonesToSet(keepKeys: ReadonlySet<string>): number {
     let freed = 0;
     for (const [key, entry] of this.zoneLru.entries()) {
@@ -1077,9 +1005,6 @@ export class SfzSampleEngine {
     return this.activeKeyswitches[idx];
   }
 
-  /**
-   * Extracts score-scoped MIDI pitches (including ±1 RR neighbors and ±2 ensemble desks [V-12]).
-   */
   public extractNotesToLoad(score: CompiledScore): Map<string, Set<number>> {
     const defsById = new Map<string, TrackDefinition>();
     for (const d of score.defs) {
@@ -1107,10 +1032,8 @@ export class SfzSampleEngine {
 
       const clamped = Math.max(21, Math.min(108, Math.round(ev.pitch.midi || 60)));
       set.add(clamped);
-      // Include ±1 solo RR neighbor keys [V-12]
       if (clamped > 21) set.add(clamped - 1);
       if (clamped < 108) set.add(clamped + 1);
-      // Include ±2 ensemble desk neighbor keys [V-12]
       if (isEnsembleSectionTrack(ev.trackId, def?.name, sfInst)) {
         if (clamped >= 23) set.add(clamped - 2);
         if (clamped <= 106) set.add(clamped + 2);
@@ -1125,10 +1048,6 @@ export class SfzSampleEngine {
     return notesByInstrument;
   }
 
-  /**
-   * Progressively loads ONLY zones intersecting `notesToLoad` (cache -> network -> procedural fallback).
-   * Accepts either an `instrumentId` string or an `SfzInstrumentManifest` [V-12].
-   */
   public async loadInstrumentZones(
     instrumentIdOrManifest: string | SfzInstrumentManifest,
     notesToLoad?: ReadonlySet<number>,
@@ -1208,7 +1127,6 @@ export class SfzSampleEngine {
         const region = manifest.regions[regionIdx];
         const cacheKey = inst.regionCacheKeys[regionIdx];
 
-        // Step A: Cache lookup (L1 RAM -> OPFS/CacheStorage/IDB)
         let sample = await this.cache.get(cacheKey, region.sha256 || undefined);
         if (sample) {
           this.attachSampleToRegion(inst, regionIdx, sample);
@@ -1218,7 +1136,6 @@ export class SfzSampleEngine {
           continue;
         }
 
-        // Step B: Decide whether network fetch is permitted [SE-09, V-12]
         const fullUrl = options.baseUrl
           ? `${options.baseUrl.replace(/\/+$/, '')}/${region.sample.replace(/^\/+/, '')}`
           : '';
@@ -1246,7 +1163,6 @@ export class SfzSampleEngine {
           }
         }
 
-        // Step C: Zero-network procedural orchestral Int16 fallback
         sample = synthesizeProceduralZone(manifest, region);
         await this.cache.put(cacheKey, sample, region.sha256);
         this.attachSampleToRegion(inst, regionIdx, sample);
@@ -1266,11 +1182,6 @@ export class SfzSampleEngine {
     return emit(true);
   }
 
-  /**
-   * Zero-allocation `noteOnInto`: triggers matching attack regions (or updates keyswitch)
-   * and writes spawned packed voice handles into `outVoiceIds[outOffset..]`.
-   * Returns count of spawned voice handles.
-   */
   public noteOnInto(
     instrumentId: string,
     midiNote: number,
@@ -1287,7 +1198,6 @@ export class SfzSampleEngine {
     const note = midiNote < 0 ? 0 : midiNote > 127 ? 127 : Math.round(midiNote);
     const vel = velocity < 0 ? 0 : velocity > 127 ? 127 : Math.round(velocity);
 
-    // Keyswitch interception: only intercept when sw_lokey <= note <= sw_hikey AND note matches a region's sw_last [B2]
     if (
       inst.swLo >= 0 &&
       inst.swHi >= inst.swLo &&
@@ -1305,7 +1215,6 @@ export class SfzSampleEngine {
     const rrCounter = this.rrCounters[rrSlot];
     const forceRr = options?.forceRrStep;
 
-    // Match regions into pre-allocated scratch (zero allocation [MGC-03, V-06, V-14])
     let matchCount = 0;
     for (let i = 0; i < regions.length; i++) {
       const r = regions[i];
@@ -1314,7 +1223,6 @@ export class SfzSampleEngine {
       if (vel < r.lovel || vel > r.hivel) continue;
       if (r.sw_last !== undefined && activeSw >= 0 && r.sw_last !== activeSw) continue;
 
-      // Per-region RR evaluation [V-06]
       const seqLen = r.seq_length > 0 ? r.seq_length : 1;
       const stepIdx = forceRr !== undefined ? Math.max(0, Math.floor(forceRr) - 1) : rrCounter;
       const rrPos = (stepIdx % seqLen) + 1;
@@ -1328,7 +1236,6 @@ export class SfzSampleEngine {
 
     if (matchCount === 0) return 0;
 
-    // Increment RR counter once per noteOn so all dynamic layers share the same RR step
     this.rrCounters[rrSlot] = (rrCounter + 1) & 0xffff;
     const batchToken = ++this.batchCounter;
 
@@ -1342,7 +1249,6 @@ export class SfzSampleEngine {
       const sample = inst.regionSamples[regionIdx];
       if (!sample || sample.frameCount <= 0) continue;
 
-      // Apply exclusive choke groups before spawning [V-07]
       const rGroup = r.group !== undefined && r.group > 0 ? r.group : -1;
       if (rGroup > 0) {
         this.chokeGroupVoices(instIdx, rGroup, batchToken);
@@ -1368,10 +1274,6 @@ export class SfzSampleEngine {
     return written;
   }
 
-  /**
-   * Convenience wrapper returning an array of spawned voice handles.
-   * For zero-allocation audio threads, use `noteOnInto(...)`.
-   */
   public noteOn(
     instrumentId: string,
     midiNote: number,
@@ -1387,10 +1289,6 @@ export class SfzSampleEngine {
     return out;
   }
 
-  /**
-   * Releases voices matching `(instrumentId, midiNote)`, skipping `one_shot` [V-05],
-   * and spawns `trigger='release'` regions if at least one attack voice matched [V-07].
-   */
   public noteOff(instrumentId: string, midiNote: number, _releaseVelocity?: number): number[] {
     const instIdx = this.instrumentIndexById.get(instrumentId);
     if (instIdx === undefined) return [];
@@ -1406,7 +1304,6 @@ export class SfzSampleEngine {
       if (pool.instIdx[v] !== instIdx) continue;
       if (pool.midiNote[v] !== note) continue;
       if (pool.isReleaseTrigger[v] === 1) continue;
-      // V-05: one_shot ignores noteOff
       if (pool.loopMode[v] === LoopModeCode.OneShot) continue;
 
       matchedAttack = true;
@@ -1432,10 +1329,6 @@ export class SfzSampleEngine {
     return out;
   }
 
-  /**
-   * Zero-alloc per-voice release for `OrchestralEngineCore`, optionally returning spawned
-   * `trigger='release'` voice handles into `outReleaseIds` [V-05, V-07].
-   */
   public noteOffByVoiceIds(
     voiceIds: Int32Array,
     offset: number,
@@ -1478,9 +1371,6 @@ export class SfzSampleEngine {
     return 0;
   }
 
-  /**
-   * Immediately frees slots after a 5 ms steal fade completes (zero-alloc seam for OrchestralEngineCore).
-   */
   public forceFreeVoiceIds(voiceIds: Int32Array, offset: number, count: number): void {
     for (let i = 0; i < count; i++) {
       const slot = this.resolveSlotFromHandle(voiceIds[offset + i]);
@@ -1490,9 +1380,6 @@ export class SfzSampleEngine {
     }
   }
 
-  /**
-   * Runtime pitch modulation hook (zero-alloc O(1) via packed handle) for portamento / CC21 vibrato.
-   */
   public setVoicePitchRatio(voiceId: number, ratio: number): void {
     const slot = this.resolveSlotFromHandle(voiceId);
     if (slot < 0) return;
@@ -1511,12 +1398,6 @@ export class SfzSampleEngine {
     }
   }
 
-  /**
-   * Zero-allocation single-voice-group renderer for `OrchestralEngineCore`.
-   * Renders 1..4 CC1-crossfaded layers of a single logical voice into `outL/outR[0..numFrames-1]`
-   * (omits CC11 so `OrchestralDynamicsDsp` owns expression `E(t)` [P-08]).
-   * Returns `true` if at least one voice in the group remains active.
-   */
   public renderVoiceGroupInto(
     voiceIds: Int32Array,
     offset: number,
@@ -1551,11 +1432,6 @@ export class SfzSampleEngine {
     return anyAlive;
   }
 
-  /**
-   * Zero-allocation standalone audio block renderer.
-   * Accumulates into `outLeft/outRight[0..numFrames-1]`.
-   * Standalone CC11 curve: `cc11 <= 0 ? 0 : (cc11 / 127)^2` (default 127 -> 1.0) [P-08].
-   */
   public renderBlock(
     outLeft: Float32Array,
     outRight: Float32Array,
@@ -1599,8 +1475,6 @@ export class SfzSampleEngine {
     return rendered;
   }
 
-  // --- Internal zero-alloc, zero-HeapNumber voice rendering kernels [B5] ---
-
   private renderSingleVoiceInto(
     v: number,
     outL: Float32Array,
@@ -1627,7 +1501,6 @@ export class SfzSampleEngine {
     const stepInc = baseStep * pitchRatioInc;
     const playhead = pool.playhead[v];
 
-    // 1. Block-rate CC1 smoothing & equal-power crossfade evaluation [V-02, B5]
     const xfinLo = pool.xfinLoCc1[v];
     const xfinHi = pool.xfinHiCc1[v];
     const xfoutLo = pool.xfoutLoCc1[v];
@@ -1650,7 +1523,6 @@ export class SfzSampleEngine {
           ? cc1GainStart
           : computeCc1CrossfadeGain(cc1Last, xfinLo, xfinHi, xfoutLo, xfoutHi, xfCurvePower);
 
-      // 2. O(1) silent-layer fast skip (cuts 3-layer sustaining CPU by 2-3x while preserving phase lock [B5])
       if (baseGain <= 1e-7 || (cc1GainStart < 1e-4 && cc1GainEnd < 1e-4)) {
         let trulySilent = true;
         if (baseGain > 1e-7 && Math.abs(cc1Last - cc1First) > 10) {
@@ -1695,7 +1567,6 @@ export class SfzSampleEngine {
     const totalAdvance = numFrames * step0 + stepInc * (numFrames * (numFrames - 1) * 0.5);
     const endPlayhead = playhead + totalAdvance;
 
-    // 3. Fast interior Sustain path: zero envelope branches, zero bounds checks, zero function calls [B5]
     if (stage === STAGE_SUSTAIN && step0 >= 0 && stepEnd >= 0) {
       const marginLo = useLinear ? 0 : 1;
       const marginHi = useLinear ? 1 : 2;
@@ -1751,7 +1622,6 @@ export class SfzSampleEngine {
       }
     }
 
-    // 4. General / envelope / edge / loop-crossfade paths (flat loops, zero nested calls [B5])
     k[KP_PLAYHEAD] = playhead;
     k[KP_STEP] = step0;
     k[KP_STEP_INC] = stepInc;
@@ -2331,9 +2201,6 @@ export class SfzSampleEngine {
     return true;
   }
 
-  /**
-   * Dedicated zero-click pre-loop crossfade renderer (isolated from main loop to preserve V8 inlining [V-04, B5]).
-   */
   private renderLoopXfade(
     v: number,
     pcmL: Int16Array,
@@ -2564,8 +2431,6 @@ export class SfzSampleEngine {
     return true;
   }
 
-  // --- Internal voice lifecycle helpers ---
-
   private resolveSlotFromHandle(handle: number): number {
     if (handle <= 0) return -1;
     const slot = handle & HANDLE_SLOT_MASK;
@@ -2579,12 +2444,10 @@ export class SfzSampleEngine {
     const pool = this.pool;
     const cap = pool.capacity;
 
-    // 1. Free slot
     for (let v = 0; v < cap; v++) {
       if (pool.active[v] === VoiceActiveState.Free) return v;
     }
 
-    // 2. Steal oldest FastChoke / Releasing voice with lowest level
     let bestSlot = 0;
     let bestScore = Infinity;
     for (let v = 0; v < cap; v++) {
@@ -2722,7 +2585,6 @@ export class SfzSampleEngine {
     pool.offModeFast[slot] = region.off_mode === 'normal' ? 0 : 1;
     pool.isReleaseTrigger[slot] = region.trigger === 'release' ? 1 : 0;
 
-    // Loop points (prefer sample's post-trim/rescaled bounds when valid, else region's)
     const frameCount = sample.frameCount;
     const lMode = region.trigger === 'release' ? LoopModeCode.NoLoop : loopModeToCode(region.loop_mode);
     const wantsLoop = lMode === LoopModeCode.LoopContinuous || lMode === LoopModeCode.LoopSustain;
@@ -2740,13 +2602,11 @@ export class SfzSampleEngine {
     const desiredXf = region.loop_crossfade_samples ?? 1024;
     const xfLen = loopActive ? Math.max(0, Math.min(desiredXf, Math.floor(loopLen / 4), ls)) : 0;
 
-    // Start frame clamp [V-08]
     const extraOffsetFrames = options?.sampleOffset ? Math.round(options.sampleOffset * sample.sampleRate) : 0;
     const rawStart = Math.max(0, Math.floor(region.offset) + extraOffsetFrames);
     const maxStart = loopActive ? Math.max(0, le - 1) : Math.max(0, frameCount - 64);
     const startFrame = Math.min(rawStart, maxStart);
 
-    // Pitch kinematics including options.pitchShiftCents [V-08]
     const totalSemitones =
       midiNote -
       region.pitch_keycenter +
@@ -2771,7 +2631,6 @@ export class SfzSampleEngine {
           : 0;
     pool.isStereo[slot] = sample.channels === 2 && sample.right !== null ? 1 : 0;
 
-    // Amplitude envelope [V-08]
     const velNorm = velocity / 127;
     let effAttack = Math.max(0, region.ampeg_attack + velNorm * region.ampeg_vel2attack);
     if (startFrame > 0 && effAttack < 0.002) {
@@ -2812,7 +2671,6 @@ export class SfzSampleEngine {
       pool.ampegStageLeft[slot] = attackSamples;
     }
 
-    // Gain & pan [V-08]
     const vt = Math.max(0, Math.min(100, region.amp_veltrack ?? 100)) / 100;
     const velGain = (1 - vt) + vt * velNorm * velNorm;
     const volLinear = Math.pow(10, region.volume / 20);
@@ -2821,17 +2679,14 @@ export class SfzSampleEngine {
     const rawPan = region.pan / 100 + (options?.panOffset ?? 0);
     const panNorm = rawPan < -1 ? -1 : rawPan > 1 ? 1 : rawPan;
     if (pool.isStereo[slot] === 1) {
-      // Stereo balance pan (0 dB at center [V-08])
       pool.panL[slot] = panNorm >= 0 ? Math.cos(panNorm * HALF_PI) : 1.0;
       pool.panR[slot] = panNorm <= 0 ? Math.cos(-panNorm * HALF_PI) : 1.0;
     } else {
-      // Mono constant-power pan
       const angle = (panNorm + 1) * (Math.PI * 0.25);
       pool.panL[slot] = Math.cos(angle);
       pool.panR[slot] = Math.sin(angle);
     }
 
-    // CC1 crossfade bounds + initialized smoothedCc1 [V-02]
     pool.xfinLoCc1[slot] = region.xfin_locc1;
     pool.xfinHiCc1[slot] = region.xfin_hicc1;
     pool.xfoutLoCc1[slot] = region.xfout_locc1;
@@ -2862,7 +2717,6 @@ export class SfzSampleEngine {
       this.zoneLru.delete(key);
     }
 
-    // Enforce engine-side bounded zone RAM ceiling [MGC-09]
     if (sample.byteLength <= this.maxZoneBytes) {
       while (this.loadedZoneBytes + sample.byteLength > this.maxZoneBytes && this.zoneLru.size > 0) {
         let evicted = false;
@@ -2982,7 +2836,6 @@ export class SfzSampleEngine {
       channels.push(decoded.getChannelData(c));
     }
 
-    // Conditional pre-skip detection + sample-rate loop rescaling [V-09]
     const srcRate = region.sampleRate > 0 ? region.sampleRate : decoded.sampleRate;
     const rateRatio = decoded.sampleRate / srcRate;
     const expectedPost = region.frameCount ? Math.round(region.frameCount * rateRatio) : -1;

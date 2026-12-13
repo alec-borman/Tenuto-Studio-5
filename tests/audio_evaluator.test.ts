@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AudioContextManager } from '../src/audio/AudioContextManager';
 
-// Mock Web Audio API for deterministic JSDOM testing
 const mockAudioWorkletAddModule = vi.fn().mockResolvedValue(undefined);
 const mockPostMessage = vi.fn();
 

@@ -36,10 +36,6 @@ export const ABLETON_AUDIO_FX_NAMES = [
 
 export type AbletonAudioFxType = (typeof ABLETON_AUDIO_FX_NAMES)[number];
 
-/**
- * 20-Band Logarithmically Spaced Formant Filterbank Center Frequencies (Hz)
- * spanning 90 Hz (chest fundamental resonance) to 9600 Hz (fricative sibilance).
- */
 export const VOCODER_20_BAND_CENTERS_HZ: readonly number[] = [
   90, 115, 148, 190, 245, 315, 405, 520, 670, 860,
   1100, 1420, 1820, 2340, 3000, 3850, 4950, 6350, 8150, 9600,
@@ -57,9 +53,7 @@ export interface FxSliceContext {
   lyric?: string;
   carrierFreqHz?: number;
   tempoBpm?: number;
-  /** Optional persistent per-bus/per-track DSP state map surviving across streaming chunks. */
   fxStateStore?: Map<string, unknown>;
-  /** Namespace prefix for fxStateStore keys (e.g. trackId or 'bus://hall_late_fdn'). */
   stateKeyPrefix?: string;
   /** Optional SATB voice part for Singer's Formant Cluster (2.4-3.4 kHz). */
   satbPart?: SatbVoicePart;
@@ -75,10 +69,6 @@ function dbToLinear(db: number): number {
   return Math.pow(10, db / 20);
 }
 
-/**
- * C1-continuous Pade rational tanh approximation: < 0.05% error for |x| <= 1,
- * monotonically bounded to [-1, 1], and ~10x faster than Math.tanh in tight DSP loops.
- */
 function fastTanh(x: number): number {
   if (x <= -3) return -1;
   if (x >= 3) return 1;
@@ -87,10 +77,6 @@ function fastTanh(x: number): number {
 }
 
 export class AbletonAudioFxEngine {
-  /**
-   * Returns true if the given FX identifier matches one of the 18 Ableton Audio Effects
-   * (or common aliases like 'ott', 'eq8', 'filter', 'comp', 'glue').
-   */
   public static isSupportedFx(fxType: string): boolean {
     const norm = (fxType || '').trim().toLowerCase();
     if (!norm) return false;
@@ -141,9 +127,6 @@ export class AbletonAudioFxEngine {
     );
   }
 
-  /**
-   * Normalizes an FX device name into its canonical Audio Effect identifier.
-   */
   public static normalizeFxType(fxType: string): string {
     const norm = (fxType || '').trim().toLowerCase();
     if (norm === 'ott') return 'multiband_dynamics';
@@ -162,10 +145,6 @@ export class AbletonAudioFxEngine {
     return norm;
   }
 
-  /**
-   * Resolves the ordered FX chain for a given track definition and note event,
-   * combining track-level `fxChain` / `fx` with note-level `.fx(...)` modifiers.
-   */
   public static resolveActiveFxChain(
     def?: TrackDefinition,
     event?: AtomicEvent
@@ -209,10 +188,6 @@ export class AbletonAudioFxEngine {
     return chain;
   }
 
-  /**
-   * Computes real-time voice parameter modulations (gain, stereo pan, pitch shift,
-   * filter cutoff, and reverb send) induced by the active Ableton FX chain.
-   */
   public static computeRealtimeChainModulation(
     fxChain: FXChainItem[],
     base: FxModulationState,
@@ -358,12 +333,6 @@ export class AbletonAudioFxEngine {
     };
   }
 
-  /**
-   * 20-Band Formant Talking Vocoder:
-   * Decomposes the lyric via PhonemeEngine into onset consonant, primary/secondary Klatt vowels
-   * (F1, F2, F3), and coda consonant, evaluates the 20-band formant filterbank transfer envelope,
-   * and imprints vocal articulation + consonant sibilance onto the stereo carrier slice.
-   */
   public static applyTalkingVocoderToSlice(
     left: Float32Array,
     right: Float32Array,
@@ -384,7 +353,6 @@ export class AbletonAudioFxEngine {
     const formantShiftSt = clamp(Number(params.formant_shift ?? params.formant ?? 0), -12, 12);
     const formantRatio = Math.pow(2, formantShiftSt / 12);
 
-    // 4th parallel SATB Singer's Formant resonator (single authoritative soprano taper inside PhonemeEngine [M-08])
     const satbPartRaw = String(params.satb_part ?? context?.satbPart ?? '').trim().toLowerCase();
     const hasSatbPart = satbPartRaw.length > 0;
     const sfAmount = clamp(
@@ -418,7 +386,6 @@ export class AbletonAudioFxEngine {
         ? sfAmount * clamp((sfGainDb / 10.0) * 1.15, 0.25, 1.45) * depth
         : 0;
 
-    // Post-tract 1-pole LP raised to >= 6200 Hz (computed once outside loop) to preserve 2.4-3.4 kHz Singer's Formant
     const tractCutoffHz = Math.max(
       6200,
       Number(params.tract_lp_hz ?? (sfAmount > 1e-4 ? 7200 : 6200))
@@ -429,8 +396,6 @@ export class AbletonAudioFxEngine {
     const onsetSec = Math.min(durSec * 0.25, phoneme.onsetDurationSec);
     const codaSec = Math.min(durSec * 0.25, phoneme.codaDurationSec);
 
-    // 3 parallel resonant biquad-like state-variable bandpass filters tracking F1, F2, F3
-    // plus optional 4th parallel SVF resonator for the SATB Singer's Formant Cluster (2.4-3.4 kHz)
     let bp1L = 0;
     let lp1L = 0;
     let bp2L = 0;
@@ -477,7 +442,6 @@ export class AbletonAudioFxEngine {
 
       if ((i & 63) === 0) {
         const normT = len > 1 ? i / (len - 1) : 0;
-        // Interpolate primary -> secondary vowel for diphthongs ("doin'", "right", "now", "make")
         const diphthongMorph = phoneme.secondaryVowel
           ? clamp((normT - 0.2) / 0.65, 0, 1)
           : 0;
@@ -486,7 +450,6 @@ export class AbletonAudioFxEngine {
         const f2 = (v1.f2 + (v2.f2 - v1.f2) * diphthongMorph) * formantRatio;
         const f3 = (v1.f3 + (v2.f3 - v1.f3) * diphthongMorph) * formantRatio;
 
-        // Compute 20-band spectral energy normalization near F1, F2, F3
         let bandGain1 = 0;
         let bandGain2 = 0;
         let bandGain3 = 0;
@@ -504,7 +467,6 @@ export class AbletonAudioFxEngine {
         w2 = clamp((0.65 + 0.3 * bandGain2) * depth, 0.2, 2.4);
         w3 = clamp((0.35 + 0.2 * bandGain3) * depth, 0.1, 1.6);
 
-        // Chamberlin SVF bandpass coefficients for F1, F2, F3 & optional 4th Singer's Formant
         f1Coeff = clamp(2 * Math.sin((Math.PI * clamp(f1, 120, 1200)) / sampleRate), 0.01, 0.75);
         f2Coeff = clamp(2 * Math.sin((Math.PI * clamp(f2, 500, 4200)) / sampleRate), 0.02, 0.85);
         f3Coeff = clamp(2 * Math.sin((Math.PI * clamp(f3, 1400, 7500)) / sampleRate), 0.04, 0.9);
@@ -518,7 +480,6 @@ export class AbletonAudioFxEngine {
       const dryR = right[idx];
       const absPeak = Math.max(Math.abs(dryL), Math.abs(dryR));
 
-      // Linear polyphonic carrier into unity-gain qDamp-normalized formant resonators (zero intermodulation buzz)
       const hp1L = qDamp1 * dryL - lp1L - qDamp1 * bp1L;
       bp1L += f1Coeff * hp1L;
       lp1L += f1Coeff * bp1L;
@@ -553,7 +514,6 @@ export class AbletonAudioFxEngine {
         lpSfR += fSfCoeff * bpSfR;
       }
 
-      // Consonant unvoiced noise burst synthesis (onset & coda plosives/fricatives)
       let consonantBurst = 0;
       let noiseCenterHz = 0;
       let noiseEnv = 0;
@@ -572,7 +532,6 @@ export class AbletonAudioFxEngine {
       }
 
       if (noiseEnv > 0 && noiseCenterHz > 0) {
-        // Deterministic pseudo-noise locked to sample index for reproducible tests
         const pseudoRand = Math.sin(i * 12.9898 + 78.233) * 43758.5453;
         const white = (pseudoRand - Math.floor(pseudoRand)) * 2 - 1;
         const nf = clamp((2 * Math.PI * clamp(noiseCenterHz, 300, 8500)) / sampleRate, 0.05, 0.9);
@@ -582,7 +541,6 @@ export class AbletonAudioFxEngine {
         consonantBurst = noiseBpState * noiseEnv;
       }
 
-      // Syllable articulation envelope (prevents click on consonant transitions)
       const sylEnv =
         t < 0.008
           ? t / 0.008
@@ -615,9 +573,6 @@ export class AbletonAudioFxEngine {
     }
   }
 
-  /**
-   * Processes a single Ableton Audio Effect in-place on a stereo buffer slice.
-   */
   public static applyDeviceToSlice(
     left: Float32Array,
     right: Float32Array,
@@ -769,10 +724,6 @@ export class AbletonAudioFxEngine {
       }
 
       case 'multiband_dynamics': {
-        // 3-Band OTT Upward + Downward Dynamics Processor
-        // When `depth` / `low_db` / `time` or explicit `ott` alias is used, runs true Linkwitz-Riley 4th-Order
-        // (24 dB/oct, two cascaded Q = 0.7071 Butterworth SVF stages) crossovers at 88.3 Hz and 2500 Hz
-        // with +5.2 dB input drive, upward (4:1) + downward (66.7:1) transfer curve, and OTT band makeup gains.
         const isTrueOtt =
           (fx.type || '').trim().toLowerCase() === 'ott' ||
           p.depth !== undefined ||
@@ -789,12 +740,10 @@ export class AbletonAudioFxEngine {
           const midMakeup = dbToLinear(clamp(Number(p.mid_db ?? p.mid_gain ?? 5.7), -18, 24));
           const highMakeup = dbToLinear(clamp(Number(p.high_db ?? p.high_gain ?? 10.3), -18, 24));
 
-          // LR-4 24 dB/oct crossover coefficients (2 cascaded 2-pole SVF stages at Q = 0.7071 -> R = 1.4142)
           const fLow = clamp(2 * Math.sin((Math.PI * 88.3) / sampleRate), 0.002, 0.45);
           const fHigh = clamp(2 * Math.sin((Math.PI * 2500.0) / sampleRate), 0.02, 0.85);
           const rButter = Math.SQRT2;
 
-          // Band thresholds (linear) for upward (4:1 below) and downward (66.7:1 above)
           const upLow = dbToLinear(-32.8);
           const dnLow = dbToLinear(-21.5);
           const upMid = dbToLinear(-30.5);
@@ -830,7 +779,6 @@ export class AbletonAudioFxEngine {
               const overDb = 20 * Math.log10(safeEnv / dnThresh);
               gainDb = overDb * (1 / 66.7 - 1);
             } else if (safeEnv < upThresh && safeEnv > 0.0003) {
-              // Noise-gated upward compression (4:1) so silence isn't boosted infinitely
               const underDb = Math.min(24, 20 * Math.log10(upThresh / safeEnv));
               gainDb = underDb * (1 - 1 / 4.0);
             }
@@ -843,7 +791,6 @@ export class AbletonAudioFxEngine {
             const xL = dryL * inDrive;
             const xR = dryR * inDrive;
 
-            // Low/Mid+High LR-4 split at 88.3 Hz
             const hp1L = xL - l1LpL - rButter * l1BpL;
             l1BpL += fLow * hp1L;
             l1LpL += fLow * l1BpL;
@@ -862,7 +809,6 @@ export class AbletonAudioFxEngine {
             const lowBandR = l2LpR;
             const upperR = xR - lowBandR;
 
-            // Mid/High LR-4 split at 2500 Hz
             const mhp1L = upperL - h1LpL - rButter * h1BpL;
             h1BpL += fHigh * mhp1L;
             h1LpL += fHigh * h1BpL;
@@ -1143,8 +1089,6 @@ export class AbletonAudioFxEngine {
           const rawL = copyL[idx0] + (copyL[idx1] - copyL[idx0]) * frac;
           const rawR = copyR[idx0] + (copyR[idx1] - copyR[idx0]) * frac;
 
-          // Soft analog tape saturation (1-4 dB transient compression) + steep 2-stage high-cut.
-          // Blend rawL/rawR (phase-locked to the transport delay) with lp2L/lp2R to prevent dry/wet comb-filtering.
           const satL = fastTanh(rawL * driveGain);
           const satR = fastTanh(rawR * driveGain);
 
@@ -1160,7 +1104,6 @@ export class AbletonAudioFxEngine {
       }
 
       case 'burl_mothership': {
-        // Burl B80/B16 Mothership BAD4M/BDA4M: Discrete Class-A BOPA14 + BX1/BX5 Nickel Transformer
         const transformer = String(p.transformer ?? 'bx1').toLowerCase();
         const drive = clamp(Number(p.drive ?? 0.45), 0, 1);
         const filterMode = String(p.filter ?? 'classic').toLowerCase();
@@ -1180,7 +1123,6 @@ export class AbletonAudioFxEngine {
           lowMidR += lowAlpha * (inR - lowMidR);
           const xL = (inL + (transformer !== 'bypass' ? lowMidL * 0.35 : 0)) * driveScalar;
           const xR = (inR + (transformer !== 'bypass' ? lowMidR * 0.35 : 0)) * driveScalar;
-          // Nickel-core transformer soft saturation + even-order asymmetry
           const satL = fastTanh(xL + 0.08 * xL * xL);
           const satR = fastTanh(xR + 0.08 * xR * xR);
           lpL += lpAlpha * (satL - lpL);
@@ -1192,7 +1134,6 @@ export class AbletonAudioFxEngine {
       }
 
       case 'neve_5059': {
-        // Dual-Bus Harmonic Summing: low_iron/blue (low/low-mid weight), high_sheen/red (high-mid air), dual/super (both)
         const silkMode = String(p.mode ?? p.silk ?? 'super').toLowerCase();
         const texture = clamp(Number(p.texture ?? 0.65), 0, 1);
         const mix = clamp(Number(p.mix ?? 1.0), 0, 1);
@@ -1240,7 +1181,6 @@ export class AbletonAudioFxEngine {
       }
 
       case 'wes_mimas': {
-        // WesAudio _MIMAS ng500 1176 FET Compressor w/ Carnhill Transformers & All-Buttons-In / Saturation Mode
         const satMode = Boolean(p.saturation_mode);
         const rawRatio = String(p.ratio ?? 8).toLowerCase();
         const isAllButtons = rawRatio === 'all_buttons' || rawRatio === 'all';
@@ -1271,7 +1211,6 @@ export class AbletonAudioFxEngine {
       }
 
       case 'wes_rhea': {
-        // WesAudio _RHEA Vari-Mu Tube Compressor w/ Carnhill Interstage Transformers & 2-Stage THD
         const threshLin = dbToLinear(clamp(Number(p.threshold ?? -14), -36, -2));
         const thdMode = String(p.thd ?? 'medium').toLowerCase();
         const thdDrive = thdMode === 'high' ? 2.1 : thdMode === 'off' ? 1.05 : 1.45;
@@ -1283,7 +1222,6 @@ export class AbletonAudioFxEngine {
           const inR = right[i];
           const peak = Math.max(Math.abs(inL), Math.abs(inR));
           env = peak > env ? 0.985 * env + 0.015 * peak : 0.999 * env + 0.001 * peak;
-          // Vari-Mu program-dependent soft knee ratio
           const dynRatio = 1.5 + Math.min(4.5, env * 4.0);
           let gain = 1.18;
           if (env > threshLin && env > 1e-5) {
@@ -1301,7 +1239,6 @@ export class AbletonAudioFxEngine {
       }
 
       case 'bettermaker_limiter': {
-        // Bettermaker Mastering Limiter 2.0 (+27 dBu Headroom, IREL Intelligent Release, Odd/Even Harmonic Clipper)
         const gainLin = dbToLinear(clamp(Number(p.gain_db ?? 2.5), -6, 18));
         const ceilingLin = dbToLinear(clamp(Number(p.ceiling ?? -0.3), -12, 0));
         const thdAmount = clamp(Number(p.odd_even_thd ?? 0.3), 0, 1);
@@ -1336,7 +1273,6 @@ export class AbletonAudioFxEngine {
         const dRate2 = rate2 - 1.0;
 
         for (let i = 0; i < len; i++) {
-          // Voice 1 (rate1): compute grain indices & parabolic Hann window once for both L & R
           const drift1 = dRate1 * i;
           const phase1A = drift1 - Math.floor(drift1 * invGrainLen) * grainLen;
           const phase1B = phase1A >= halfGrain ? phase1A - halfGrain : phase1A + halfGrain;
@@ -1362,7 +1298,6 @@ export class AbletonAudioFxEngine {
             (copyR[i1A] + (copyR[i1A + 1] - copyR[i1A]) * f1A) * weight1A +
             (copyR[i1B] + (copyR[i1B + 1] - copyR[i1B]) * f1B) * weight1B;
 
-          // Voice 2 (rate2): compute grain indices & parabolic Hann window once for both R & L
           const drift2 = dRate2 * i;
           const phase2A = drift2 - Math.floor(drift2 * invGrainLen) * grainLen;
           const phase2B = phase2A >= halfGrain ? phase2A - halfGrain : phase2A + halfGrain;
@@ -1397,7 +1332,6 @@ export class AbletonAudioFxEngine {
       }
 
       case 'bricasti_m7': {
-        // Bricasti Design M7 True-Stereo Algorithmic Reverb (6x Blackfin DSP Array Emulation)
         const decaySec = clamp(Number(p.decay ?? 2.6), 0.3, 12.0);
         const predelayMs = clamp(Number(p.predelay ?? 22), 0, 150);
         const rolloffHz = clamp(Number(p.rolloff_hz ?? 6800), 1200, 16000);
@@ -1422,7 +1356,6 @@ export class AbletonAudioFxEngine {
           const dryL = left[startFrame + i];
           const dryR = right[startFrame + i];
           const wPos = i & mask;
-          // True-stereo cross-coupled early + late reflection network (unity-bounded tap sum = 0.94)
           const rawRevL =
             (i >= t1 ? rL[(wPos - t1) & mask] * 0.34 : 0) +
             (i >= t2 ? rR[(wPos - t2) & mask] * 0.27 : 0) +
@@ -1464,7 +1397,6 @@ export class AbletonAudioFxEngine {
           const delL = i >= delayFrames ? rL[(wPos - delayFrames) & mask] : 0;
           const delR = i >= delayFrames ? rR[(wPos - delayFrames) & mask] : 0;
 
-          // Ping-pong cross-feedback for stereo width
           rL[wPos] = dryL + delR * feedback;
           rR[wPos] = dryR + delL * feedback;
 
@@ -1594,7 +1526,6 @@ export class AbletonAudioFxEngine {
 
       case 'signalsmith_reverb':
       case 'concert_hall': {
-        // Stateful MIT Signalsmith DSP 4x4 Hadamard Feedback Delay Network (FDN) Stereo Diffuser
         const fdnParams: SignalsmithReverbFdnParams = {
           decaySec: Number(p.decay ?? 3.4),
           dampHz: Number(p.damp_hz ?? p.rolloff_hz ?? 5600),
@@ -1619,7 +1550,6 @@ export class AbletonAudioFxEngine {
       }
 
       case 'signalsmith_stretch': {
-        // MIT Signalsmith Stretch Formant-Preserving Dual-Grain Spectral Pitch Shifter
         const pitchSt = clamp(Number(p.semitones ?? p.pitch_st ?? 7), -24, 24);
         const tonalityLimit = clamp(Number(p.tonality_hz ?? 3200), 400, 12000);
         const mix = clamp(Number(p.mix ?? 0.35), 0, 1);
@@ -1667,7 +1597,6 @@ export class AbletonAudioFxEngine {
       }
 
       case 'signalsmith_chorus': {
-        // MIT Signalsmith Quadrature 4-Tap Detuned Stereo Chorus
         const rateHz = clamp(Number(p.rate ?? 0.55), 0.05, 6.0);
         const depthMs = clamp(Number(p.depth_ms ?? 6.5), 0.5, 18.0);
         const mix = clamp(Number(p.mix ?? 0.45), 0, 1);
@@ -1694,7 +1623,6 @@ export class AbletonAudioFxEngine {
 
       case 'dattorro_plate':
       case 'aw_galactic': {
-        // Jon Dattorro Figure-8 Plate Tank & Airwindows Galactic Super-Ambient Diffuser
         const decay = clamp(Number(p.decay ?? p.replace ?? 0.82), 0.1, 0.96);
         const damp = clamp(Number(p.damping ?? 0.3), 0.05, 0.85);
         const mix = clamp(Number(p.mix ?? 0.4), 0, 1);
@@ -1722,7 +1650,6 @@ export class AbletonAudioFxEngine {
       }
 
       case 'paulstretch': {
-        // Nasca Octavian Paul PaulStretch Stochastic-Phase Extreme Time-Smear
         const stretch = clamp(Number(p.stretch ?? 4.0), 1.0, 16.0);
         const mix = clamp(Number(p.mix ?? 0.8), 0, 1);
         const copyL = left.slice(startFrame, endFrame);
@@ -1746,7 +1673,6 @@ export class AbletonAudioFxEngine {
       }
 
       case 'aw_totape6': {
-        // Airwindows ToTape6 Hysteresis & Head-Bump Analog Tape Saturator
         const slam = clamp(Number(p.slam ?? 0.5), 0, 1);
         const bump = clamp(Number(p.head_bump ?? 0.45), 0, 1);
         const mix = clamp(Number(p.mix ?? 1.0), 0, 1);
@@ -1768,9 +1694,6 @@ export class AbletonAudioFxEngine {
       }
 
       case 'disperser': {
-        // Cascaded 2nd-Order All-Pass Phase Disperser (4..32 stages):
-        // Preserves flat |H(e^{jw})| = 1 magnitude while smearing group delay around `freq` Hz
-        // into Tearout/Riddim "laser" pitch-down sweeps and lowering peak crest factor.
         const freqHz = clamp(Number(p.freq ?? p.cutoff ?? 210), 40, 8000);
         const pinchQ = clamp(Number(p.pinch ?? p.q ?? 0.75), 0.25, 4.0);
         const stages = Math.max(4, Math.min(32, Math.round(Number(p.stages ?? p.amount ?? 12))));
@@ -1782,7 +1705,6 @@ export class AbletonAudioFxEngine {
         const invA0 = 1.0 / (1.0 + alpha);
         const b0 = (1.0 - alpha) * invA0;
         const b1 = (-2.0 * cosW0) * invA0;
-        // For a canonical 2nd-order all-pass: b2 = 1.0, a1 = b1, a2 = b0
         const z1L = new Float64Array(stages);
         const z2L = new Float64Array(stages);
         const z1R = new Float64Array(stages);
@@ -1811,14 +1733,10 @@ export class AbletonAudioFxEngine {
       }
 
       case 'freq_shifter': {
-        // Broadband Hilbert Quadrature 4-Stage All-Pass IIR Single-Sideband (SSB) Frequency Shifter:
-        // Shifts every harmonic linearly by `f_k + shift_hz` (`y[n] = I[n]*cos(dw*n) - Q[n]*sin(dw*n)`),
-        // producing inharmonic metallic pan snares, barberpole risers, and Tearout screeches.
         const shiftHz = clamp(Number(p.shift_hz ?? p.freq ?? p.hz ?? 24), -2000, 2000);
         const mix = clamp(Number(p.mix ?? 0.55), 0, 1);
         const dOmega = (2 * Math.PI * shiftHz) / sampleRate;
 
-        // Olli Niemitalo broadband 90-degree quadrature all-pass coefficient pairs
         const cI = [0.6923878, 0.9360654322959, 0.988229522686, 0.9987488452737];
         const cQ = [0.4021921162426, 0.856171088242, 0.9722909545651, 0.9952884791278];
         const x1IL = new Float64Array(4), x2IL = new Float64Array(4), y1IL = new Float64Array(4), y2IL = new Float64Array(4);
@@ -1833,7 +1751,6 @@ export class AbletonAudioFxEngine {
           const dryL = left[i];
           const dryR = right[i];
 
-          // Branch I takes 1-sample delayed input for exact 90-deg phase alignment across 20Hz..20kHz
           let sIL = prevInL;
           let sQL = dryL;
           let sIR = prevInR;
@@ -1878,8 +1795,6 @@ export class AbletonAudioFxEngine {
       }
 
       case 'chord_resonator': {
-        // Pitch-Independent 6-Voice Fractional-Delay Feedback Comb Resonator Bank (Color Bass):
-        // Imprints a glistening polyphonic chord onto noisy/atonal mid-bass growls regardless of input pitch.
         const chordQualityIntervals: Record<string, number[]> = {
           min9: [0, 3, 7, 10, 14, 19],
           maj9: [0, 4, 7, 11, 14, 19],
@@ -2003,7 +1918,6 @@ export class AbletonAudioFxEngine {
       }
 
       case 'lr4_crossover': {
-        // Linkwitz-Riley 4th-Order (24 dB/oct) Sub/Mid Phase-Coherent Crossover Filter (`100 Hz` default)
         const freqHz = clamp(Number(p.freq ?? p.cutoff ?? 100), 30, 4000);
         const mode = String(p.mode ?? 'highpass').toLowerCase();
         const f = clamp(2 * Math.sin((Math.PI * freqHz) / sampleRate), 0.002, 0.75);
@@ -2033,7 +1947,6 @@ export class AbletonAudioFxEngine {
             bp2R += f * hp2R;
             lp2R += f * bp2R;
 
-            // Mono-sum sub below 120 Hz if requested or keep phase-coherent stereo
             left[i] = lp2L;
             right[i] = lp2R;
           } else {
@@ -2129,9 +2042,6 @@ export class AbletonAudioFxEngine {
     }
   }
 
-  /**
-   * Executes an ordered chain of Ableton Audio Effects in series on a stereo audio slice.
-   */
   public static applyFxChainToSlice(
     left: Float32Array,
     right: Float32Array,

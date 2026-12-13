@@ -221,7 +221,6 @@ const WebGPUCanvas = React.memo(function WebGPUCanvas({
     onSelectRef.current = onSelect;
   }, [onMutation, onSelect]);
 
-  // Extract distinct instrument tracks present in the compiled events
   const availableTracks = useMemo(() => {
     const map = new Map<string, { id: string; count: number; style?: string; color: string }>();
     events.forEach((ev) => {
@@ -241,20 +240,17 @@ const WebGPUCanvas = React.memo(function WebGPUCanvas({
     return Array.from(map.values());
   }, [events]);
 
-  // Reset selectedTrackId if the score changes and no longer contains that track
   useEffect(() => {
     if (selectedTrackId && !availableTracks.some((t) => t.id === selectedTrackId)) {
       setSelectedTrackId(null);
     }
   }, [availableTracks, selectedTrackId]);
 
-  // Filter events by selected instrument track (or show all if null)
   const visibleEvents = useMemo(() => {
     if (!selectedTrackId) return events;
     return events.filter((ev) => (ev.trackId || 'pno') === selectedTrackId);
   }, [events, selectedTrackId]);
 
-  // Native macOS trackpad pinch-to-zoom AND mobile two-finger touch pinch-to-zoom handler
   useEffect(() => {
     const viewport = scrollViewportRef.current;
     if (!viewport) return;
@@ -346,7 +342,6 @@ const WebGPUCanvas = React.memo(function WebGPUCanvas({
     []
   );
 
-  // Quantized horizontal scroll listener & ResizeObserver for SVG frustum culling
   useEffect(() => {
     const viewport = scrollViewportRef.current;
     if (!viewport) return;
@@ -620,7 +615,6 @@ const WebGPUCanvas = React.memo(function WebGPUCanvas({
     }
   }
 
-  // Single-pass pitch range, measure span, and O(log N + K) IntervalTimeIndex over visible events
   const { minMidi, maxMidi, maxEndWhole, noteIndex, indexedByOrigIdx } = useMemo(() => {
     if (!visibleEvents || visibleEvents.length === 0) {
       return {
@@ -815,7 +809,6 @@ const WebGPUCanvas = React.memo(function WebGPUCanvas({
       let beatWhole = selectedBeatWhole;
       let anchorMidi = selectedBeatAnchorMidi;
 
-      // If a click X coordinate on the grid is provided, resolve the beat column under the cursor
       if (clientX !== undefined && clientX > 0) {
         const rect = svgElement?.getBoundingClientRect?.();
         const scrollLeft = scrollViewportRef.current?.scrollLeft || 0;
@@ -823,7 +816,6 @@ const WebGPUCanvas = React.memo(function WebGPUCanvas({
           rect && rect.width > 0 ? clientX - rect.left + scrollLeft : clientX;
         if (relX > keyWidth) {
           const clickedWhole = Math.max(0, (relX - keyWidth) / wholeNoteScale);
-          // Find note covering clickedWhole, or nearest note onset
           let bestEv = melodicEvents[0];
           let minDist = Infinity;
           for (const ev of melodicEvents) {
@@ -853,7 +845,6 @@ const WebGPUCanvas = React.memo(function WebGPUCanvas({
               : 0;
             return Math.abs(st - beatWhole!) < 1e-4;
           });
-          // Use the selected anchor note if on the same beat, otherwise use the first/root note on that beat
           if (
             selectedBeatWhole === null ||
             Math.abs(selectedBeatWhole - beatWhole) > 1e-4 ||
@@ -901,7 +892,6 @@ const WebGPUCanvas = React.memo(function WebGPUCanvas({
     [visibleEvents, selectedBeatWhole, selectedBeatAnchorMidi, wholeNoteScale]
   );
 
-  // Smoothly auto-scroll container horizontally in prop-driven fallback mode (`!playheadBus`)
   useEffect(() => {
     if (playheadBus) return;
     const el = scrollViewportRef.current;
@@ -923,7 +913,6 @@ const WebGPUCanvas = React.memo(function WebGPUCanvas({
     }
   }, [playheadBus, playheadX, isPlaying, playheadBeat, commitViewportMetrics]);
 
-  // Refs synced for zero-allocation imperative PlayheadBus updates (60-240 Hz, 0 React re-renders)
   const wholeNoteScaleRef = useRef(wholeNoteScale);
   wholeNoteScaleRef.current = wholeNoteScale;
   const rowHRef = useRef(rowH);
@@ -988,7 +977,6 @@ const WebGPUCanvas = React.memo(function WebGPUCanvas({
         ACTIVE_POINT_QUERY_OPTS
       );
 
-      // 32-bit FNV-1a hash over (count, idx list, scale, rowH, minMidi, maxMidi)
       let hash = 2166136261;
       hash = Math.imul(hash ^ count, 16777619);
       hash = Math.imul(hash ^ wScale, 16777619);
@@ -1068,7 +1056,6 @@ const WebGPUCanvas = React.memo(function WebGPUCanvas({
 
   const pinnedDragEventIndex = dragState ? dragState.eventIndex : null;
 
-  // Horizontal viewport frustum culling `[scrollLeft - 200, scrollLeft + viewportW + 200]`
   const { cullMinX, cullMaxX, culledNotes } = useMemo(() => {
     const minX = Math.max(0, cullWindow.scrollLeft - CULL_OVERSCAN_PX);
     const maxX = cullWindow.scrollLeft + cullWindow.viewportW + CULL_OVERSCAN_PX;
@@ -1098,7 +1085,6 @@ const WebGPUCanvas = React.memo(function WebGPUCanvas({
     return { cullMinX: minX, cullMaxX: maxX, culledNotes: selected };
   }, [cullWindow, wholeNoteScale, noteIndex, indexedByOrigIdx, pinnedDragEventIndex]);
 
-  // Memoize static culled grid & note blocks (decoupled from `dragState` mousemove & 60 FPS playhead!)
   const staticPianoRollContent = useMemo(() => {
     const { rootSemitone } = parseKeyRootSemitone(rootKey || 'C');
     const beatStep = wholeNoteScale / 4;
@@ -1453,7 +1439,6 @@ const WebGPUCanvas = React.memo(function WebGPUCanvas({
     handleShiftRepitchBeatToMidi,
   ]);
 
-  // Isolated lightweight drag preview overlay (diffs only 1-12 dragged notes instead of entire SVG)
   const dragPreviewOverlay = useMemo(() => {
     if (!dragState) return null;
     const targets: IndexedPianoRollNote[] = [];

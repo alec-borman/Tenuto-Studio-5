@@ -1,12 +1,4 @@
-import { playbackDiag } from './PlaybackDiagnostics';
 
-/**
- * Fixed-Capacity Circular Ring Buffer for Prebaked Stereo Voice PCM & Streaming Delay Lines.
- *
- * Prevents unbounded heap growth or buffer overruns on long/dense pieces (e.g. 30-measure
- * polyphonic stress studies) by overwriting the oldest ring slot in O(1) time once the
- * circular capacity (`maxSlots` or `maxTotalFrames`) is reached.
- */
 
 export interface VoicePcmSlotEntry {
   key: string;
@@ -44,16 +36,13 @@ export class VoicePcmRingBuffer {
   } | undefined {
     const slotIdx = this.keyToSlot.get(key);
     if (slotIdx === undefined) {
-      playbackDiag.recordRingBufferMiss(key);
       return undefined;
     }
     const entry = this.slots[slotIdx];
     if (!entry || entry.key !== key) {
       this.keyToSlot.delete(key);
-      playbackDiag.recordRingBufferMiss(key);
       return undefined;
     }
-    playbackDiag.recordRingBufferHit(key, slotIdx, entry.frames);
     return {
       left: entry.left,
       right: entry.right,
@@ -83,7 +72,6 @@ export class VoicePcmRingBuffer {
     const rms = stats?.rms ?? 0;
     const nanCount = stats?.nanCount ?? 0;
 
-    // Update in-place if key already occupies a ring slot
     const existingSlot = this.keyToSlot.get(key);
     if (existingSlot !== undefined) {
       const prev = this.slots[existingSlot];
@@ -106,7 +94,6 @@ export class VoicePcmRingBuffer {
 
     let evictedCountThisWrite = 0;
 
-    // Evict oldest slots along the circular ring until frame budget fits the new voice
     let guard = 0;
     while (
       this.currentTotalFrames + frames > this.maxTotalFrames &&
@@ -120,7 +107,6 @@ export class VoicePcmRingBuffer {
       guard++;
     }
 
-    // Overwrite the slot at writeHead (circular ring wrap-around)
     const targetSlot = this.writeHead;
     if (this.slots[targetSlot] !== null) {
       if (this.evictSlot(targetSlot)) {
@@ -141,17 +127,6 @@ export class VoicePcmRingBuffer {
     this.keyToSlot.set(key, targetSlot);
     this.currentTotalFrames += frames;
     this.writeHead = (this.writeHead + 1) % this.maxSlots;
-
-    playbackDiag.recordRingBufferWrite(
-      key,
-      targetSlot,
-      frames,
-      this.keyToSlot.size,
-      this.maxSlots,
-      this.currentTotalFrames,
-      this.maxTotalFrames,
-      evictedCountThisWrite
-    );
   }
 
   private evictSlot(slotIndex: number): boolean {
@@ -210,11 +185,6 @@ export class VoicePcmRingBuffer {
     };
   }
 
-  /**
-   * Releases `prebakedBuffer` AudioBuffer references on timeline items outside the active
-   * `[playheadSec - retainBehindSec, playheadSec + retainAheadSec]` window, and resets
-   * `item.isBaked = false` so re-entering the window re-attaches or re-bakes cleanly.
-   */
   public evictTimelineWindow<
     T extends { startSec: number; durSec: number; prebakedBuffer?: unknown; isBaked?: boolean }
   >(
@@ -240,16 +210,10 @@ export class VoicePcmRingBuffer {
         evicted++;
       }
     }
-    if (evicted > 0) {
-      playbackDiag.recordTimelineWindowEviction(evicted, playheadSec);
-    }
     return evicted;
   }
 }
 
-/**
- * Power-of-2 Circular Stereo Audio Ring Buffer for Delay/Echo/Comb DSP lines.
- */
 export class StereoDelayRingBuffer {
   public readonly capacity: number;
   public readonly mask: number;

@@ -41,19 +41,11 @@ export const FORMANT_VOWEL_TABLE: Record<string, [number, number]> = {
   u: [300, 870],
 };
 
-/**
- * Returns the [F1, F2] formant peak frequencies in Hz for Hauntology / vowel filter modulation.
- */
 export function computeFormantVowelFrequencies(vowel: string): [number, number] {
   const key = (vowel || 'a').trim().toLowerCase();
   return FORMANT_VOWEL_TABLE[key] ?? [490, 880];
 }
 
-/**
- * Clamps a normalized intra-note curve window (`curveStartNorm..curveEndNorm`) so its scheduled
- * `setValueCurveAtTime` / modulation window completes at least `6ms` (`0.006s`) before a trailing
- * `.glide()` ramp begins—preventing WebAudio `NotSupportedError` overlapping automation exceptions.
- */
 export function clampCurveWindowBeforeGlide(
   noteStartSec: number,
   noteDurationSec: number,
@@ -79,10 +71,6 @@ export function clampCurveWindowBeforeGlide(
 const PERIODIC_WAVE_CACHE = new WeakMap<BaseAudioContext, Map<string, PeriodicWave>>();
 const WARPED_WAVE_LOOKUP_CACHE = new Map<string, Float32Array>();
 
-/**
- * Returns a cached `PeriodicWave` for `.warp_wave(mode, amount)` per `BaseAudioContext`
- * keyed by `${mode}:${Math.round(amount)}` so wavetables are never regenerated per note.
- */
 export function getOrCreateWarpedPeriodicWave(
   ctx: BaseAudioContext,
   mode: string = 'bend',
@@ -144,11 +132,6 @@ export class ContinuousSynthEngine {
   public static computeFormantVowelFrequencies = computeFormantVowelFrequencies;
   public static clampCurveWindowBeforeGlide = clampCurveWindowBeforeGlide;
   public static getOrCreateWarpedPeriodicWave = getOrCreateWarpedPeriodicWave;
-  /**
-   * Evaluates a WindowedModulationSpec (`peak`, `startNorm..endNorm`, or multi-point `curve`)
-   * at normalized note progress `u` in `[0.0, 1.0]`, applying smooth cosine feathering at window
-   * edges so mid-note detune/filter/noise/drive activations never click.
-   */
   public static evaluateWindowedModulation(
     spec: WindowedModulationSpec | undefined,
     u: number,
@@ -202,11 +185,6 @@ export class ContinuousSynthEngine {
     return defaultVal + (spec.peak - defaultVal) * edgeFeather;
   }
 
-  /**
-   * Automatically pairs sorted voices of consecutive chords/notes on the same track & voice
-   * when `.glide(ms)` is present, populating per-voice `mpe.bend` trajectories so every voice
-   * in a 5-note chord glides smoothly along its shortest voice-leading path into the next chord.
-   */
   public static linkPolyphonicChordGlides(events: AtomicEvent[]): void {
     const stepsByTrackVoice = new Map<
       string,
@@ -393,11 +371,6 @@ export class ContinuousSynthEngine {
     );
   }
 
-  /**
-   * High-speed 128-sample Control-Rate (`k-rate`) synthesizer renderer.
-   * Supports both single notes and coalesced multi-note chords (`item.chordVoices`) so an entire
-   * 7-note supersaw chord shares one filter/comb/noise/drive/Haas pipeline and executes in < 0.25ms.
-   */
   public static renderVoiceIntoTrackStem(
     trackLeft: Float32Array,
     trackRight: Float32Array,
@@ -507,7 +480,6 @@ export class ContinuousSynthEngine {
           ];
 
     const numNotes = chordNotes.length;
-    // Scale unison count: 8 oscillators for Swarmatron, 2 for Buchla/West Coast triangle core, 3 for Hauntology/Reese
     const numUnison = isSwarmatron
       ? numNotes >= 4
         ? 4
@@ -547,8 +519,6 @@ export class ContinuousSynthEngine {
 
     const stackMode = phys?.stackMode || (patch === 'supersaw' || isGrMega ? 'super' : 'none');
 
-    // Asymmetric JP-8000 / Golden-Ratio unison detune offsets prevent symmetric (-x, 0, +x)
-    // phase cancellation where 1 + 2*cos(dw*t) hits exact -infinity dB nulls during long holds
     const ASYM_3 = [-0.91, 0.0, 1.09];
     const ASYM_7 = [-1.0, -0.618, -0.236, 0.0, 0.293, 0.676, 1.045];
     const centerUnisonIdx = Math.floor(numUnison / 2);
@@ -565,8 +535,6 @@ export class ContinuousSynthEngine {
 
     for (let u = 0; u < numUnison; u++) {
       if (hasBinauralSplit) {
-        // Binaural split: even oscillators Left, odd oscillators Right.
-        // Anchor u=0 (Left fundamental) and u=1 (Right fundamental) so neither ear can ever phase-cancel.
         unisonPanNorm[u] = u % 2 === 0 ? -0.86 : 0.86;
         unisonDetuneNorm[u] =
           u === 0 ? 0.0 : u === 1 ? 0.08 : u % 2 === 0 ? -0.91 : 1.09;
@@ -581,8 +549,6 @@ export class ContinuousSynthEngine {
           const sym = numUnison > 1 ? (u / (numUnison - 1)) * 2 - 1 : 0;
           unisonDetuneNorm[u] = sym >= 0 ? sym * 1.07 : sym * 0.92;
         }
-        // Fundamental-dominant unison weighting (1.55 center vs bounded side sum <= 0.96)
-        // guarantees side oscillators never cancel the center fundamental during detune sweeps.
         unisonWeight[u] = u === centerUnisonIdx ? 1.55 : sideWeight;
       }
 
@@ -646,8 +612,6 @@ export class ContinuousSynthEngine {
 
     const avgMidi =
       chordNotes.reduce((acc, n) => acc + n.midi, 0) / Math.max(1, numNotes);
-    // When a note specifies an explicit .filter(startHz, endHz) or .cutoff(hz) in Hz,
-    // only apply keytracking if .keytrack(...) was explicitly requested on the note
     const hasExplicitNoteFilter = Boolean(
       phys?.cutoffMod || phys?.filterSweep || phys?.cutoff !== undefined
     );
@@ -724,7 +688,6 @@ export class ContinuousSynthEngine {
       chordNotes.reduce((acc, n) => acc + n.amp, 0) / Math.max(1, numNotes);
     const dspState = new Float64Array(7);
 
-    // Process in 128-sample Control-Rate (k-rate) blocks
     for (let blockStart = 0; blockStart < len; blockStart += CONTROL_BLOCK_SIZE) {
       const blockEnd = Math.min(len, blockStart + CONTROL_BLOCK_SIZE);
       const midSample = (blockStart + blockEnd) >> 1;
@@ -733,7 +696,6 @@ export class ContinuousSynthEngine {
       const t = midSample * invSampleRate;
       const normU = Math.min(1.0, midSample / durFrames);
 
-      // 1. Amplitude Envelope at k-rate
       let ampEnv = 1.0;
       const hasSqueeze = phys?.osmoseSqueeze !== undefined && phys.osmoseSqueeze > 0;
       if (hasSqueeze) {
@@ -776,21 +738,18 @@ export class ContinuousSynthEngine {
         }
       }
 
-      // FullTouch MPE keybed envelope shaping (avoid double-pinching when osmoseSqueeze is already active)
       if (phys?.fullTouchMode === 'pizz') {
         ampEnv *= Math.exp(-t * 7.5);
       } else if (!hasSqueeze && (phys?.fullTouchMode === 'at' || phys?.fullTouchMode === 'at_z')) {
         ampEnv *= 0.65 + 0.35 * Math.sin(normU * Math.PI);
       }
 
-      // West Coast Vactrol Low-Pass Gate (asymmetrical photoresistor decay shaping VCA & LP)
       const lpgSpec =
         phys?.lpg ?? (isBuchla200e ? { mode: 'both' as const, decayMs: 420 } : undefined);
       let vactrolEnv = 1.0;
       if (lpgSpec) {
         const tau = Math.max(0.04, lpgSpec.decayMs / 1000);
         const vAtt = t < 0.004 ? t / 0.004 : 1.0;
-        // Asymmetrical vactrol photoresistor decay tail with warm sustain floor
         vactrolEnv =
           vAtt * (0.28 + 0.48 * Math.exp(-t / tau) + 0.24 * Math.exp(-t / (tau * 2.6)));
         if (lpgSpec.mode === 'vca' || lpgSpec.mode === 'both') {
@@ -831,7 +790,6 @@ export class ContinuousSynthEngine {
         ampEnv *= 1 - duckDepth * (1 - shaped);
       }
 
-      // 2. Shared Pitch Modifiers at k-rate
       let globalPitchMultiplier = isRiser ? Math.pow(2, normU) : 1.0;
 
       if (phys?.detuneCentsMod) {
@@ -858,7 +816,6 @@ export class ContinuousSynthEngine {
           flutterCents: 2.2,
           flutterHz: 9.5,
         };
-        // Irregular dual-sine seasick tape wow + fast transient-blurring flutter
         const wowWave =
           0.72 * Math.sin(2 * Math.PI * wf.wowHz * songTimeSec) +
           0.28 * Math.sin(2 * Math.PI * (wf.wowHz * 1.618) * songTimeSec + 1.1);
@@ -872,7 +829,6 @@ export class ContinuousSynthEngine {
         syncRatio = phys.syncSweep[0] + (phys.syncSweep[1] - phys.syncSweep[0]) * normU;
       }
 
-      // 3. Windowed Unison Detune, Swarmatron Ribbon Spread, Binaural Split & 360-deg NINA Spin at k-rate
       const activeDetunePct = phys?.detuneMod
         ? this.evaluateWindowedModulation(phys.detuneMod, normU, 8)
         : isHauntologyPad && phys?.detune === undefined
@@ -943,7 +899,6 @@ export class ContinuousSynthEngine {
           oscPhaseIncs[oscIdx] = inc < 0.45 ? inc : 0.45;
 
           if (activeSpinHz > 0) {
-            // Melbourne Instruments NINA 360-degree four-quadrant VCA rotation
             const w = unisonWeight[u];
             const theta = 2 * Math.PI * activeSpinHz * songTimeSec + u * 0.9;
             const panPos = Math.max(-1, Math.min(1, item.pan + Math.sin(theta) * 0.88 * widthScalar));
@@ -1012,7 +967,6 @@ export class ContinuousSynthEngine {
         const f1Active = f1From + (f1To - f1From) * vLfo;
         const f2Active = f2From + (f2To - f2From) * vLfo;
         const formantTargetHz = 0.35 * f1Active + 0.65 * f2Active;
-        // Blend vowel formant contour with the active filter trajectory so high melodic notes are never muffled
         modCutoffHz = hasExplicitNoteFilter
           ? Math.max(modCutoffHz * 0.68, 0.55 * modCutoffHz + 0.45 * formantTargetHz * 1.6)
           : Math.max(formantTargetHz, modCutoffHz * 0.55);
@@ -1112,7 +1066,6 @@ export class ContinuousSynthEngine {
         continue;
       }
 
-      // 4. Tight Branchless Inner Sample Loop (128 samples)
       for (let i = blockStart; i < blockEnd; i++) {
         let sigL = 0;
         let sigR = 0;
@@ -1168,7 +1121,6 @@ export class ContinuousSynthEngine {
           }
         }
 
-        // Apply wave-mirror, wave-bend, and branchless Buchla/Metalizer wavefolder once per summed stereo sample
         if (hasWaveMirror) {
           sigL = Math.abs(sigL) * 1.6 - 0.5;
           sigR = Math.abs(sigR) * 1.6 - 0.5;
@@ -1200,7 +1152,6 @@ export class ContinuousSynthEngine {
         if (subLevel > 0.01) {
           subPhase += subPhaseInc;
           if (subPhase >= 1) subPhase -= 1;
-          // Fast parabolic sine approximation on [0, 1)
           const sp = subPhase * 2 - 1;
           const subSine = 4 * sp * (1 - Math.abs(sp));
           const subSample = subSine * subLevel * 0.52;
@@ -1228,7 +1179,6 @@ export class ContinuousSynthEngine {
           sigR += noiseSig * activeNoise;
         }
 
-        // 2x-Oversampled Chamberlin State-Variable Filter (rock-solid at high cutoff & resonance)
         let hpL = sigL - lpL - qDamp * bpL;
         bpL += svfHalfF * hpL;
         lpL += svfHalfF * bpL;
@@ -1289,7 +1239,6 @@ export class ContinuousSynthEngine {
         Math.max(1, Math.floor((phys.haasDelayMs / 1000) * sampleRate))
       );
       if (delayFrames < len) {
-        // Shift right channel in-place without zeroing or corrupting track polyphony
         for (let i = len - 1; i >= delayFrames; i--) {
           trackRight[startFrame + i] = trackRight[startFrame + i - delayFrames];
         }
@@ -1299,8 +1248,6 @@ export class ContinuousSynthEngine {
       }
     }
 
-    // 1st-order DC blocker (R=0.998 => ~14 Hz cutoff at 44.1kHz):
-    // Strips rectification / wavewarp DC offsets before they hit master buses or compressors
     const R = 0.998;
     let prevXL = 0, prevYL = 0, prevXR = 0, prevYR = 0;
     for (let i = 0; i < len; i++) {
@@ -1471,10 +1418,6 @@ export class ContinuousSynthEngine {
     sampleRate: number,
     crossoverHz: number = 120
   ): void {
-    // Mid/Side Bass-Mono Crossover:
-    // High-pass only the stereo Side signal (L - R) above 120 Hz while leaving the
-    // center Mid signal (L + R) untouched so Left/Right detuned bass oscillators never
-    // sum into mono and cancel the center fundamental to 0.0!
     const alpha = Math.min(0.25, (2 * Math.PI * crossoverHz) / sampleRate);
     let lowSide = 0;
 

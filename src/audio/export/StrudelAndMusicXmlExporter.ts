@@ -57,10 +57,6 @@ function midiToStrudelNote(midi: number): string {
 }
 
 export class StrudelAndMusicXmlExporter {
-  /**
-   * Compiles a Tenuto CompiledScore into a runnable Strudel / TidalCycles
-   * mini-notation live-coding script (.strudel) with stack(), note(), and sound() chains.
-   */
   public static compileScoreToStrudel(score: CompiledScore): string {
     const title = score?.meta?.title || 'Tenuto Score';
     const tempo = Math.max(20, Math.min(300, Number(score?.meta?.tempo) || 120));
@@ -109,7 +105,6 @@ export class StrudelAndMusicXmlExporter {
           measureTokens.push('~');
           continue;
         }
-        // Group simultaneous chord notes by startTime
         const byStart = new Map<string, AtomicEvent[]>();
         for (const ev of mEvents) {
           const key = `${ev.startTime?.numerator || 0}/${ev.startTime?.denominator || 1}`;
@@ -179,10 +174,6 @@ export class StrudelAndMusicXmlExporter {
     return lines.join('\n');
   }
 
-  /**
-   * Compiles a Tenuto CompiledScore into a standard MusicXML 4.0 score-partwise document (.musicxml)
-   * using DemarcationEngine to strip non-printable DSP physics prior to engraving serialization.
-   */
   public static compileScoreToMusicXml(
     score: CompiledScore,
     options?: { mode?: 'strict' | 'compat' }
@@ -353,10 +344,6 @@ export class StrudelAndMusicXmlExporter {
     return xml.join('\n');
   }
 
-  /**
-   * Exports chant/unmetered `flow` scores into Music Encoding Initiative (MEI v5.1) Neumes XML
-   * with `<syllable><neume><nc>` hierarchies, `<episema/>`, `<mora/>`, and `<divLine>` breath divisions.
-   */
   public static compileScoreToMeiNeumes(score: CompiledScore): string {
     const title = escapeXml(score?.meta?.title || 'Tenuto Chant Score');
     const allEvents = (score?.events || []).filter(
@@ -432,11 +419,6 @@ export class StrudelAndMusicXmlExporter {
     return lines.join('\n');
   }
 
-  /**
-   * Encodes score note-on/off timestamps into MIDI 2.0 Jitter-Reduction (JR) 16-bit `1/31,250s` (`32 us`)
-   * packets (`225,792` Decaflicks per JR tick), inserting periodic `JR_TIMESTAMP` clock bursts across
-   * silent intervals exceeding `65,535` ticks (`~2.097 s`) so the 16-bit counter never wraps ambiguously.
-   */
   public static encodeMidi2JrTimestamps(score: CompiledScore): Midi2JrPacket[] {
     const tempo = Math.max(20, Number(score?.meta?.tempo) || 120);
     const secPerWhole = 240 / tempo;
@@ -508,11 +490,6 @@ export class StrudelAndMusicXmlExporter {
     return packets;
   }
 
-  /**
-   * Encodes score events into MIDI 2.0 Clip File (`SMF2`) Delta-Clockstamp Ticks Per Quarter (`DCTPQ`)
-   * using `25,000` ticks/QN at reference `tempo = 60 BPM` (`40 us` per tick), inserting `0xFFFFF`
-   * (`1,048,575`) `CLOCKSTAMP_NULL` overflow spacers across gaps exceeding `41.943 seconds`.
-   */
   public static encodeSmf2DctpqDeltas(score: CompiledScore): {
     dctpq: number;
     events: Smf2DctpqEvent[];
@@ -591,10 +568,6 @@ export class StrudelAndMusicXmlExporter {
     return { dctpq: DCTPQ, events: encoded };
   }
 
-  /**
-   * Compiles a Tenuto score's primary synthesizer signal chain into a standalone
-   * Faust functional DSP specification (.dsp).
-   */
   public static compileScoreToFaustDsp(score: CompiledScore): string {
     const title = score?.meta?.title || 'Tenuto Synth';
     const firstTrack = (score?.defs || []).find((d) => !d.isReturn) || {

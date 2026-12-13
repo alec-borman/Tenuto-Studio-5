@@ -42,21 +42,18 @@ describe('v5.7.0 Dubstep DSP, Algorithmic PCFG & Non-Measure Music Architecture'
       expect(compiled.events.length).toBeGreaterThan(12);
     }
 
-    // Verify Ghost VCA lookahead + fast 40ms lead recovery vs 75ms kick / 115ms snare sub recovery
     const audio = new StudioAudioEngine();
     const triggers = [
       { timeSec: 1.0, velocity: 120, sourceTrackVol: 100, sourceMuted: false, kind: 'kick' as const },
       { timeSec: 1.8, velocity: 124, sourceTrackVol: 100, sourceMuted: false, kind: 'snare' as const },
     ];
 
-    // Pre-transient lookahead at -1ms is already ducking (< 0.6)
     const preDuck = audio.computeSidechainDuckScalar(0.999, triggers, 'post_fx', {
       mode: 'ghost_vca',
       isFastHighpassedLead: false,
     });
     expect(preDuck).toBeLessThan(0.65);
 
-    // At +50ms after kick: fast high-passed lead (>40ms) is 100% recovered (1.0), while sub (<75ms) is still ducked
     const leadAt50ms = audio.computeSidechainDuckScalar(1.05, triggers, 'post_fx', {
       mode: 'ghost_vca',
       isFastHighpassedLead: true,
@@ -68,7 +65,6 @@ describe('v5.7.0 Dubstep DSP, Algorithmic PCFG & Non-Measure Music Architecture'
     expect(leadAt50ms).toBe(1.0);
     expect(subAt50ms).toBeLessThan(0.75);
 
-    // At +90ms after snare (1.89s): kick recovery (75ms) would be done, but snare recovery (115ms) is still active
     const subAfterSnare90ms = audio.computeSidechainDuckScalar(1.89, triggers, 'post_fx', {
       mode: 'ghost_vca',
       isFastHighpassedLead: false,
@@ -154,7 +150,6 @@ describe('v5.7.0 Dubstep DSP, Algorithmic PCFG & Non-Measure Music Architecture'
     expect(eocLoopScore.diagnostics).toEqual([]);
     expect(eocLoopScore.events.length).toBeGreaterThanOrEqual(8);
 
-    // Deterministic seeded box
     const boxA = parser.compile(`tenuto "6.0" {
       def fl "Flute" style=stk patch="stk:flute"
       cue stop_cue "Stop" at 3.0s

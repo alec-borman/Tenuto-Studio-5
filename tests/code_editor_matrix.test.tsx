@@ -138,7 +138,6 @@ describe('TDB-532, TDB-729, TDB-731, TDB-734 & TDB-735: Theater-Grade Playback K
     expect(mockRevealLinesInCenter).toHaveBeenCalledWith(5, 8, 0);
     expect(mockRevealLineInCenter).toHaveBeenCalledWith(7, 0);
 
-    // Advance playhead to Measure 2 (beat 5.0) -> immediately centers Measure 2 (lines 9..12, centerLine 11)
     rerender(
       <CodeEditor
         code={code}

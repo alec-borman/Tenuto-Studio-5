@@ -197,14 +197,12 @@ describe('Published Songs Repository Section, Verbatim Symphony & Version Diffin
     fireEvent.click(screen.getByTestId('load-published-song-btn'));
     expect(loadedCode).toBe(symphony.code);
 
-    // Switch to Diff & Update Version tab with zero edits: commit button must be disabled
     fireEvent.click(screen.getByTestId('published-tab-diff'));
     const commitBtnUnchanged = screen.getByTestId(
       'commit-song-version-btn'
     ) as HTMLButtonElement;
     expect(commitBtnUnchanged.disabled).toBe(true);
 
-    // Simulate editing measure 9 in the Studio editor
     const editedSymphony = symphony.code.replace(
       'ob:   d5:4.p.legato f5:4..mp.legato.vib e5:8.p.legato d5:4.p.legato |',
       'ob:   d5:4.p.legato g5:4..mf.legato.vib f5:8.p.legato d5:4.p.legato |'

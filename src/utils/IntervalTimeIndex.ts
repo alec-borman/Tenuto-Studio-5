@@ -1,17 +1,7 @@
-/**
- * src/utils/IntervalTimeIndex.ts
- * Zero-dependency spatial-temporal interval index (`O(N log N)` build, `O(log N + K)` zero-alloc query)
- * and unified `PlayheadBus` / `PlayheadStore` pub/sub primitive for 60–240 Hz UI isolation.
- *
- * ZERO external imports. ZERO `const enum` (`isolatedModules: true`).
- */
 
 export interface PointQueryOptions {
-  /** If true (default), matches `end >= t + endEps`; if false, matches `end > t + endEps`. */
   inclusiveEnd?: boolean;
-  /** Tolerance added to upper bound of `start` (`start <= t + startEps`). Default `0`. */
   startEps?: number;
-  /** Offset added to lower bound of `end` (`end >= t + endEps` or `> t + endEps`). Default `0`. */
   endEps?: number;
 }
 
@@ -23,11 +13,6 @@ const SUPER_BLOCK_SHIFT = 12; // 4096
 const SUPER_BLOCK_SIZE = 1 << SUPER_BLOCK_SHIFT;
 const SUPER_BLOCK_MASK = SUPER_BLOCK_SIZE - 1;
 
-/**
- * Static, cache-friendly TypedArray interval index using sorted `starts`, monotone `prefixMaxEnd`,
- * and 2-level `blockMaxEnd` (64) / `superBlockMaxEnd` (4096) skipping so even a bar-1 drone
- * spanning `[0, 1000]` never degrades point or range queries to `O(N)`.
- */
 export class IntervalTimeIndex<T> {
   private readonly items: T[];
   private readonly starts: Float64Array;
@@ -79,7 +64,6 @@ export class IntervalTimeIndex<T> {
       order[i] = i;
     }
 
-    // Stable deterministic ascending sort by (start, end, originalIndex)
     order.sort((a, b) => rawStarts[a] - rawStarts[b] || rawEnds[a] - rawEnds[b] || a - b);
 
     const items = new Array<T>(n);
@@ -131,7 +115,6 @@ export class IntervalTimeIndex<T> {
     return this.items;
   }
 
-  /** First index `i` where `starts[i] > target` (so all indices `< hi` have `starts[i] <= target`). */
   private upperBoundStart(target: number): number {
     const starts = this.starts;
     let lo = 0;
@@ -147,7 +130,6 @@ export class IntervalTimeIndex<T> {
     return lo;
   }
 
-  /** First index `i` in `[0, limit)` where `prefixMaxEnd[i] >= threshold` (or `>` if `!inclusiveEnd`). */
   private lowerBoundPrefixMaxEnd(threshold: number, limit: number, inclusiveEnd: boolean): number {
     const pMax = this.prefixMaxEnd;
     let lo = 0;
@@ -174,10 +156,6 @@ export class IntervalTimeIndex<T> {
     return lo;
   }
 
-  /**
-   * Zero-allocation range overlap query (`start <= maxEnd && end >= minStart`).
-   * Clears `out.length = 0`, appends matches in deterministic ascending `start` order, and returns count.
-   */
   public queryRangeInto(minStart: number, maxEnd: number, out: T[]): number {
     out.length = 0;
     if (
@@ -239,14 +217,12 @@ export class IntervalTimeIndex<T> {
     return count;
   }
 
-  /** Convenience wrapper returning `out` (or a newly allocated array if `out` is omitted). */
   public queryRange(minStart: number, maxEnd: number, out?: T[]): T[] {
     const target = out ?? [];
     this.queryRangeInto(minStart, maxEnd, target);
     return target;
   }
 
-  /** Zero-allocation callback range overlap query (`start <= maxEnd && end >= minStart`). */
   public forEachInRange(minStart: number, maxEnd: number, visitor: (item: T) => void): number {
     if (
       this.length === 0 ||
@@ -307,7 +283,6 @@ export class IntervalTimeIndex<T> {
     return count;
   }
 
-  /** Zero-allocation point overlap query. Clears `out.length = 0`, returns match count. */
   public queryPointInto(t: number, out: T[], opts?: PointQueryOptions): number {
     out.length = 0;
     if (this.length === 0 || Number.isNaN(t)) {
@@ -406,7 +381,6 @@ export class IntervalTimeIndex<T> {
     return count;
   }
 
-  /** Convenience wrapper returning `out` (or a new array if `out` is omitted). */
   public queryPoint(t: number, opts?: PointQueryOptions, out?: T[]): T[] {
     const target = out ?? [];
     this.queryPointInto(t, target, opts);
@@ -516,10 +490,6 @@ export class IntervalTimeIndex<T> {
   }
 }
 
-/* =========================================================================
- * Unified Zero-Allocation PlayheadBus (aliased as PlayheadStore)
- * ========================================================================= */
-
 export interface PlayheadSnapshot {
   isPlaying: boolean;
   /** Quarter beats (4 = 1 whole note in 4/4) */
@@ -535,7 +505,6 @@ export interface PlayheadSnapshot {
   refreshRateHz: number;
   /** 1-based measure number: `Math.floor(quarterBeat / 4) + 1` */
   measureNumber: number;
-  /** 1-based integer beat in measure (1..4): `Math.floor(quarterBeat % 4) + 1` */
   beatInMeasure: number;
   /** Monotonically incremented on explicit seek / stop / playState flip */
   generation: number;
@@ -559,14 +528,12 @@ export interface PlayheadPublishInput {
   refreshRateHz?: number;
   /** Compatibility alias for `refreshRateHz` */
   currentRefreshRateHz?: number;
-  /** Set true on explicit seek/stop/start to notify all listener tiers unconditionally */
   forceNotify?: boolean;
 }
 
 export type PlayheadListener = (snapshot: Readonly<PlayheadSnapshot>) => void;
 
 export class PlayheadBus {
-  // Single mutable snapshot object: zero per-frame heap allocations at 60–240 Hz
   private readonly state: PlayheadSnapshot = {
     isPlaying: false,
     quarterBeat: 0,
@@ -587,7 +554,6 @@ export class PlayheadBus {
   private readonly measureListeners = new Set<PlayheadListener>();
   private readonly transportMetaListeners = new Set<PlayheadListener>();
 
-  // Hysteresis state for refresh-rate jitter suppression (e.g. 59 <-> 60 or 119 <-> 120)
   private pendingHzCandidate: number | null = null;
   private pendingHzStreak = 0;
 
@@ -609,7 +575,6 @@ export class PlayheadBus {
     return this.subscribeFrame(listener, emitImmediate);
   }
 
-  /** 60–240 Hz VSync tier: imperative SVG/DOM playhead cursors & active-note index queries. */
   public subscribeFrame(listener: PlayheadListener, emitImmediate: boolean = false): () => void {
     this.frameListeners.add(listener);
     if (emitImmediate) {
@@ -624,7 +589,6 @@ export class PlayheadBus {
     };
   }
 
-  /** ~2–4 Hz: fires ONLY on integer `(measureNumber, beatInMeasure)` change, `isPlaying` flip, or `forceNotify`. */
   public subscribeBeat(listener: PlayheadListener, emitImmediate: boolean = false): () => void {
     this.beatListeners.add(listener);
     if (emitImmediate) {
@@ -639,7 +603,6 @@ export class PlayheadBus {
     };
   }
 
-  /** ~0.5–1 Hz: fires ONLY on integer `measureNumber` change, `isPlaying` flip, or `forceNotify`. */
   public subscribeMeasure(listener: PlayheadListener, emitImmediate: boolean = false): () => void {
     this.measureListeners.add(listener);
     if (emitImmediate) {
@@ -654,7 +617,6 @@ export class PlayheadBus {
     };
   }
 
-  /** Low-freq: fires ONLY on `isPlaying` flip, `tempoBpm` change, 2-frame hysteresis `refreshRateHz` change, or `forceNotify`. */
   public subscribeTransportMeta(
     listener: PlayheadListener,
     emitImmediate: boolean = false
@@ -682,7 +644,6 @@ export class PlayheadBus {
     totalQuarterBeats?: number,
     totalDurationSec?: number
   ): void;
-  /** Object overload for low-frequency control transitions (seek/stop/reset/tests). */
   public publish(input: PlayheadPublishInput): void;
   public publish(
     first: number | PlayheadPublishInput,
@@ -769,7 +730,6 @@ export class PlayheadBus {
       forced = Boolean(first.forceNotify);
     }
 
-    // 2-frame refresh-rate hysteresis while playing to suppress 59<->60 / 119<->120 jitter
     if (nextHz !== undefined && nextHz > 0 && Number.isFinite(nextHz)) {
       if (!s.isPlaying || forced) {
         s.refreshRateHz = nextHz;
@@ -799,7 +759,6 @@ export class PlayheadBus {
       s.generation++;
     }
 
-    // 1. Frame listeners (60–240 Hz imperative cursors)
     if (this.frameListeners.size > 0) {
       for (const fn of this.frameListeners) {
         try {
@@ -810,7 +769,6 @@ export class PlayheadBus {
       }
     }
 
-    // 2. Integer beat listeners (~2–4 Hz: Transport M:B, Mixer meter tick)
     if (
       this.beatListeners.size > 0 &&
       (forced || playStateChanged || s.measureNumber !== prevMeasure || s.beatInMeasure !== prevBeat)
@@ -824,7 +782,6 @@ export class PlayheadBus {
       }
     }
 
-    // 3. Integer measure listeners (~0.5–1 Hz: CodeEditor active-measure scroll)
     if (
       this.measureListeners.size > 0 &&
       (forced || playStateChanged || s.measureNumber !== prevMeasure)
@@ -838,7 +795,6 @@ export class PlayheadBus {
       }
     }
 
-    // 4. Transport metadata listeners (isPlaying flip, tempo change, stabilized Hz change)
     if (
       this.transportMetaListeners.size > 0 &&
       (forced || playStateChanged || s.tempoBpm !== prevTempo || s.refreshRateHz !== prevHz)

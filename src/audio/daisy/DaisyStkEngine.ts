@@ -151,10 +151,6 @@ function fastTanh(x: number): number {
   return (x * (27 + x2)) / (27 + 9 * x2);
 }
 
-/**
- * Pure-MIT Electro-Smith DaisySP (`daisy:*`) & Stanford Synthesis ToolKit (`stk:*`)
- * Physical Modeling & Waveguide Synthesis Engine.
- */
 export class DaisyStkEngine {
   public static readonly PATCH_CATALOG: DaisyStkPatchId[] = Object.keys(
     DAISY_STK_PATCH_SPECS
@@ -350,7 +346,6 @@ export class DaisyStkEngine {
       return ((rngState >>> 0) / 4294967296) * 2 - 1;
     };
 
-    // Per-note delay lines for waveguide models
     const delayLines: Float32Array[] = [];
     const delayWriteIdx = new Int32Array(numNotes);
     const lpStates = new Float32Array(numNotes);
@@ -437,7 +432,6 @@ export class DaisyStkEngine {
             const dLen = buf.length;
             const rIdx = delayWriteIdx[n];
             const delayed = buf[rIdx];
-            // Jawari curved-bridge nonlinear dispersion allpass & harmonic buzz
             const jawariBuzz =
               patchId === 'stk:sitar' || jawariNorm > 0.1
                 ? fastTanh(delayed * (1.2 + jawariNorm * 3.4))
@@ -472,7 +466,6 @@ export class DaisyStkEngine {
             const jetDelayed = buf[jetIdx];
             const breathNoise = nextRand() * (0.08 + breathNorm * 0.22);
             const pressureDiff = (0.65 + breathNorm * 0.35) * env + breathNoise - jetDelayed * 0.55;
-            // STK Jet cubic nonlinearity: x - x^3 clamped
             const xClamped = Math.max(-1.1, Math.min(1.1, pressureDiff));
             const jetNonLin =
               patchId === 'stk:flute'
@@ -570,7 +563,6 @@ export class DaisyStkEngine {
       const highR = sumR * env - svfLowR - qSvf * svfBandR;
       svfBandR += fSvf * highR;
 
-      // 1st-order DC blocker
       const rawOutL = svfLowL * gainL;
       const rawOutR = svfLowR * gainR;
       dcOutL = rawOutL - dcInL + 0.998 * dcOutL;

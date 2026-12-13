@@ -284,9 +284,6 @@ export class SuperColliderEngine {
     };
   }
 
-  /**
-   * Encodes an ASCII string into a 4-byte null-padded OSC 1.1 string buffer.
-   */
   public static encodeOscString(str: string): Uint8Array {
     const rawLen = str.length + 1; // +1 for mandatory null terminator
     const paddedLen = (rawLen + 3) & ~3;
@@ -297,11 +294,6 @@ export class SuperColliderEngine {
     return out;
   }
 
-  /**
-   * Encodes an `scsynth` `/s_new` OSC 1.1 message packet:
-   * `/s_new`, `synthDefName` (s), `nodeId` (i), `addAction` (i), `targetGroupId` (i),
-   * followed by `key` (s), `value` (f | i | s) pairs.
-   */
   public static encodeOscSNewMessage(
     synthDefName: string,
     nodeId: number = -1,
@@ -364,9 +356,6 @@ export class SuperColliderEngine {
     return packet;
   }
 
-  /**
-   * Wraps one or more binary OSC messages into a timestamped OSC 1.1 `#bundle` packet.
-   */
   public static encodeOscTimedBundle(
     timeSeconds: number,
     messages: Uint8Array[]
@@ -395,10 +384,6 @@ export class SuperColliderEngine {
     return out;
   }
 
-  /**
-   * Compiles all melodic events in a `CompiledScore` into a sequence of timestamped
-   * binary OSC 1.1 `#bundle` packets ready for UDP/WebSocket transmission to `scsynth`.
-   */
   public static buildScoreOscBundles(score: CompiledScore): Uint8Array[] {
     const tempo = Math.max(20, score.meta?.tempo || 120);
     const secPerWhole = (60 / tempo) * 4;
@@ -447,10 +432,6 @@ export class SuperColliderEngine {
     return bundles;
   }
 
-  /**
-   * Exports a `CompiledScore` into a standalone, self-booting SuperCollider (`.scd`)
-   * `sclang` script containing `SynthDef(...).add` declarations and `Ppar` / `Pbind` patterns.
-   */
   public static exportSuperColliderScd(score: CompiledScore): string {
     const title = score.meta?.title || 'Tenuto Studio 5 Composition';
     const tempo = Math.max(20, score.meta?.tempo || 120);
@@ -556,11 +537,6 @@ export class SuperColliderEngine {
     return lines.join('\n');
   }
 
-  /**
-   * Synthesizes a `sc:*` UGen-Graph voice directly into `trackLeft` and `trackRight` stereo PCM stems.
-   * Supports polyphonic chords (`item.chordVoices`), `.glide(ms)` / `mpeBend`, `.filter(start, end)`,
-   * `.detune()`, `.vowel()`, and ADSR envelopes with zero external dependencies.
-   */
   public static renderUGenVoiceIntoStereo(
     trackLeft: Float32Array,
     trackRight: Float32Array,
@@ -691,7 +667,6 @@ export class SuperColliderEngine {
       return ((rngState >>> 0) / 4294967296) * 2 - 1;
     };
 
-    // Per-note state arrays for oscillators / waveguides / Gendy breakpoints
     const p1 = new Float64Array(numNotes);
     const p2 = new Float64Array(numNotes);
     const p3 = new Float64Array(numNotes);
@@ -706,7 +681,6 @@ export class SuperColliderEngine {
       p5[n] = (nextRand() + 1) * 0.5;
     }
 
-    // Karplus-Strong delay lines (`Pluck.ar`)
     const ksLines: Float32Array[] = [];
     const ksWriteIdx = new Int32Array(numNotes);
     const ksLpState = new Float32Array(numNotes);
@@ -722,7 +696,6 @@ export class SuperColliderEngine {
       }
     }
 
-    // Gendy1 stochastic states
     const gendyAmp = new Float32Array(numNotes);
     const gendyTarget = new Float32Array(numNotes);
     const gendyPhase = new Float32Array(numNotes);
@@ -733,13 +706,11 @@ export class SuperColliderEngine {
       }
     }
 
-    // Chamberlin 2-pole SVF state (`RLPF.ar` / `LPF.ar`)
     let svfLowL = 0;
     let svfBandL = 0;
     let svfLowR = 0;
     let svfBandR = 0;
 
-    // 1st-order DC blocker state (R = 0.998)
     let dcInL = 0;
     let dcOutL = 0;
     let dcInR = 0;
@@ -761,7 +732,6 @@ export class SuperColliderEngine {
       const tSec = i * dtBase;
       const uNorm = Math.min(1, i / Math.max(1, len - 1));
 
-      // Linen / ADSR envelope (`EnvGen.kr`)
       let env = 1.0;
       if (tSec < attackSec) {
         env = tSec / attackSec;
@@ -775,7 +745,6 @@ export class SuperColliderEngine {
         env = sustainLevel * Math.exp(-relT / Math.max(0.015, releaseSec * 0.38));
       }
 
-      // Dynamic filter cutoff sweep
       let instCutoff = baseCutoff + (targetCutoff - baseCutoff) * uNorm;
       if (phys?.cutoffMod) {
         instCutoff = ContinuousSynthEngine.evaluateWindowedModulation(
@@ -1011,7 +980,6 @@ export class SuperColliderEngine {
         sigR += voiceSampleR;
       }
 
-      // 2-Pole Chamberlin SVF Low-Pass (`RLPF.ar` / `DFM1.ar` / `MoogFF.ar`)
       const fCoeff = Math.min(
         0.78,
         2 * Math.sin(Math.PI * Math.min(0.42, instCutoff * dtBase))

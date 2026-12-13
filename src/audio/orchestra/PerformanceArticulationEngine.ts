@@ -1,32 +1,6 @@
-/**
- * src/audio/orchestra/PerformanceArticulationEngine.ts
- * Pure 5-pass lookahead articulation planner & 256-voice zero-allocation SoA runtime
- * (Tenuto Studio 5 v5.7.2).
- *
- * Implements:
- * - Pass 1: Auto-Divisi (1/sqrt(N) gain compensation + stereo/timing/detune/RR decorrelation)
- * - Pass 2: Lookahead Hybrid Legato (45-110 ms velocity-scaled offset, 30-65 ms equal-power
- *   cos/sin overlap, interval-scaled portamento glide, same-pitch -4..-6 dB re-bow dip + RR swap,
- *   skipping false re-bow on .trem slices)
- * - Pass 3: Neighbor-Borrowing Round-Robin ([0, +1, -1, +2] range-clamped cycle + bilinear
- *   inverse spectral tilt + formantScale + deterministic humanization)
- * - Pass 4: Phase-Matched Note-Head Overlays (.marc, .sfz, .fp, .rfz + zero-crossing alignment + .fp drop)
- * - Pass 5: Delayed Coupled Vibrato (onset delay + smoothstep ramp into coupled FM + AM + body-formant
- *   modulation driven by CC21 Vib(t), strictly bypassed when nonVib === true)
- *
- * ZERO `const enum` declarations (`isolatedModules: true`).
- * ZERO runtime imports from StudioAudioEngine, OrchestralDynamicsDsp, ContinuousSynthEngine, or SoundfontLibrary.
- * ZERO heap allocations inside hot runtime methods (`allocateVoice`, `releaseVoice`, `evaluateBlock`,
- * `processRrTiltBlock`, `accumulateOverlayBlock`).
- */
 
 import type { AtomicEvent, EventPhysics } from '../../parser/ASTSerializer';
 
-// ---------------------------------------------------------------------------
-// Public Types & `as const` Code Maps (ZERO `const enum`)
-// ---------------------------------------------------------------------------
-
-/** Canonical articulation family classification (distinct from `types.ts`'s `OrchestralFamily`). */
 export type ArticulationFamily =
   | 'strings_bowed'
   | 'strings_plucked'
@@ -79,7 +53,6 @@ export interface ArticulationEventInput {
   isEnsembleSection?: boolean;
   voiceSeed?: number;
   cc21Curve?: ReadonlyArray<{ timeSec: number; value01: number }>;
-  /** Set true when the host engine already applies a descending dynamic/expression curve on `.fp`. */
   hasExternalDynamicCurve?: boolean;
 }
 
@@ -88,7 +61,6 @@ export interface ArticulationPlan {
   family: ArticulationFamily;
   familyCode: ArticulationFamilyCode;
 
-  // --- 1. Lookahead Hybrid Legato & Same-Pitch Re-Bow ---
   isLegatoTarget: boolean;
   hasLegatoNext: boolean;
   sampleOffsetSec: number;
@@ -101,16 +73,13 @@ export interface ArticulationPlan {
   rebowDipGain: number;
   rebowDipSec: number;
 
-  // --- 2. Phase-Matched Note-Head Overlays ---
   overlayKind: OverlayKind;
   overlayGain: number;
   overlayDurSec: number;
   fpDropSec: number;
   fpSustainFloor: number;
-  /** True when an external dynamic/expression target curve already handles `.fp` decay. */
   fpDropManagedExternally?: boolean;
 
-  // --- 3. Neighbor-Borrowing Round-Robin & Deterministic Humanization ---
   rrSlot: number;
   rrSemitoneOffset: number;
   borrowedMidi: number;
@@ -123,7 +92,6 @@ export interface ArticulationPlan {
   humanGainScalar: number;
   deterministicSeed: number;
 
-  // --- 4. Delayed Coupled Vibrato ---
   vibratoEnabled: boolean;
   vibratoDelaySec: number;
   vibratoRampSec: number;
@@ -135,7 +103,6 @@ export interface ArticulationPlan {
   vibratoCc21Default: number;
   vibratoCc21Points: Float32Array | null;
 
-  // --- 5. Auto-Divisi ---
   isEnsembleSection: boolean;
   divisiCount: number;
   divisiVoiceIndex: number;
@@ -144,7 +111,6 @@ export interface ArticulationPlan {
   divisiTimingOffsetSec: number;
   divisiDetuneCents: number;
 
-  // --- Pre-multiplied Convenience Scalars ---
   combinedPitchRatio: number;
   combinedGainScalar: number;
   plannedStartSec: number;
@@ -169,29 +135,16 @@ export interface ArticulationBlockOut {
   finished: boolean;
 }
 
-// ---------------------------------------------------------------------------
-// Hoisted Module-Scope Constants (Zero Per-Note Allocation)
-// ---------------------------------------------------------------------------
-
 /** Deterministic 4-step Neighbor-Borrowing RR semitone cycle. */
 export const RR_SEMITONE_CYCLE = new Int8Array([0, 1, -1, 2]);
 
-/**
- * Pitch-tracking 1st-order all-pass corner-frequency ratios (f_ap / f0) per RR slot.
- * H_ap(z) = (a + z^-1) / (1 + a*z^-1) preserves 100% flat magnitude response (|H_ap| === 1)
- * while spacing fundamental phase across RR hits at [0, -90, -45, -135] deg and dispersing
- * harmonic phases nonlinearly so repeated identical-pitch staccato hits stay tonally natural
- * and genuinely decorrelated (|r| < 0.85 even when onset-aligned at the exact same pitch).
- */
 const RR_ALLPASS_FREQ_RATIO = new Float32Array([0.0, 1.0, 2.41421356, 0.41421356]);
 
-/** Asymmetric cent detune offsets for Auto-Divisi chord voices (N up to 16). */
 export const DIVISI_DETUNE_CENTS = new Float32Array([
   0.0, -3.7, 2.9, -6.1, 5.3, -2.1, 7.4, -4.8,
   3.6, -7.2, 6.2, -1.7, 4.5, -5.6, 8.1, -3.2,
 ]);
 
-/** Pre-baked 33-point equal-power WebAudio setValueCurveAtTime tables (zero per-note alloc). */
 export const COS_FADE_CURVE_33 = new Float32Array(33);
 export const SIN_FADE_CURVE_33 = new Float32Array(33);
 for (let i = 0; i < 33; i++) {
@@ -390,10 +343,6 @@ const SOLO_TOKEN_RE = /\bsolo\b/i;
 
 const DENORMAL_FLUSH_EPS = 1e-25;
 
-// ---------------------------------------------------------------------------
-// Pure Helpers & Zero-Trig Math
-// ---------------------------------------------------------------------------
-
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
@@ -410,7 +359,6 @@ function flushDenormal(v: number): number {
   return v > -DENORMAL_FLUSH_EPS && v < DENORMAL_FLUSH_EPS ? 0.0 : v;
 }
 
-/** Refined parabolic sine approximating sin(2*PI*p) for any finite p (< 0.11% max err). */
 export function fastSinNorm(p: number): number {
   const pw = p - Math.floor(p);
   const x = pw < 0.5 ? pw * 2.0 : (pw - 1.0) * 2.0;
@@ -450,10 +398,6 @@ function hasMod(physics: EventPhysics | undefined, target: string): boolean {
   }
   return false;
 }
-
-// ---------------------------------------------------------------------------
-// Pass 0: Exported Classification & Phase-Matching Helpers
-// ---------------------------------------------------------------------------
 
 export function classifyOrchestralFamily(
   sfInstrument?: string | null,
@@ -502,11 +446,6 @@ export function isAutoDivisiSectionTrack(
   return SECTION_TOKEN_RE.test(combined);
 }
 
-/**
- * Scans up to one fundamental period forward from `nominalStartSample` to locate the first
- * clean positive-going zero crossing matching the note-head overlay generator's initial phase (0).
- * Accepts both normalized `Float32Array` buffers and 16-bit PCM `Int16Array` SFZ zones.
- */
 export function findPhaseMatchedStartSample(
   channelData: Float32Array | Int16Array,
   nominalStartSample: number,
@@ -552,10 +491,6 @@ export function findPhaseMatchedStartSample(
 
   return bestFallbackIdx >= 0 ? bestFallbackIdx : clampedNominal;
 }
-
-// ---------------------------------------------------------------------------
-// Internal Planner Helpers
-// ---------------------------------------------------------------------------
 
 function resolveNormalizedVelocity(input: ArticulationEventInput): number {
   if (input.normalizedVelocity !== undefined && Number.isFinite(input.normalizedVelocity)) {
@@ -661,7 +596,6 @@ function extractCc21(
 ): { defaultVal: number; points: Float32Array | null } {
   const p = input.event.physics;
 
-  // 1. Check physics.automations for CC21 / vibrato
   if (p?.automations && p.automations.length > 0) {
     for (let i = 0; i < p.automations.length; i++) {
       const auto = p.automations[i];
@@ -692,7 +626,6 @@ function extractCc21(
     }
   }
 
-  // 2. Check track-level cc21Curve sliced to note window
   if (input.cc21Curve && input.cc21Curve.length > 0) {
     const curve = input.cc21Curve;
     const t0 = input.startSec;
@@ -727,7 +660,6 @@ function extractCc21(
     return { defaultVal: pts[1], points: pts };
   }
 
-  // 3. Check physics.cc when controller === 21 (Seam S-06 fix)
   if (p?.cc && p.cc.controller === 21 && p.cc.values && p.cc.values.length > 0) {
     const vals = p.cc.values;
     if (vals.length === 1) {
@@ -748,7 +680,6 @@ function extractCc21(
     return { defaultVal: pts[1], points: pts };
   }
 
-  // 4. Default velocity-coupled CC21 baseline
   const baseline = explicitVib ? 0.85 : clamp(0.42 + 0.45 * velNorm, 0.35, 0.9);
   return { defaultVal: baseline, points: null };
 }
@@ -817,10 +748,6 @@ function createDefaultPlan(
   };
 }
 
-// ---------------------------------------------------------------------------
-// 5-Pass Pure Lookahead Planner
-// ---------------------------------------------------------------------------
-
 export function planArticulationTimeline(
   events: ReadonlyArray<ArticulationEventInput>,
   options?: ArticulationPlannerOptions
@@ -833,7 +760,6 @@ export function planArticulationTimeline(
   const enableMicroTiming = options?.enableMicroTiming !== false;
   const globalSeed = (options?.globalSeed ?? 0x5720a11c) | 0;
 
-  // Group non-grid event indices by canonical trackId
   const trackGroups = new Map<string, number[]>();
 
   for (let i = 0; i < count; i++) {
@@ -869,7 +795,6 @@ export function planArticulationTimeline(
     bucket.push(i);
   }
 
-  // Execute 5 deterministic passes per track
   for (const [, indices] of trackGroups) {
     indices.sort((a, b) => {
       const dt = events[a].startSec - events[b].startSec;
@@ -877,9 +802,6 @@ export function planArticulationTimeline(
       return events[a].midi - events[b].midi;
     });
 
-    // =========================================================================
-    // PASS 1: Auto-Divisi Chord Clustering & Polyphony Detection
-    // =========================================================================
     const clusters: number[][] = [];
     for (let idx = 0; idx < indices.length; idx++) {
       const evIdx = indices[idx];
@@ -894,16 +816,13 @@ export function planArticulationTimeline(
       }
     }
 
-    // Track active prior notes for sustained polyphonic overlap detection
     const activePrior: number[] = [];
 
     for (let c = 0; c < clusters.length; c++) {
       const cluster = clusters[c];
-      // Sort cluster voices low-to-high by MIDI
       cluster.sort((a, b) => events[a].midi - events[b].midi);
       const clusterStart = events[cluster[0]].startSec;
 
-      // Prune completed notes from activePrior
       let writeIdx = 0;
       let nonLegatoOverlap = 0;
       for (let p = 0; p < activePrior.length; p++) {
@@ -967,9 +886,6 @@ export function planArticulationTimeline(
       }
     }
 
-    // =========================================================================
-    // PASS 2: Lookahead Hybrid Legato, Portamento & Same-Pitch Re-Bow
-    // =========================================================================
     const forceRrSwap = new Uint8Array(indices.length);
     const prevPlanIdxByEvent = new Int32Array(count).fill(-1);
     const eventPosInTrack = new Map<number, number>();
@@ -1022,7 +938,6 @@ export function planArticulationTimeline(
 
         currPlan.isLegatoTarget = isLegatoTarget;
 
-        // Velocity-scaled sample offset transient bypass (45-110 ms on legato)
         if (isLegatoTarget) {
           const rawOffsetMs = lerp(
             profile.legatoOffsetMaxMs,
@@ -1030,7 +945,6 @@ export function planArticulationTimeline(
             velNorm
           );
           let offsetSec = clamp(rawOffsetMs, 45.0, 110.0) * 0.001;
-          // Seam S-10: cap sample offset on rapid tremolo slices
           if (isTremolo) {
             offsetSec = Math.min(offsetSec, 0.15 * Math.max(0.01, curr.durSec));
           }
@@ -1041,7 +955,6 @@ export function planArticulationTimeline(
           currPlan.sampleOffsetSec = profile.defaultOffsetMs * 0.001;
         }
 
-        // Equal-power cos/sin crossfade (30-65 ms) + Portamento + Same-Pitch Re-Bow
         if (prevIdx >= 0) {
           const prev = events[prevIdx];
           const prevPlan = plans[prevIdx];
@@ -1075,7 +988,6 @@ export function planArticulationTimeline(
             );
           }
 
-          // Interval-scaled Portamento Pitch Glide
           const deltaSemi = prev.midi - curr.midi;
           const absSemi = Math.abs(deltaSemi);
           const cp = curr.event.physics;
@@ -1096,7 +1008,6 @@ export function planArticulationTimeline(
             if (hasExplicitGlideMs) {
               glideSec = clamp((cp!.glideMs as number) * 0.001, 0.025, 0.45);
             } else if (hasExplicitPort) {
-              // Bare .portamento / .port (glideMs === undefined): interval-scaled glide
               glideSec = clamp(
                 (0.035 + 0.014 * absSemi) * (1.12 - 0.24 * velNorm),
                 0.04,
@@ -1117,7 +1028,6 @@ export function planArticulationTimeline(
                 : Math.sign(deltaSemi) * Math.min(absSemi, 4.0);
           }
 
-          // Same-pitch legato re-bow (-4 to -6 dB dip + forced RR swap; EXCLUDE .trem per S-10!)
           if (isLegatoTarget && curr.midi === prev.midi && !isTremolo) {
             currPlan.isSamePitchRebow = true;
             const dipDb = -4.0 - 2.0 * (1.0 - velNorm); // -4 dB @ ff .. -6 dB @ pp
@@ -1132,9 +1042,6 @@ export function planArticulationTimeline(
       }
     }
 
-    // =========================================================================
-    // PASS 3: Neighbor-Borrowing Round-Robin & Deterministic Humanization
-    // =========================================================================
     const lastRrSlotByMidi = new Map<number, number>();
 
     for (let idx = 0; idx < indices.length; idx++) {
@@ -1156,7 +1063,6 @@ export function planArticulationTimeline(
       }
       lastRrSlotByMidi.set(item.midi, rrSlot);
 
-      // Range clamping against playable instrument range
       const [minMidi, maxMidi] = resolveInstrumentRange(item, profile);
       const rawOffset = RR_SEMITONE_CYCLE[rrSlot];
       let offset = rawOffset;
@@ -1179,7 +1085,6 @@ export function planArticulationTimeline(
       plan.rrTiltPivotHz = profile.rrTiltPivotHz;
       plan.rrFormantShiftRatio = Math.pow(2.0, offset / 12.0);
 
-      // Deterministic 3-step LCG humanization (timing, pitch, gain)
       let lcg = plan.deterministicSeed | 0;
       lcg = (Math.imul(lcg, 1664525) + 1013904223) | 0;
       const uTime = ((lcg >>> 16) / 32768.0) - 1.0;
@@ -1203,9 +1108,6 @@ export function planArticulationTimeline(
       plan.humanDetuneCents = uPitch * maxPitchCents;
       plan.humanGainScalar = Math.pow(10.0, (uGain * maxGainDb) / 20.0);
 
-      // =======================================================================
-      // PASS 4: Phase-Matched Note-Head Overlays (.marc, .sfz, .fp, .rfz)
-      // =======================================================================
       const velNorm = clamp(resolveNormalizedVelocity(item), 0.05, 1.0);
       const velCurve = Math.pow(velNorm, 0.85);
       const overlayKind = detectOverlayKind(item.event.physics);
@@ -1236,9 +1138,6 @@ export function planArticulationTimeline(
         plan.overlayGain = lerp(0.3, 0.65, velCurve);
       }
 
-      // =======================================================================
-      // PASS 5: Delayed Coupled Vibrato & CC21 Vib(t)
-      // =======================================================================
       const p = item.event.physics;
       const explicitNonVib =
         p?.vibrato === false ||
@@ -1303,7 +1202,6 @@ export function planArticulationTimeline(
         plan.vibratoCc21Points = cc21.points;
       }
 
-      // Pre-multiplied convenience scalars
       plan.combinedPitchRatio =
         plan.rrPitchCompensationRatio *
         Math.pow(2.0, (plan.humanDetuneCents + plan.divisiDetuneCents) / 1200.0);
@@ -1319,26 +1217,19 @@ export function planArticulationTimeline(
   return plans;
 }
 
-// ---------------------------------------------------------------------------
-// 256-Voice Fixed-Capacity Zero-Allocation SoA Runtime Engine
-// ---------------------------------------------------------------------------
-
 export class PerformanceArticulationEngine {
   public readonly maxVoices: number;
 
-  // O(1) free-list stack
   private readonly freeSlots: Int32Array;
   private freeTop: number;
   private readonly active: Uint8Array;
 
-  // Voice timing & fundamental
   private readonly sampleRate: Float32Array;
   private readonly elapsedSec: Float64Array;
   private readonly durSec: Float64Array;
   private readonly baseFreqHz: Float32Array;
   private readonly familyCode: Uint8Array;
 
-  // Legato crossfade & re-bow dip
   private readonly xfadeInSec: Float32Array;
   private readonly xfadeOutSec: Float32Array;
   private readonly xfadeOutStartSec: Float32Array;
@@ -1346,11 +1237,9 @@ export class PerformanceArticulationEngine {
   private readonly rebowDipSec: Float32Array;
   private readonly rebowDipGain: Float32Array;
 
-  // Portamento glide
   private readonly glideSec: Float32Array;
   private readonly glideStartSemis: Float32Array;
 
-  // Note-head overlay & .fp drop
   private readonly overlayKind: Uint8Array;
   private readonly overlayDurSec: Float32Array;
   private readonly overlayGain: Float32Array;
@@ -1363,7 +1252,6 @@ export class PerformanceArticulationEngine {
   private readonly fpSustainFloor: Float32Array;
   private readonly fpDropSuppressed: Uint8Array;
 
-  // RR inverse spectral tilt + 1st-order all-pass phase-dispersal filter (stereo)
   private readonly rrTiltActive: Uint8Array;
   private readonly rrShelfActive: Uint8Array;
   private readonly rrTiltB0: Float32Array;
@@ -1381,7 +1269,6 @@ export class PerformanceArticulationEngine {
   private readonly rrApY1R: Float32Array;
   private readonly rrFormantShift: Float32Array;
 
-  // Delayed coupled vibrato
   private readonly vibEnabled: Uint8Array;
   private readonly vibDelaySec: Float32Array;
   private readonly vibRampSec: Float32Array;
@@ -1395,14 +1282,12 @@ export class PerformanceArticulationEngine {
   private readonly vibCc21Smoothed: Float32Array;
   private readonly vibCurveRef: Array<Float32Array | null>;
 
-  // Base scalars & previous-block continuity
   private readonly basePitchRatio: Float32Array;
   private readonly baseGainScalar: Float32Array;
   private readonly prevGain: Float32Array;
   private readonly prevPitchRatio: Float32Array;
   private readonly prevFormantScale: Float32Array;
 
-  // Single pre-allocated scratch output struct
   private readonly scratchOut: ArticulationBlockOut;
 
   constructor(maxVoices: number = 256) {
@@ -1528,7 +1413,6 @@ export class PerformanceArticulationEngine {
     this.baseFreqHz[slot] = f0;
     this.familyCode[slot] = plan.familyCode;
 
-    // Legato & re-bow
     this.xfadeInSec[slot] = plan.legatoInCrossfadeSec;
     this.xfadeOutSec[slot] = plan.hasLegatoNext ? plan.legatoOutCrossfadeSec : 0.0;
     this.xfadeOutStartSec[slot] = plan.hasLegatoNext
@@ -1538,11 +1422,9 @@ export class PerformanceArticulationEngine {
     this.rebowDipSec[slot] = plan.rebowDipSec;
     this.rebowDipGain[slot] = plan.rebowDipGain;
 
-    // Portamento
     this.glideSec[slot] = plan.portamentoGlideSec;
     this.glideStartSemis[slot] = plan.portamentoStartSemitones;
 
-    // Note-head overlay & .fp
     this.overlayKind[slot] = plan.overlayKind;
     this.overlayDurSec[slot] = plan.overlayDurSec;
     this.overlayGain[slot] = plan.overlayGain;
@@ -1559,7 +1441,6 @@ export class PerformanceArticulationEngine {
         : Boolean(plan.fpDropManagedExternally);
     this.fpDropSuppressed[slot] = suppressFp ? 1 : 0;
 
-    // 1st-order bilinear symmetric inverse spectral tilt filter + 1st-order all-pass phase dispersal
     this.rrTiltX1L[slot] = 0.0;
     this.rrTiltY1L[slot] = 0.0;
     this.rrTiltX1R[slot] = 0.0;
@@ -1601,7 +1482,6 @@ export class PerformanceArticulationEngine {
 
     this.rrTiltActive[slot] = shelfActive || apRatio > 0.0 ? 1 : 0;
 
-    // Delayed coupled vibrato
     this.vibEnabled[slot] = plan.vibratoEnabled ? 1 : 0;
     this.vibDelaySec[slot] = plan.vibratoDelaySec;
     this.vibRampSec[slot] = plan.vibratoRampSec;
@@ -1612,11 +1492,9 @@ export class PerformanceArticulationEngine {
     this.vibMaxAmDepth[slot] = plan.vibratoMaxAmDepth;
     this.vibMaxFormantShift[slot] = plan.vibratoMaxFormantShift;
     this.vibCc21Default[slot] = plan.vibratoCc21Default;
-    // G-02: initialize k-rate smoother to default so there is no cold-start lag
     this.vibCc21Smoothed[slot] = plan.vibratoCc21Default;
     this.vibCurveRef[slot] = plan.vibratoCc21Points;
 
-    // Base scalars & smooth t = 0 continuity
     this.basePitchRatio[slot] = plan.combinedPitchRatio;
     this.baseGainScalar[slot] = plan.combinedGainScalar;
     this.prevGain[slot] = plan.legatoInCrossfadeSec > 0.0 ? 0.0 : plan.combinedGainScalar;
@@ -1637,20 +1515,11 @@ export class PerformanceArticulationEngine {
     this.freeSlots[this.freeTop++] = slot;
   }
 
-  /**
-   * Coordinates `.fp` sustain drop ownership with `OrchestralEngineCore` (P1-6):
-   * pass `true` when the host already evaluates an explicit descending dynamic/expression
-   * target curve so `.fp` sustain gain never stacks into a double -38 dB drop.
-   */
   public setFpSustainDropSuppressed(slot: number, suppressed: boolean): void {
     if (slot < 0 || slot >= this.maxVoices || this.active[slot] === 0) return;
     this.fpDropSuppressed[slot] = suppressed ? 1 : 0;
   }
 
-  /**
-   * Evaluates articulation gain, pitch ratio, and body-formant scale across `blockFrames`.
-   * Strictly zero heap allocations.
-   */
   public evaluateBlock(
     slot: number,
     blockFrames: number,
@@ -1678,7 +1547,6 @@ export class PerformanceArticulationEngine {
     const t = tStart + blockDt;
     const dur = this.durSec[slot];
 
-    // 1. Gain envelope (legato in/out equal-power, same-pitch re-bow dip, .fp drop)
     let g = 1.0;
 
     const xfIn = this.xfadeInSec[slot];
@@ -1715,7 +1583,6 @@ export class PerformanceArticulationEngine {
       }
     }
 
-    // 2. Portamento pitch glide (cubic Hermite ease-in-out)
     let glideCents = 0.0;
     const gSec = this.glideSec[slot];
     if (gSec > 0.0 && t < gSec) {
@@ -1724,7 +1591,6 @@ export class PerformanceArticulationEngine {
       glideCents = this.glideStartSemis[slot] * 100.0 * s;
     }
 
-    // 3. Delayed Coupled Vibrato (FM + AM + Body Formant, bypassed when vibEnabled === 0)
     let vibFmCents = 0.0;
     let vibAmScalar = 1.0;
     let vibFormantScalar = 1.0;
@@ -1758,7 +1624,6 @@ export class PerformanceArticulationEngine {
         }
       }
 
-      // G-02: sample-rate/block-size-invariant 1-pole k-rate smoother (tau = 12 ms)
       const alphaCc = 1.0 - Math.exp(-blockDt / 0.012);
       const cc21 =
         this.vibCc21Smoothed[slot] +
@@ -1773,7 +1638,6 @@ export class PerformanceArticulationEngine {
         envVib = uR * uR * (3.0 - 2.0 * uR);
       }
 
-      // Advance organic drift & vibrato phase
       let driftPh = this.vibDriftPhase[slot] + 0.37 * blockDt;
       if (driftPh >= 1.0) driftPh -= Math.floor(driftPh);
       this.vibDriftPhase[slot] = driftPh;
@@ -1794,7 +1658,6 @@ export class PerformanceArticulationEngine {
       }
     }
 
-    // G-02: exact Math.pow(2, totalCents / 1200) once per k-rate block
     const totalCents = glideCents + vibFmCents;
     const pitchModRatio =
       totalCents === 0.0 ? 1.0 : Math.pow(2.0, totalCents / 1200.0);
@@ -1823,11 +1686,6 @@ export class PerformanceArticulationEngine {
     return res;
   }
 
-  /**
-   * In-place zero-allocation 1st-order bilinear symmetric spectral tilt filter cascaded with
-   * a 1st-order flat-magnitude all-pass phase-dispersal stage `H(z) = (a + z^-1)/(1 + a*z^-1)`
-   * for Neighbor-Borrowing Round-Robin formant compensation & phase decorrelation.
-   */
   public processRrTiltBlock(
     slot: number,
     bufL: Float32Array,
@@ -1928,11 +1786,6 @@ export class PerformanceArticulationEngine {
     }
   }
 
-  /**
-   * Zero-allocation phase-locked note-head transient overlay accumulator for
-   * `.marc`, `.sfz`, `.fp`, `.rfz`. Starts at phase = 0 (positive-going zero crossing)
-   * to sum constructively with `findPhaseMatchedStartSample`.
-   */
   public accumulateOverlayBlock(
     slot: number,
     outL: Float32Array,
@@ -1964,7 +1817,6 @@ export class PerformanceArticulationEngine {
     const phaseInc = this.overlayPhaseInc[slot];
     const fam = this.familyCode[slot];
 
-    // Family harmonic & noise blend weights
     let w1 = 0.65;
     let w2 = 0.22;
     let w3 = 0.08;

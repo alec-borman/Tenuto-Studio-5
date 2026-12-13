@@ -4,9 +4,6 @@ import { render, cleanup, act } from '@testing-library/react';
 import fs from 'fs';
 import path from 'path';
 
-// ---------------------------------------------------------------------------
-// Faithful @monaco-editor/react Mock (VETO-01: Range, getModel, options-ref updateOptions)
-// ---------------------------------------------------------------------------
 const monacoMockState = {
   deltaDecorations: vi.fn((_oldIds: string[], newDecs: any[]) =>
     newDecs.map((_d, i) => `dec-${i + 1}`)
@@ -170,10 +167,6 @@ import WebGPUCanvas from '../src/components/WebGPUCanvas';
 import TabChordFlowView from '../src/components/TabChordFlowView';
 import CodeEditor from '../src/components/CodeEditor';
 
-// ---------------------------------------------------------------------------
-// Shared Deterministic Signal / FFT / SF2 / Score Utilities
-// ---------------------------------------------------------------------------
-
 function computeRms(buf: Float32Array, start = 0, end = buf.length): number {
   const s = Math.max(0, start);
   const e = Math.min(buf.length, end);
@@ -314,9 +307,6 @@ function computePearsonCorrelation(a: Float32Array, b: Float32Array): number {
   return den < 1e-18 ? 0 : num / den;
 }
 
-/**
- * Pure TypeScript spec-compliant SF2.01 binary RIFF/sfbk generator (zero network / fixtures).
- */
 function buildMinimalValidSf2Buffer(options?: {
   presetName?: string;
   sampleRate?: number;
@@ -367,7 +357,6 @@ function buildMinimalValidSf2Buffer(options?: {
     }
   };
 
-  // 1. LIST 'INFO'
   const ifil = new Uint8Array(4);
   new DataView(ifil.buffer).setUint16(0, isSf3 ? 3 : 2, true);
   new DataView(ifil.buffer).setUint16(2, isSf3 ? 0 : 1, true);
@@ -379,7 +368,6 @@ function buildMinimalValidSf2Buffer(options?: {
     makeChunk('INAM', inam),
   ]);
 
-  // 2. LIST 'sdta' -> 'smpl' (Int16 sine + 46 zero tail samples per SF2 spec)
   const totalSmpl = numSamples + 46;
   const smpl = new Uint8Array(totalSmpl * 2);
   const smplView = new DataView(smpl.buffer);
@@ -389,8 +377,6 @@ function buildMinimalValidSf2Buffer(options?: {
   }
   const sdtaList = makeList('sdta', [makeChunk('smpl', smpl)]);
 
-  // 3. LIST 'pdta'
-  // phdr: 2 records x 38 bytes (preset 0 + EOP)
   const phdr = new Uint8Array(2 * 38);
   const phdrV = new DataView(phdr.buffer);
   writeAsciiFixed(phdr, 0, presetName, 20);
@@ -402,7 +388,6 @@ function buildMinimalValidSf2Buffer(options?: {
   phdrV.setUint16(38 + 22, 255, true);
   phdrV.setUint16(38 + 24, 1, true); // terminal pbag index
 
-  // pbag: 2 records x 4 bytes
   const pbag = new Uint8Array(2 * 4);
   const pbagV = new DataView(pbag.buffer);
   pbagV.setUint16(0, 0, true); // wGenNdx
@@ -410,16 +395,13 @@ function buildMinimalValidSf2Buffer(options?: {
   pbagV.setUint16(4, 1, true); // terminal pgen index
   pbagV.setUint16(6, 0, true);
 
-  // pmod: 1 terminal record x 10 bytes
   const pmod = new Uint8Array(10);
 
-  // pgen: 2 records x 4 bytes (instrument=0 + terminal)
   const pgen = new Uint8Array(2 * 4);
   const pgenV = new DataView(pgen.buffer);
   pgenV.setUint16(0, 41, true); // instrument generator opcode
   pgenV.setUint16(2, 0, true); // instrument index 0
 
-  // inst: 2 records x 22 bytes (inst 0 + EOI)
   const inst = new Uint8Array(2 * 22);
   const instV = new DataView(inst.buffer);
   writeAsciiFixed(inst, 0, presetName, 20);
@@ -427,7 +409,6 @@ function buildMinimalValidSf2Buffer(options?: {
   writeAsciiFixed(inst, 22, 'EOI', 20);
   instV.setUint16(22 + 20, 1, true); // terminal ibag index
 
-  // ibag: 2 records x 4 bytes
   const ibag = new Uint8Array(2 * 4);
   const ibagV = new DataView(ibag.buffer);
   ibagV.setUint16(0, 0, true);
@@ -435,10 +416,8 @@ function buildMinimalValidSf2Buffer(options?: {
   ibagV.setUint16(4, 2, true); // 2 igen entries before terminal
   ibagV.setUint16(6, 0, true);
 
-  // imod: 1 terminal record x 10 bytes
   const imod = new Uint8Array(10);
 
-  // igen: 3 records x 4 bytes (sampleModes=1, sampleID=0, terminal)
   const igen = new Uint8Array(3 * 4);
   const igenV = new DataView(igen.buffer);
   igenV.setUint16(0, 54, true); // sampleModes
@@ -446,7 +425,6 @@ function buildMinimalValidSf2Buffer(options?: {
   igenV.setUint16(4, 53, true); // sampleID (must be last in zone)
   igenV.setUint16(6, 0, true); // sample index 0
 
-  // shdr: 2 records x 46 bytes (sample 0 + EOS)
   const shdr = new Uint8Array(2 * 46);
   const shdrV = new DataView(shdr.buffer);
   writeAsciiFixed(shdr, 0, 'Sine440', 20);
@@ -478,10 +456,6 @@ function buildMinimalValidSf2Buffer(options?: {
   return full.buffer.slice(full.byteOffset, full.byteOffset + full.byteLength);
 }
 
-/**
- * Generates a deterministic 1,042-measure, 15-track (~35,000-event) Symphony No. 1 `.ten` score,
- * including an 8-bar multi-bar macro collision stress test at measure 21 -> measure 29.
- */
 function generateSyntheticSymphonyScore(numMeasures = 1042, useCrlf = false): string {
   const nl = useCrlf ? '\r\n' : '\n';
   const lines: string[] = [
@@ -518,7 +492,6 @@ function generateSyntheticSymphonyScore(numMeasures = 1042, useCrlf = false): st
   ];
 
   for (let m = 1; m <= numMeasures; m++) {
-    // 8-bar macro block at measure 21..28 (skip headers 22..28, resume at measure 29)
     if (numMeasures >= 29 && m === 21) {
       lines.push('  measure 21 {');
       lines.push('    vln1: $str_ostinato_8 |');
@@ -600,9 +573,6 @@ afterEach(() => {
   cleanup();
 });
 
-// ===========================================================================
-// BLOCK 1: Tier 1 SpessaSynth Adapter & SoundfontLibrary Int16 RAM Cap
-// ===========================================================================
 describe('1. Tier 1 SpessaSynth Adapter & SoundfontLibrary Int16 RAM Cap', () => {
   it('1.1 validates SF2/SF3 RIFF/sfbk headers and rejects malformed or oversized uploads', () => {
     const emptyRes = validateSoundBankBuffer(new ArrayBuffer(0));
@@ -629,17 +599,14 @@ describe('1. Tier 1 SpessaSynth Adapter & SoundfontLibrary Int16 RAM Cap', () =>
     expect(sf2Check.valid).toBe(true);
     expect(sf2Check.format).toBe('sf2');
 
-    // Truncated RIFF chunk size
     const truncated = validSf2.slice(0);
     new DataView(truncated).setUint32(4, truncated.byteLength + 1024, true);
     expect(validateSoundBankBuffer(truncated).valid).toBe(false);
 
-    // Oversized upload guard
     const oversized = validateSoundBankBuffer(validSf2, 512);
     expect(oversized.valid).toBe(false);
     expect(oversized.error).toMatch(/maximum/i);
 
-    // SF3 header detection via ifil major=3
     const validSf3 = buildMinimalValidSf2Buffer({ presetName: 'Test SF3', isSf3Header: true });
     const sf3Check = validateSoundBankBuffer(validSf3);
     expect(sf3Check.valid).toBe(true);
@@ -663,7 +630,6 @@ describe('1. Tier 1 SpessaSynth Adapter & SoundfontLibrary Int16 RAM Cap', () =>
     expect(adapter.listPresets().length).toBeGreaterThanOrEqual(1);
     expect(adapter.findPreset(0, 0)?.name).toContain('Violin A');
 
-    // User File upload path (polyfill File.prototype.arrayBuffer if jsdom lacks it)
     const userFile = new File([bankABuf], 'user_violin.sf2', { type: 'application/octet-stream' });
     if (typeof userFile.arrayBuffer !== 'function') {
       Object.defineProperty(userFile, 'arrayBuffer', {
@@ -691,7 +657,6 @@ describe('1. Tier 1 SpessaSynth Adapter & SoundfontLibrary Int16 RAM Cap', () =>
       expect(Number.isFinite(renderedA.right[i])).toBe(true);
     }
 
-    // Wave 6 [B6]: Consecutive second offline render MUST preserve shared BasicSoundBank presets & audio
     const presetsBeforeSecondRender = adapter.listPresets().length;
     const renderedA2 = await adapter.renderEventsOffline(
       [
@@ -708,7 +673,6 @@ describe('1. Tier 1 SpessaSynth Adapter & SoundfontLibrary Int16 RAM Cap', () =>
       Math.abs(toDb(computeRms(renderedA2.left) / Math.max(computeRms(renderedA.left), 1e-12)))
     ).toBeLessThan(0.1);
 
-    // Hot-swap to Bank B
     const bankBBuf = buildMinimalValidSf2Buffer({ presetName: 'Cello B', freqHz: 220 });
     await adapter.loadSoundBankFromArrayBuffer(bankBBuf, {
       name: 'Cello B',
@@ -716,7 +680,6 @@ describe('1. Tier 1 SpessaSynth Adapter & SoundfontLibrary Int16 RAM Cap', () =>
     });
     expect(adapter.getLoadedBankInfo()?.name).toBe('Cello B');
 
-    // Invalid upload MUST NOT clobber active Bank B
     await expect(
       adapter.loadSoundBankFromArrayBuffer(new ArrayBuffer(16), {
         name: 'Broken',
@@ -760,7 +723,6 @@ describe('1. Tier 1 SpessaSynth Adapter & SoundfontLibrary Int16 RAM Cap', () =>
         defaultStats.maxRawBase64Bytes
     ).toBeLessThanOrEqual(72 * 1024 * 1024);
 
-    // parseSoundfontJs score-scoped notesToLoad check
     const fakeB64 = 'data:audio/mp3;base64,AAAA';
     const sampleJs = `MIDI.Soundfont.violin = { "C4": "${fakeB64}", "D4": "${fakeB64}", "E4": "${fakeB64}", "F4": "${fakeB64}" };`;
     const allParsed = loader.parseSoundfontJs(sampleJs);
@@ -769,14 +731,12 @@ describe('1. Tier 1 SpessaSynth Adapter & SoundfontLibrary Int16 RAM Cap', () =>
     expect(scopedParsed.has(60)).toBe(true);
     expect(scopedParsed.size).toBe(1);
 
-    // Tighten budgets and decode 20 synthetic 1.5s stereo notes (~264 KiB Int16 each vs ~529 KiB Float32)
     loader.setMemoryBudgets({
       maxInt16VaultBytes: 600_000,
       maxHotAudioBufferBytes: 600_000,
     });
 
     const ctx = createMockDecodeContext(44100);
-    // Stub fetchInstrumentBank with stripped raw base64 payloads (matching parseSoundfontJs output)
     const synthBankMap = new Map<number, string>();
     for (let midi = 48; midi < 68; midi++) {
       synthBankMap.set(midi, 'AAAA');
@@ -793,12 +753,10 @@ describe('1. Tier 1 SpessaSynth Adapter & SoundfontLibrary Int16 RAM Cap', () =>
     expect(stats.hotAudioBufferBytes).toBeLessThanOrEqual(600_000);
     expect(stats.evictions).toBeGreaterThan(0);
 
-    // Per-note Int16 footprint is <= 52% of Float32 equivalent
     const perNoteInt16 = stats.int16VaultBytes / Math.max(1, stats.int16SampleCount);
     const fullFloat32Bytes = Math.floor(44100 * 1.5) * 2 * 4;
     expect(perNoteInt16).toBeLessThanOrEqual(fullFloat32Bytes * 0.52);
 
-    // Evict hot AudioBuffer LRU to tiny cap, then re-materialize synchronously from Int16 vault
     loader.setMemoryBudgets({ maxHotAudioBufferBytes: 4096 });
     const reMat = loader.getCachedSampleForNote('violin', 67);
     expect(reMat).not.toBeNull();
@@ -811,9 +769,6 @@ describe('1. Tier 1 SpessaSynth Adapter & SoundfontLibrary Int16 RAM Cap', () =>
   });
 });
 
-// ===========================================================================
-// BLOCK 2: Tier 2 SFZ-Subset Engine & OPFS Int16 Cache
-// ===========================================================================
 describe('2. Tier 2 SFZ-Subset Engine & OPFS Int16 Cache', () => {
   it('2.1 cuts PCM RAM by exact 50% with Int16 quantization, strips Opus 312-sample pre_skip, and degrades Safari OPFS cleanly to memory-lru', async () => {
     const sr = 48000;
@@ -834,7 +789,6 @@ describe('2. Tier 2 SFZ-Subset Engine & OPFS Int16 Cache', () => {
       loopEnd: 40000,
     });
 
-    // Exact Opus pre-skip trim & 50% RAM reduction vs Float32
     expect(quantized.frameCount).toBe(48000);
     expect(quantized.preSkipTrimmed).toBe(true);
     expect(quantized.byteLength).toBe(48000 * 2 * 2);
@@ -842,7 +796,6 @@ describe('2. Tier 2 SFZ-Subset Engine & OPFS Int16 Cache', () => {
     expect(quantized.byteLength).toBe(float32TrimmedBytes / 2);
     expect(Math.abs(quantized.left[0] / 32768 - srcL[preSkip])).toBeLessThanOrEqual(2.0 / 32768);
 
-    // Binary TS5P pack -> unpack round-trip
     const packed = packCompactInt16Sample(quantized);
     const unpacked = unpackCompactInt16Sample(packed);
     expect(unpacked.frameCount).toBe(quantized.frameCount);
@@ -852,7 +805,6 @@ describe('2. Tier 2 SFZ-Subset Engine & OPFS Int16 Cache', () => {
     expect(unpacked.left[0]).toBe(quantized.left[0]);
     expect(unpacked.right?.[100]).toBe(quantized.right?.[100]);
 
-    // VETO-06: Safari OPFS main-thread probe (`createWritable: undefined`) -> memory-lru fallback
     const origStorageDesc = Object.getOwnPropertyDescriptor(navigator, 'storage');
     const origCachesDesc = Object.getOwnPropertyDescriptor(globalThis, 'caches');
     const origIdbDesc = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
@@ -895,7 +847,6 @@ describe('2. Tier 2 SFZ-Subset Engine & OPFS Int16 Cache', () => {
       const keyC = buildSampleCacheKey('1.0.0', 'violin', 'r3', 'sha_cccc');
       await cache.put(keyA, quantized, 'sha_aaaa');
       expect(await cache.get(keyA, 'sha_aaaa')).not.toBeNull();
-      // SHA-256 mismatch evicts and returns null
       expect(await cache.get(keyA, 'sha_wrong')).toBeNull();
 
       await cache.put(keyA, quantized, 'sha_aaaa');
@@ -917,14 +868,12 @@ describe('2. Tier 2 SFZ-Subset Engine & OPFS Int16 Cache', () => {
   });
 
   it('2.2 maintains equal-power CC1 cos/sin crossfade energy invariance within <= +-0.20 dB across 0..127', () => {
-    // Algebraic check
     for (let cc1 = 0; cc1 <= 127; cc1++) {
       const gA = computeCc1CrossfadeGain(cc1, 0, 0, 10, 118, true);
       const gB = computeCc1CrossfadeGain(cc1, 10, 118, 127, 127, true);
       expect(Math.abs(gA * gA + gB * gB - 1.0)).toBeLessThan(1e-5);
     }
 
-    // Rendered DSP check using orthogonal exact-integer-cycle 375 Hz sin/cos @ 48 kHz (128 samples/cycle)
     const sr = 48000;
     const len = 4096;
     const pcmA = new Int16Array(len);
@@ -1058,7 +1007,6 @@ describe('2. Tier 2 SFZ-Subset Engine & OPFS Int16 Cache', () => {
     engine.registerManifest(manifest);
     await engine.loadInstrumentZones('violin', new Set([69]), { offlineOnly: true });
 
-    // Render 2.5s (120,000 frames) covering >= 2 loop wrap crossings
     const totalFrames = 120_000;
     const outL = new Float32Array(totalFrames);
     const outR = new Float32Array(totalFrames);
@@ -1075,7 +1023,6 @@ describe('2. Tier 2 SFZ-Subset Engine & OPFS Int16 Cache', () => {
       outR.set(blkR.subarray(0, n), pos);
     }
 
-    // VETO-06: strict non-silent check + zero-click loop wraparound check vs non-wrap body slope
     const bodyRms = computeRms(outL, 4800, totalFrames);
     expect(bodyRms).toBeGreaterThan(0.05);
 
@@ -1109,7 +1056,6 @@ describe('2. Tier 2 SFZ-Subset Engine & OPFS Int16 Cache', () => {
     expect(medianBodyDiff).toBeGreaterThan(0);
     expect(maxWrapDiff).toBeLessThanOrEqual(Math.max(maxNonWrapDiff * 1.25, medianBodyDiff * 3.0));
 
-    // Mid-attack noteOff click-free release
     engine.allNotesOff();
     engine.noteOn('violin', 69, 100, { cc1: 90 });
     const preFrames = Math.floor(0.012 * sr); // 12 ms mid-attack
@@ -1301,7 +1247,6 @@ describe('2. Tier 2 SFZ-Subset Engine & OPFS Int16 Cache', () => {
     engine.registerZoneDirect('ks_kit', 'rel_attack', makeToneSample(440));
     engine.registerZoneDirect('ks_kit', 'rel_tail', makeToneSample(1200));
 
-    // Keyswitch + RR cycling
     expect(engine.noteOn('ks_kit', 24, 100)).toEqual([]);
     expect(engine.getActiveKeyswitch('ks_kit')).toBe(24);
     const out1 = new Float32Array(512);
@@ -1314,7 +1259,6 @@ describe('2. Tier 2 SFZ-Subset Engine & OPFS Int16 Cache', () => {
     engine.noteOn('ks_kit', 60, 100);
     engine.renderBlock(out2, tmpR, 512, 100, 127);
     engine.allNotesOff();
-    // RR1 (300 Hz) and RR2 (900 Hz) produce distinct spectral centroids
     expect(computeHannSpectralCentroid(out2, sr, 512)).toBeGreaterThan(
       computeHannSpectralCentroid(out1, sr, 512) * 1.8
     );
@@ -1327,7 +1271,6 @@ describe('2. Tier 2 SFZ-Subset Engine & OPFS Int16 Cache', () => {
     expect(computeHannSpectralCentroid(outKs26, sr, 512)).toBeGreaterThan(1200);
     engine.allNotesOff();
 
-    // Choke Group: open_hat (46) choked by closed_hat (42) within 10 ms
     engine.noteOn('ks_kit', 46, 100);
     const chL = new Float32Array(512);
     engine.renderBlock(chL, tmpR, 512, 100, 127);
@@ -1336,11 +1279,9 @@ describe('2. Tier 2 SFZ-Subset Engine & OPFS Int16 Cache', () => {
     const afterChokeL = new Float32Array(1024);
     const afterChokeR = new Float32Array(1024);
     engine.renderBlock(afterChokeL, afterChokeR, 1024, 100, 127);
-    // Tail after 10 ms (480 samples) decays cleanly below 1e-3
     expect(computeRms(afterChokeL, 600, 1024)).toBeLessThan(1e-3);
     engine.allNotesOff();
 
-    // Release trigger: does NOT fire on noteOn, DOES fire on noteOff with rt_decay
     const attackIds = engine.noteOn('ks_kit', 64, 100);
     expect(attackIds.length).toBe(1);
     const holdL = new Float32Array(4800); // 100 ms hold
@@ -1353,7 +1294,6 @@ describe('2. Tier 2 SFZ-Subset Engine & OPFS Int16 Cache', () => {
     engine.renderBlock(relOutL, relOutR, 1024, 100, 127);
     expect(computeRms(relOutL)).toBeGreaterThan(0.05);
 
-    // Score-scoped notesToLoad loads strictly fewer zones than full 88-key manifest
     const parser = new DocumentParser();
     const smallScore = parser.compile(`tenuto "6.0" {
       meta @{ title: "Small Violin", tempo: 120, time: "4/4" }
@@ -1374,9 +1314,6 @@ describe('2. Tier 2 SFZ-Subset Engine & OPFS Int16 Cache', () => {
   });
 });
 
-// ===========================================================================
-// BLOCK 3: Tier 3 Acoustics DSP, 5-Mute Bank, SATB Formants, Harp & Hairpins
-// ===========================================================================
 describe('3. Tier 3 Acoustics DSP, 5-Mute Bank, SATB Formants, Harp & Hairpins', () => {
   const makeBaseConfig = (
     overrides: Partial<OrchestralDynamicsVoiceConfig>
@@ -1420,7 +1357,6 @@ describe('3. Tier 3 Acoustics DSP, 5-Mute Bank, SATB Formants, Harp & Hairpins',
     const sr = 48000;
     const len = 8192;
 
-    // Brass (trombone): 240 Hz sine (exact 200 samples/cycle @ 48 kHz) -> Burgers wave-steepener C_spec(0.92)/C_spec(0.16) >= 1.8x
     const dynLevels = [0.16, 0.42, 0.74, 0.92];
     const brassCentroids: number[] = [];
     for (const d of dynLevels) {
@@ -1436,7 +1372,6 @@ describe('3. Tier 3 Acoustics DSP, 5-Mute Bank, SATB Formants, Harp & Hairpins',
         { dynamics: d, expression: 1.0, vibrato: 0 }
       );
       brassCentroids.push(computeHannSpectralCentroid(buf, sr, 4096, 2048));
-      // Measure DC over exact integer cycles (30 x 200 = 6000 samples)
       let mean = 0;
       for (let i = 2000; i < 8000; i++) mean += buf[i];
       expect(Math.abs(mean / 6000)).toBeLessThan(1e-3);
@@ -1446,7 +1381,6 @@ describe('3. Tier 3 Acoustics DSP, 5-Mute Bank, SATB Formants, Harp & Hairpins',
     expect(brassCentroids[2]).toBeLessThan(brassCentroids[3]);
     expect(brassCentroids[3] / brassCentroids[0]).toBeGreaterThanOrEqual(1.8);
 
-    // Bowed Strings (violin): ff > pp + velocity rosin burst + bow placement tilt
     const runString = (d: number, vel: number, bow: OrchestralDynamicsVoiceConfig['bowTechnique']) => {
       const state = createOrchestralDynamicsVoiceState(sr, 42);
       const buf = makeSaw(440, len, sr, 0.45);
@@ -1482,7 +1416,6 @@ describe('3. Tier 3 Acoustics DSP, 5-Mute Bank, SATB Formants, Harp & Hairpins',
     expect(cTasto).toBeLessThan(cArco);
     expect(cArco).toBeLessThan(cPont);
 
-    // Velocity-scaled rosin burst on silent carrier (0..40ms)
     const rosinLow = new Float32Array(2048);
     const rosinHigh = new Float32Array(2048);
     processOrchestralDynamicsBlock(
@@ -1508,7 +1441,6 @@ describe('3. Tier 3 Acoustics DSP, 5-Mute Bank, SATB Formants, Harp & Hairpins',
         computeBandEnergyDb(rosinLow, sr, 1500, 4500, 2048, 0)
     ).toBeGreaterThanOrEqual(8.0);
 
-    // Woodwinds: ff > pp + flute air chiff + oboe/bassoon formants + flutter-tongue LFO
     const runWind = (
       preset: 'flute' | 'oboe' | 'bassoon',
       d: number,
@@ -1537,7 +1469,6 @@ describe('3. Tier 3 Acoustics DSP, 5-Mute Bank, SATB Formants, Harp & Hairpins',
       computeHannSpectralCentroid(runWind('bassoon', 0.16), sr, 4096, 2048)
     );
 
-    // Oboe 1 kHz & 3 kHz nasal double-reed formant prominence
     const oboeState = createOrchestralDynamicsVoiceState(sr, 56);
     updateVoiceFilterTargets(
       oboeState,
@@ -1551,7 +1482,6 @@ describe('3. Tier 3 Acoustics DSP, 5-Mute Bank, SATB Formants, Harp & Hairpins',
     expect(oboe1k).toBeGreaterThanOrEqual(oboeLowRef + 4.0);
     expect(oboe3k).toBeGreaterThanOrEqual(oboeMidValley + 4.0);
 
-    // Bassoon 440-494 Hz nasal formant prominence
     const bassoonState = createOrchestralDynamicsVoiceState(sr, 57);
     updateVoiceFilterTargets(
       bassoonState,
@@ -1567,11 +1497,9 @@ describe('3. Tier 3 Acoustics DSP, 5-Mute Bank, SATB Formants, Harp & Hairpins',
     const bsnHighValley = evaluateBiquadBankMagnitudeDb(bassoonState, 850, sr);
     expect(bsnFormant).toBeGreaterThanOrEqual(Math.max(bsnLowRef, bsnHighValley) + 5.0);
 
-    // Woodwind flutter-tongue 20 Hz AM LFO modulation depth (>= 2.0 dB peak/trough vs flat < 0.5 dB)
     const flutLen = 9600; // 200 ms @ 48 kHz = 4 cycles of 20 Hz LFO
     const measureFlutterSpanDb = (enabled: boolean) => {
       const st = createOrchestralDynamicsVoiceState(sr, 58);
-      // 400 Hz sawtooth gives exact 4.0 cycles per 480-sample (10 ms) RMS window
       const buf = makeSaw(400, flutLen, sr, 0.45);
       processOrchestralDynamicsBlock(
         st,
@@ -1628,7 +1556,6 @@ describe('3. Tier 3 Acoustics DSP, 5-Mute Bank, SATB Formants, Harp & Hairpins',
         computeBandEnergyDb(chiffLow, sr, 2500, 6000, 2048, 0)
     ).toBeGreaterThanOrEqual(8.0);
 
-    // Choir (tenor, 'ah'): dynamics 0.15 vs 0.90 raises spectral centroid
     const choirPpL = makeSaw(220, len, sr, 0.45);
     const choirPpR = new Float32Array(choirPpL);
     AbletonAudioFxEngine.applyTalkingVocoderToSlice(choirPpL, choirPpR, 0, len, sr, 'ah', {
@@ -1667,7 +1594,6 @@ describe('3. Tier 3 Acoustics DSP, 5-Mute Bank, SATB Formants, Harp & Hairpins',
       return { state, cfg, ctrl };
     };
 
-    // 1. con_sord: >350 Hz attenuation + 580-800 Hz resonance peak (mute insertion loss vs unmuted violin)
     const unmutedVln = evalMuteState('strings', 'violin', 'none', 440);
     const conSord = evalMuteState('strings', 'violin', 'con_sord', 440);
     const deltaDb = (f: number) =>
@@ -1681,7 +1607,6 @@ describe('3. Tier 3 Acoustics DSP, 5-Mute Bank, SATB Formants, Harp & Hairpins',
     expect(d3000).toBeLessThanOrEqual(d200 - 3.5);
     expect(d700).toBeGreaterThanOrEqual(Math.max(d400, d1300) + 2.5);
 
-    // Also verify impulse-response DFT matches analytical evaluateBiquadBankMagnitudeDb within 0.25 dB
     const imp = new Float32Array(4096);
     imp[0] = 1.0;
     processOrchestralDynamicsBlock(
@@ -1702,7 +1627,6 @@ describe('3. Tier 3 Acoustics DSP, 5-Mute Bank, SATB Formants, Harp & Hairpins',
       expect(Math.abs(dftDb - analyticDb)).toBeLessThanOrEqual(0.25);
     }
 
-    // 2. straight_mute
     const straight = evalMuteState('brass', 'trumpet', 'straight_mute', 440);
     const s150 = evaluateBiquadBankMagnitudeDb(straight.state, 150, sr);
     const s900 = evaluateBiquadBankMagnitudeDb(straight.state, 900, sr);
@@ -1714,7 +1638,6 @@ describe('3. Tier 3 Acoustics DSP, 5-Mute Bank, SATB Formants, Harp & Hairpins',
     expect(s150).toBeLessThanOrEqual(sPeak - 6.0);
     expect(sPeak).toBeGreaterThanOrEqual(s900 + 6.0);
 
-    // 3. cup_mute (~1200 Hz peak + strong high cut)
     const cup = evalMuteState('brass', 'trumpet', 'cup_mute', 440);
     const c500 = evaluateBiquadBankMagnitudeDb(cup.state, 500, sr);
     const c1200 = evaluateBiquadBankMagnitudeDb(cup.state, 1200, sr);
@@ -1722,7 +1645,6 @@ describe('3. Tier 3 Acoustics DSP, 5-Mute Bank, SATB Formants, Harp & Hairpins',
     expect(c1200).toBeGreaterThanOrEqual(c500 + 4.0);
     expect(c5000).toBeLessThanOrEqual(c1200 - 14.0);
 
-    // 4. harmon_mute (bandpass 1.8-2.8 kHz)
     const harmon = evalMuteState('brass', 'trumpet', 'harmon_mute', 440);
     const hmPeak = Math.max(
       evaluateBiquadBankMagnitudeDb(harmon.state, 2000, sr),
@@ -1734,7 +1656,6 @@ describe('3. Tier 3 Acoustics DSP, 5-Mute Bank, SATB Formants, Harp & Hairpins',
       hmPeak - 14.0
     );
 
-    // 5. stopped horn (f0 = 330 Hz -> 2*f0 = 660 Hz notch + 6.8 kHz peak >= +6 dB)
     const stopped = evalMuteState('brass', 'horn', 'stopped', 330);
     const st440 = evaluateBiquadBankMagnitudeDb(stopped.state, 440, sr);
     const st660 = evaluateBiquadBankMagnitudeDb(stopped.state, 660, sr);
@@ -1768,7 +1689,6 @@ describe('3. Tier 3 Acoustics DSP, 5-Mute Bank, SATB Formants, Harp & Hairpins',
     expect(tenor.singersFormantHz!).toBeLessThan(alto.singersFormantHz!);
     expect(alto.singersFormantHz!).toBeLessThan(soprano.singersFormantHz!);
 
-    // Vocoder Singer's Formant boost >= +4 dB in 2.4-3.4 kHz (Tenor C3 = 130.8 Hz with dense harmonics)
     const sr = 48000;
     const len = 8192;
     const makeRichTenorSaw = (): Float32Array => {
@@ -1807,7 +1727,6 @@ describe('3. Tier 3 Acoustics DSP, 5-Mute Bank, SATB Formants, Harp & Hairpins',
       computeBandEnergyDb(noSfL, sr, 2400, 3400, 4096, 2048);
     expect(boostDb).toBeGreaterThanOrEqual(4.0);
 
-    // VETO-05 (wet-only isolation): verify >= 6 kHz tractAlpha with mix: 1.0 and 0.28*dry bleed removed
     const hiInL = makeSine(5500, len, sr, 0.5);
     const hiInR = new Float32Array(hiInL);
     const measurePureTractDb = (tractLpHz?: number): number => {
@@ -1829,9 +1748,7 @@ describe('3. Tier 3 Acoustics DSP, 5-Mute Bank, SATB Formants, Harp & Hairpins',
     const defaultTractDb = measurePureTractDb();
     const clampedTractDb = measurePureTractDb(2000); // Must clamp to >= 6200 Hz floor
     expect(defaultTractDb).toBeGreaterThan(-50.0);
-    // At 5500 Hz, 7200 Hz 1-pole drops ~-1.5 dB vs 16 kHz open ref (legacy 3.6 kHz drops ~-5.4 dB; dead wet path = -200 dB)
     expect(defaultTractDb - openTractDb).toBeGreaterThan(-2.5);
-    // At 5500 Hz, clamped 6200 Hz floor drops ~-2.0 dB vs 16 kHz open ref (fails if 2000 Hz or 3600 Hz were applied)
     expect(clampedTractDb - openTractDb).toBeGreaterThan(-3.0);
   });
 
@@ -1897,7 +1814,6 @@ describe('3. Tier 3 Acoustics DSP, 5-Mute Bank, SATB Formants, Harp & Hairpins',
       evaluateDynamicCurve(0.42, 0.1, 0.9, 's_curve', { seed: 777 })
     );
 
-    // Exact .niente (0.0) & zero timbre shift across E = 0.25 vs 1.0
     const sr = 48000;
     const len = 8192;
     const runExpr = (expr: number) => {
@@ -1936,9 +1852,6 @@ describe('3. Tier 3 Acoustics DSP, 5-Mute Bank, SATB Formants, Harp & Hairpins',
   });
 });
 
-// ===========================================================================
-// BLOCK 4: Performance Articulation Engine (Legato, RR, Auto-Divisi & Vibrato)
-// ===========================================================================
 describe('4. Performance Articulation Engine (Legato, RR, Auto-Divisi & Vibrato)', () => {
   const makeArticInput = (
     midi: number,
@@ -1981,7 +1894,6 @@ describe('4. Performance Articulation Engine (Legato, RR, Auto-Divisi & Vibrato)
   };
 
   it('4.1 executes click-free hybrid legato overlap, velocity-scaled offset, same-pitch re-bow, portamento, and phase-matched overlays', () => {
-    // Velocity-scaled legato offsets: offset(pp) > offset(mf) > offset(ff)
     const offsetForVel = (v: number) => {
       const plans = planArticulationTimeline([
         makeArticInput(60, 0.0, 0.5, { velocity: v, physics: { articulation: 'legato' } }),
@@ -1999,7 +1911,6 @@ describe('4. Performance Articulation Engine (Legato, RR, Auto-Divisi & Vibrato)
     expect(pMf.legatoInCrossfadeSec).toBeGreaterThanOrEqual(0.03);
     expect(pMf.legatoInCrossfadeSec).toBeLessThanOrEqual(0.065);
 
-    // Equal-power overlap check via runtime evaluateBlock (non_vib isolates pure cos/sin energy law)
     const pairPlans = planArticulationTimeline([
       makeArticInput(60, 0.0, 0.5, {
         velocity: 85,
@@ -2018,7 +1929,6 @@ describe('4. Performance Articulation Engine (Legato, RR, Auto-Divisi & Vibrato)
     const baseOut = pairPlans[0].combinedGainScalar;
     const baseIn = pairPlans[1].combinedGainScalar;
 
-    // Advance outgoing voice to exact start of its crossfade-out
     const preFrames = Math.round((pairPlans[0].plannedDurSec - xfadeSec) * sr);
     let rem = preFrames;
     while (rem > 0) {
@@ -2037,7 +1947,6 @@ describe('4. Performance Articulation Engine (Legato, RR, Auto-Divisi & Vibrato)
       expect(gA * gA + gB * gB).toBeLessThan(1.02);
     }
 
-    // Same-pitch legato re-bow dip + RR swap, while .trem skips false re-bow
     const rebowPlans = planArticulationTimeline([
       makeArticInput(60, 0.0, 0.5, { physics: { articulation: 'legato' } }),
       makeArticInput(60, 0.5, 0.5, { physics: { articulation: 'legato' } }),
@@ -2053,7 +1962,6 @@ describe('4. Performance Articulation Engine (Legato, RR, Auto-Divisi & Vibrato)
     ]);
     expect(tremPlans[1].isSamePitchRebow).toBe(false);
 
-    // Portamento interval scaling
     const portSmall = planArticulationTimeline([
       makeArticInput(60, 0.0, 0.5, { physics: { articulation: 'legato' } }),
       makeArticInput(62, 0.5, 0.5, { physics: { portamento: true, articulation: 'legato' } }),
@@ -2065,7 +1973,6 @@ describe('4. Performance Articulation Engine (Legato, RR, Auto-Divisi & Vibrato)
     expect(portOct[1].portamentoGlideSec).toBeGreaterThan(portSmall[1].portamentoGlideSec);
     expect(portOct[1].portamentoStartSemitones).toBe(-12);
 
-    // Phase-matched positive-going zero crossing & .fp sustain floor
     const testWave = new Float32Array(512);
     for (let i = 0; i < 512; i++) testWave[i] = Math.sin((2 * Math.PI * 440 * i) / sr) * 0.7;
     const zcIdx = findPhaseMatchedStartSample(testWave, 140, 440, sr);
@@ -2096,7 +2003,6 @@ describe('4. Performance Articulation Engine (Legato, RR, Auto-Divisi & Vibrato)
     expect(plans[2].rrFormantTiltDb).toBeCloseTo(-1.35, 2);
     expect(plans[3].rrFormantTiltDb).toBeCloseTo(2.7, 2);
 
-    // Range-edge clamp: violin G3 (MIDI 55) must never borrow 54
     const edgePlans = planArticulationTimeline(
       [0, 1, 2, 3].map((i) =>
         makeArticInput(55, i * 0.25, 0.14, { physics: { articulation: 'stacc' } })
@@ -2106,7 +2012,6 @@ describe('4. Performance Articulation Engine (Legato, RR, Auto-Divisi & Vibrato)
       expect(p.borrowedMidi).toBeGreaterThanOrEqual(55);
     }
 
-    // Render all 4 notes through SfzSampleEngine + PerformanceArticulationEngine
     const sfz = new SfzSampleEngine(
       new OpfsSampleCache({ packVersion: '1.0.0', useWorker: false }),
       { sampleRate: sr, maxVoices: 32 }
@@ -2144,7 +2049,6 @@ describe('4. Performance Articulation Engine (Legato, RR, Auto-Divisi & Vibrato)
       renderedNotes.push(outL);
     }
 
-    // Verify all 4 onset-aligned repeated staccato hits render at the exact target C4 pitch (~261.63 Hz)
     for (let i = 0; i < 4; i++) {
       const mag = computeMagnitudeSpectrum(renderedNotes[i], 4096, 0, true);
       const loBin = Math.floor((200 * 4096) / sr);
@@ -2161,7 +2065,6 @@ describe('4. Performance Articulation Engine (Legato, RR, Auto-Divisi & Vibrato)
       expect(Math.abs(peakHz - 261.63)).toBeLessThan(15.0);
     }
 
-    // Strictly assert consecutive onset-aligned Pearson |r| < 0.85 via flat-magnitude all-pass RR dispersal
     for (let i = 0; i < 3; i++) {
       const r = Math.abs(computePearsonCorrelation(renderedNotes[i], renderedNotes[i + 1]));
       expect(r).toBeLessThan(0.85);
@@ -2185,7 +2088,6 @@ describe('4. Performance Articulation Engine (Legato, RR, Auto-Divisi & Vibrato)
     expect(new Set(chordPlans.map((p) => p.divisiPanOffset)).size).toBe(4);
     expect(new Set(chordPlans.map((p) => p.divisiDetuneCents)).size).toBe(4);
 
-    // Monophonic legato pair with overlap must NOT trigger Auto-Divisi
     const monoLegato = planArticulationTimeline([
       makeArticInput(60, 0.0, 0.5, { physics: { articulation: 'legato' }, isEnsembleSection: true }),
       makeArticInput(62, 0.46, 0.5, { physics: { articulation: 'legato' }, isEnsembleSection: true }),
@@ -2193,7 +2095,6 @@ describe('4. Performance Articulation Engine (Legato, RR, Auto-Divisi & Vibrato)
     expect(monoLegato[0].divisiCount).toBe(1);
     expect(monoLegato[1].divisiCount).toBe(1);
 
-    // Rendered 1-note vs 4-note steady-state stereo RMS within [-2.0, +2.0] dB
     const sfz = new SfzSampleEngine(
       new OpfsSampleCache({ packVersion: '1.0.0', useWorker: false }),
       { sampleRate: sr, maxVoices: 64 }
@@ -2245,7 +2146,6 @@ describe('4. Performance Articulation Engine (Legato, RR, Auto-Divisi & Vibrato)
     expect(vibPlans[0].vibratoEnabled).toBe(true);
     expect(nonVibPlans[0].vibratoEnabled).toBe(false);
 
-    // Delayed vibrato check: pre-delay pitchRatio === basePitchRatio, post-delay oscillates & scales with CC21
     const measureVibRange = (cc21: number) => {
       const slot = engine.allocateVoice(vibPlans[0], 440, sr);
       const delayFrames = Math.floor(vibPlans[0].vibratoDelaySec * sr);
@@ -2276,7 +2176,6 @@ describe('4. Performance Articulation Engine (Legato, RR, Auto-Divisi & Vibrato)
     expect(hiCc.pitchSpan).toBeGreaterThan(lowCc.pitchSpan * 2.5);
     expect(hiCc.formantSpan).toBeGreaterThan(lowCc.formantSpan * 2.0);
 
-    // Strict .non_vib bypass: exact 0.0 pitch/formant vibrato deviation across full 1.2s
     const nvSlot = engine.allocateVoice(nonVibPlans[0], 440, sr);
     const firstNv = { ...engine.evaluateBlock(nvSlot, 128, 1.0) };
     let nvMaxPitchDev = 0;
@@ -2297,7 +2196,6 @@ describe('4. Performance Articulation Engine (Legato, RR, Auto-Divisi & Vibrato)
   it('4.5 prevents same-pitch legato re-bow Note 2 dropout and preloads cross-zone borrowedMidi across all 4 RR slots', () => {
     const sr = 48000;
 
-    // (a) Same-pitch legato re-bow: Note 1 auto-NoteOff must release ONLY Note 1, never Note 2
     const rebowPlans = planArticulationTimeline([
       makeArticInput(60, 0.0, 0.5, { velocity: 96, physics: { articulation: 'legato' } }),
       makeArticInput(60, 0.5, 0.5, { velocity: 96, physics: { articulation: 'legato' } }),
@@ -2340,7 +2238,6 @@ describe('4. Performance Articulation Engine (Legato, RR, Auto-Divisi & Vibrato)
     expect(note2BodyRms).toBeGreaterThan(0.03);
     expect(toDb(note2BodyRms / Math.max(note1BodyRms, 1e-12))).toBeGreaterThan(-6.0);
 
-    // (b) Cross-zone borrowedMidi (C4=60 borrows 60, 61, 59, 62): all 4 RR slots render non-zero RMS
     const rrPlans = planArticulationTimeline(
       [0, 1, 2, 3].map((i) =>
         makeArticInput(60, i * 0.25, 0.14, {
@@ -2388,9 +2285,6 @@ describe('4. Performance Articulation Engine (Legato, RR, Auto-Divisi & Vibrato)
   });
 });
 
-// ===========================================================================
-// BLOCK 5: Concert Hall Stage, ISO 9613-1 Air Shelf, Blink Parity & OLA+FDN
-// ===========================================================================
 describe('5. Concert Hall Stage, ISO 9613-1 Air Shelf, Blink Parity & OLA+FDN Continuity', () => {
   it('5.1 places all 28 orchestral sections accurately for American and European seating presets', () => {
     expect(ORCHESTRAL_SECTION_IDS.length).toBe(28);
@@ -2446,7 +2340,6 @@ describe('5. Concert Hall Stage, ISO 9613-1 Air Shelf, Blink Parity & OLA+FDN Co
       expect(scaled[i].directToReverbDb).toBeLessThan(scaled[i - 1].directToReverbDb);
     }
 
-    // SpatialAudioMatrix concert-hall bus registration + E4001 cycle detection
     const matrix = new SpatialAudioMatrix();
     const buses = matrix.registerConcertHallBuses();
     expect(buses.stageErUri).toBe(CONCERT_HALL_BUS_URIS.STAGE_ER);
@@ -2478,7 +2371,6 @@ describe('5. Concert Hall Stage, ISO 9613-1 Air Shelf, Blink Parity & OLA+FDN Co
     const rawIr = synthesizeTrueStereoHallIr(sr, 0.04);
     const ch4 = [rawIr.hLL, rawIr.hLR, rawIr.hRL, rawIr.hRR];
 
-    // Exact Blink formula check: 4ch is 0.5x (-6.02 dB) of 2ch with identical RMS
     let sumSq4 = 0;
     for (const ch of ch4) {
       for (let i = 0; i < ch.length; i++) sumSq4 += ch[i] * ch[i];
@@ -2503,7 +2395,6 @@ describe('5. Concert Hall Stage, ISO 9613-1 Air Shelf, Blink Parity & OLA+FDN Co
     expect(calOn.blinkScale).toBeCloseTo(expectedCalBlink, 9);
     expect(calOn.realtimePostCompensationGain).toBeCloseTo(1.0 / calOn.blinkScale, 9);
 
-    // Direct 4-channel convolution parity with PartitionedOlaTrueStereoConvolver
     const shortIrLen = 256;
     const shortIr = {
       hLL: rawIr.hLL.slice(0, shortIrLen),
@@ -2562,7 +2453,6 @@ describe('5. Concert Hall Stage, ISO 9613-1 Air Shelf, Blink Parity & OLA+FDN Co
       inR[i] = Math.cos((2 * Math.PI * 440 * i) / sr) * 0.4;
     }
 
-    // OLA monolithic vs 16 x 128 chunks
     const olaMono = new PartitionedOlaTrueStereoConvolver(128);
     const olaChunk = new PartitionedOlaTrueStereoConvolver(128);
     olaMono.loadIr(ir, 1.0);
@@ -2583,7 +2473,6 @@ describe('5. Concert Hall Stage, ISO 9613-1 Air Shelf, Blink Parity & OLA+FDN Co
     }
     expect(maxOlaDiff).toBeLessThan(1e-5);
 
-    // Unaligned & sub-B PartitionedOlaTrueStereoConvolver parity (1000+1000 vs 2000, 64+64+128 vs 256, in-place)
     const olaRef2000 = new PartitionedOlaTrueStereoConvolver(128);
     const olaSplit1000 = new PartitionedOlaTrueStereoConvolver(128);
     olaRef2000.loadIr(ir, 1.0);
@@ -2641,7 +2530,6 @@ describe('5. Concert Hall Stage, ISO 9613-1 Air Shelf, Blink Parity & OLA+FDN Co
     expect(maxSubBDiff).toBeLessThan(1e-5);
     expect(maxInPlaceDiff).toBeLessThan(1e-5);
 
-    // Stateful FDN 1024-sample monolithic vs 2 x 512 split (512-sample excitation burst)
     const impL = new Float32Array(1024);
     const impR = new Float32Array(1024);
     for (let i = 0; i < 512; i++) {
@@ -2665,7 +2553,6 @@ describe('5. Concert Hall Stage, ISO 9613-1 Air Shelf, Blink Parity & OLA+FDN Co
     }
     expect(maxFdnDiff).toBeLessThan(1e-6);
 
-    // FDN decaySec = 3.4 exceeds legacy 2.12s RT60 ceiling (measured at t=1.0s and t=2.5s vs decaySec=2.0)
     const fdnLong = new SignalsmithReverbFdnState(sr);
     const fdnShort = new SignalsmithReverbFdnState(sr);
     const burstLen = 19200; // 400 ms
@@ -2696,7 +2583,6 @@ describe('5. Concert Hall Stage, ISO 9613-1 Air Shelf, Blink Parity & OLA+FDN Co
     const tailShortL = new Float32Array(4000);
     const tailShortR = new Float32Array(4000);
     let rmsLongAt1s = 0;
-    // Exact 30 x 4000 = 120,000 samples = 2.500s @ 48 kHz (step 11 = 1.000s)
     for (let step = 0; step < 30; step++) {
       fdnLong.processInto(zeroBlk, zeroBlk, tailLongL, tailLongR, 0, 4000, {
         decaySec: 3.4,
@@ -2717,10 +2603,8 @@ describe('5. Concert Hall Stage, ISO 9613-1 Air Shelf, Blink Parity & OLA+FDN Co
     const drop1to25Db = dbLong25 - toDb(rmsLongAt1s);
     expect(dbLong25).toBeGreaterThan(-60.0);
     expect(dbLong25 - dbShort25).toBeGreaterThan(18.0);
-    // Over 1.5s, RT60=3.4s drops ~-26.5 dB (far slower than legacy 2.12s cap which drops -42.5 dB)
     expect(drop1to25Db).toBeGreaterThan(-32.0);
 
-    // ConcertHallStageProcessor 128-frame vs 512-frame chunk parity + flushTail
     const hallA = new ConcertHallStageProcessor({ sampleRate: sr, irDurationSec: 0.05 });
     const hallB = new ConcertHallStageProcessor({ sampleRate: sr, irDurationSec: 0.05 });
     const hAL = new Float32Array(inL);
@@ -2742,11 +2626,7 @@ describe('5. Concert Hall Stage, ISO 9613-1 Air Shelf, Blink Parity & OLA+FDN Co
   });
 });
 
-// ===========================================================================
-// BLOCK 6: OrchestralEngineCore 128-Frame Benchmark, Zero-Alloc & RT Parity
-// ===========================================================================
 describe('6. OrchestralEngineCore 128-Frame Benchmark, Zero-Alloc Discipline & RT-vs-Offline Parity', () => {
-  // Real 3-layer built-in orchestral manifests (64 logical voices = 192 CC1-crossfaded SFZ layers w/ loop crossfade)
   const triggerSustainedVoices = (core: OrchestralEngineCore, count: number): void => {
     const specs: Array<{
       inst: string;
@@ -2788,14 +2668,11 @@ describe('6. OrchestralEngineCore 128-Frame Benchmark, Zero-Alloc Discipline & R
     const outL = new Float32Array(128);
     const outR = new Float32Array(128);
 
-    // JIT warmup (64 blocks)
     for (let w = 0; w < 64; w++) {
       core.renderBlock(outL, outR, 128);
     }
-    // VETO-04: verify all 64 voices are still active after warmup
     expect(core.getActiveVoiceCount()).toBeGreaterThanOrEqual(64);
 
-    // VETO-04: 32 batched 16-quantum windows (512 quanta) -> p50Ms & 10% trimmedMeanMs < 1.33 ms
     const numWindows = 32;
     const quantaPerWindow = 16;
     const perQuantumMs = new Float64Array(numWindows);
@@ -2811,7 +2688,6 @@ describe('6. OrchestralEngineCore 128-Frame Benchmark, Zero-Alloc Discipline & R
       accumEnergy += computeRms(outL);
     }
 
-    // VETO-04: verify all 64 voices remained active through the entire benchmark
     expect(core.getActiveVoiceCount()).toBeGreaterThanOrEqual(64);
     expect(accumEnergy / numWindows).toBeGreaterThan(0.001);
     for (let i = 0; i < 128; i++) {
@@ -2834,7 +2710,6 @@ describe('6. OrchestralEngineCore 128-Frame Benchmark, Zero-Alloc Discipline & R
     const core = new OrchestralEngineCore({ sampleRate: 48000, maxVoices: 96, realtimeThread: true });
     triggerSustainedVoices(core, 32);
 
-    // Prepare warm flat command buffer targeting already-hydrated built-in violin zones
     const vlnIdx = core.getOrRegisterInstrumentIndex('violin');
     const vlnSecIdx = getSectionIndex('violin_1');
     const flatCmdBuf = new Float64Array(ORCHESTRA_CMD_STRIDE);
@@ -2931,7 +2806,6 @@ describe('6. OrchestralEngineCore 128-Frame Benchmark, Zero-Alloc Discipline & R
       String.prototype.replace = origStrReplace;
     }
 
-    // Post-warmup bounded heapUsed check after proxy teardown & JIT settle
     for (let b = 0; b < 64; b++) {
       core.renderBlock(outL, outR, 128);
     }
@@ -2987,14 +2861,12 @@ describe('6. OrchestralEngineCore 128-Frame Benchmark, Zero-Alloc Discipline & R
           midiNotes: [64, 67, 71, 76],
         },
       });
-      // Verify B3 ZONE_READY handshake ack was posted
       expect(
         proc.port.postMessage.mock.calls.some(
           (call: any[]) => call[0]?.type === ORCHESTRA_MSG_TYPES.ZONE_READY && call[0]?.requestId === 1
         )
       ).toBe(true);
 
-      // Stamp absolute-frame epoch on ORCHESTRA_RESET (simulating playScore anchor after hydration)
       proc.port.onmessage({
         data: {
           type: ORCHESTRA_MSG_TYPES.RESET,
@@ -3050,7 +2922,6 @@ describe('6. OrchestralEngineCore 128-Frame Benchmark, Zero-Alloc Discipline & R
         };
       });
 
-      // Dispatch production flatCommands (stride=40) with useAbsoluteFrame: true
       proc.port.onmessage({
         data: {
           type: ORCHESTRA_MSG_TYPES.CMD,
@@ -3112,7 +2983,6 @@ describe('6. OrchestralEngineCore 128-Frame Benchmark, Zero-Alloc Discipline & R
   it('6.4 enforces RT flat ORCHESTRA_CMD divisi + .fp parity (< 0.5 dB), collision-free >64-char OPFS keys, ampeg_hold, and SFZ unknown-opcode parsing', async () => {
     const sr = 48000;
 
-    // (c) RT flat ORCHESTRA_CMD divisi + .fp parity vs offline (< 0.5 dB)
     const makeCoreArticInput = (
       midi: number,
       durSec: number,
@@ -3234,7 +3104,6 @@ describe('6. OrchestralEngineCore 128-Frame Benchmark, Zero-Alloc Discipline & R
       return Math.sqrt(0.5 * (rl * rl + rr * rr));
     };
 
-    // Divisi 1-note vs 4-note chord parity
     const div1 = renderParityCase([makeCoreArticInput(60, 0.35, 96, true)], 0.35);
     const div4 = renderParityCase(
       [60, 64, 67, 71].map((m) => makeCoreArticInput(m, 0.35, 96, true)),
@@ -3249,7 +3118,6 @@ describe('6. OrchestralEngineCore 128-Frame Benchmark, Zero-Alloc Discipline & R
     expect(Math.abs(toDb(rmsRt4 / Math.max(rmsOff4, 1e-12)))).toBeLessThan(0.5);
     expect(Math.abs(toDb(rmsRt1 / Math.max(rmsOff1, 1e-12)))).toBeLessThan(0.5);
 
-    // .fp attack-to-sustain drop parity
     const fpRes = renderParityCase(
       [makeCoreArticInput(64, 0.55, 112, false, { dynamicAccent: 'fp' })],
       0.5,
@@ -3262,7 +3130,6 @@ describe('6. OrchestralEngineCore 128-Frame Benchmark, Zero-Alloc Discipline & R
     expect(toDb(fpRtSus / Math.max(fpRtAtk, 1e-12))).toBeLessThanOrEqual(-5.0);
     expect(Math.abs(toDb(fpRtSus / Math.max(fpOffSus, 1e-12)))).toBeLessThan(0.5);
 
-    // (d.1) OPFS >64-char key collision-free filenames + isolated delete
     const origStorageDesc = Object.getOwnPropertyDescriptor(navigator, 'storage');
     try {
       const files = new Map<string, Uint8Array>();
@@ -3343,7 +3210,6 @@ describe('6. OrchestralEngineCore 128-Frame Benchmark, Zero-Alloc Discipline & R
       expect(ts5pNames.length).toBe(2);
       cache1.dispose();
 
-      // Re-open cold cache from OPFS disk to prove zero overwrite collision
       const cache2 = new OpfsSampleCache({ packVersion: '1.0.0', useWorker: false });
       expect(await cache2.init()).toBe('opfs');
       const gotA = await cache2.get(longKeyA, 'sha_a');
@@ -3351,7 +3217,6 @@ describe('6. OrchestralEngineCore 128-Frame Benchmark, Zero-Alloc Discipline & R
       expect(gotA?.left[0]).toBe(11111);
       expect(gotB?.left[0]).toBe(22222);
 
-      // Deleting keyA must leave keyB intact on disk
       await cache2.delete(longKeyA);
       expect(await cache2.get(longKeyA, 'sha_a')).toBeNull();
       expect((await cache2.get(longKeyB, 'sha_b'))?.left[0]).toBe(22222);
@@ -3361,7 +3226,6 @@ describe('6. OrchestralEngineCore 128-Frame Benchmark, Zero-Alloc Discipline & R
       else delete (navigator as any).storage;
     }
 
-    // (d.2) SfzSampleEngine ampeg_hold after non-zero ampeg_attack + ampeg_decay === 0 sustain snap
     const holdPcm = new Int16Array(256).fill(16384);
     const holdReg = createDefaultSfzRegion({
       id: 'hold_test_r1',
@@ -3423,7 +3287,6 @@ describe('6. OrchestralEngineCore 128-Frame Benchmark, Zero-Alloc Discipline & R
     holdEngine.renderBlock(holdOutL, holdOutR, 64, 127, 127);
     const peakHold = holdOutL[15];
     expect(peakHold).toBeGreaterThan(0.2);
-    // Attack ramps (~50% at sample 5), Hold sustains flat at peak across samples 10..28, Sustain snaps to 50% at sample 32+
     expect(holdOutL[5] / peakHold).toBeGreaterThan(0.4);
     expect(holdOutL[5] / peakHold).toBeLessThan(0.65);
     expect(holdOutL[12] / peakHold).toBeGreaterThan(0.95);
@@ -3431,7 +3294,6 @@ describe('6. OrchestralEngineCore 128-Frame Benchmark, Zero-Alloc Discipline & R
     expect(holdOutL[35] / peakHold).toBeGreaterThan(0.45);
     expect(holdOutL[35] / peakHold).toBeLessThan(0.55);
 
-    // (d.3) build_orchestra_pack.mjs unknown-opcode delimiter parsing
     const packMod: any = await import('../scripts/build_orchestra_pack.mjs' as string);
     const sfzText = [
       '<region>',
@@ -3447,9 +3309,6 @@ describe('6. OrchestralEngineCore 128-Frame Benchmark, Zero-Alloc Discipline & R
   });
 });
 
-// ===========================================================================
-// BLOCK 7: Synthetic 1,042-Measure, 15-Track (~35,000-Event) Symphony No. 1
-// ===========================================================================
 describe('7. Synthetic 1,042-Measure, 15-Track (~35,000-Event) Symphony No. 1 Stress Test', () => {
   let symphonyLf = '';
   let symphonyCrlf = '';
@@ -3470,7 +3329,6 @@ describe('7. Synthetic 1,042-Measure, 15-Track (~35,000-Event) Symphony No. 1 St
     expect(symphonyScore.events.length).toBeGreaterThanOrEqual(32000);
     expect(compileDurationMs).toBeLessThan(2500);
 
-    // Zero multi-bar macro collision: measure 21 (8-bar macro) -> measure 29 starts at exact 28.0 whole notes
     const m29Events = symphonyScore.events.filter((ev) => ev.measureNumber === 29);
     expect(m29Events.length).toBeGreaterThan(0);
     for (const ev of m29Events) {
@@ -3482,7 +3340,6 @@ describe('7. Synthetic 1,042-Measure, 15-Track (~35,000-Event) Symphony No. 1 St
     );
     expect(minM29Start).toBeCloseTo(28.0, 5);
 
-    // Measure start times strictly non-decreasing through measure 1042
     const minStartByMeasure = new Map<number, number>();
     for (const ev of symphonyScore.events) {
       if (ev.measureNumber == null) continue;
@@ -3499,7 +3356,6 @@ describe('7. Synthetic 1,042-Measure, 15-Track (~35,000-Event) Symphony No. 1 St
       prevStart = s;
     }
 
-    // CRLF-exact attachSourceLocations across 50 sampled non-macro events spanning measures 1..1042
     const parserCrlf = new DocumentParser();
     const scoreCrlf = parserCrlf.compile(symphonyCrlf);
     const nonMacroWithOffsets = scoreCrlf.events.filter(
@@ -3524,7 +3380,6 @@ describe('7. Synthetic 1,042-Measure, 15-Track (~35,000-Event) Symphony No. 1 St
   it(
     '7.2 exports 32-second 15-track symphonic score via chunked streaming WAV with peak chunk <= 4 MiB (zero full-length stems)',
     async () => {
-      // VETO-03: 15 measures @ 112 BPM = 32.14s across 15 orchestral tracks -> legacy single full-length Float32 channel = 5.67 MiB (> 4 MiB ceiling!), 15 stereo stems = 170 MiB
       const buildStreamingExportScore = (): string => {
         const ls: string[] = [
           'tenuto "6.0" {',
@@ -3563,7 +3418,6 @@ describe('7. Synthetic 1,042-Measure, 15-Track (~35,000-Event) Symphony No. 1 St
           ['k', 'k'],
           ['d4', 'a4'],
         ];
-        // Sound 2 staggered instruments per measure across multi-octave pitches so all 15 tracks hydrate & sound across early/mid/late measures
         for (let m = 1; m <= 15; m++) {
           ls.push(`  measure ${m} {`);
           const i0 = (m - 1) % trackIds.length;
@@ -3604,12 +3458,10 @@ describe('7. Synthetic 1,042-Measure, 15-Track (~35,000-Event) Symphony No. 1 St
         globalThis.Float32Array = OrigF32;
       }
 
-      // Peak single Float32Array allocation must stay <= 4 MiB (proving chunked streaming, NOT 6.35 MiB full-length channel stems)
       expect(maxSingleFloat32Bytes).toBeLessThanOrEqual(4 * 1024 * 1024);
       expect(wavBlob.type).toBe('audio/wav');
       expect(wavBlob.size).toBeGreaterThan(44100 * 4 * 20);
 
-      // Verify valid RIFF/WAVE header & non-zero Int16 PCM across EARLY, MIDDLE, and LATE measures (not just first 2s!)
       const buf = await wavBlob.arrayBuffer();
       const hdr = new TextDecoder().decode(new Uint8Array(buf, 0, 12));
       expect(hdr.slice(0, 4)).toBe('RIFF');
@@ -3634,7 +3486,6 @@ describe('7. Synthetic 1,042-Measure, 15-Track (~35,000-Event) Symphony No. 1 St
   );
 
   it('7.3 virtualizes WebGPUCanvas and TabChordFlowView to > 0 and < 400 mounted SVG note nodes on 35,000-event Symphony', () => {
-    // IntervalTimeIndex O(N log N) build + O(log N + K) exact parity
     const tBuild0 = performance.now();
     const idx = new IntervalTimeIndex(
       symphonyScore.events,
@@ -3656,7 +3507,6 @@ describe('7. Synthetic 1,042-Measure, 15-Track (~35,000-Event) Symphony No. 1 St
     expect(fastRange.length).toBe(bruteRange.length);
     expect(queryMs).toBeLessThan(5);
 
-    // VETO-02: Mount WebGPUCanvas with real props (NO nonexistent defs/totalQuarterBeats)
     const { container: canvasContainer, unmount: unmountCanvas } = render(
       React.createElement(WebGPUCanvas, {
         events: symphonyScore.events,
@@ -3669,7 +3519,6 @@ describe('7. Synthetic 1,042-Measure, 15-Track (~35,000-Event) Symphony No. 1 St
     expect(canvasNotes.length).toBeLessThan(400);
     unmountCanvas();
 
-    // VETO-02: Mount TabChordFlowView with required `events` prop and verify > 0 && < 400 SVG note nodes
     const { container: tabContainer, unmount: unmountTab } = render(
       React.createElement(TabChordFlowView, {
         score: symphonyScore,
@@ -3694,7 +3543,6 @@ describe('7. Synthetic 1,042-Measure, 15-Track (~35,000-Event) Symphony No. 1 St
     const playheadBus = new PlayheadBus();
     playheadBus.publish(0.05, true, 0.025, 120);
 
-    // VETO-01: real CodeEditor props (`code`, `onChange`, `events`, `playheadBus`)
     const { rerender, unmount } = render(
       React.createElement(CodeEditor, {
         code: symphonyLf,
@@ -3706,13 +3554,11 @@ describe('7. Synthetic 1,042-Measure, 15-Track (~35,000-Event) Symphony No. 1 St
       })
     );
 
-    // Initial mount MUST actually decorate the active note span (proves non-tautological mock!)
     expect(monacoMockState.deltaDecorations.mock.calls.length).toBeGreaterThanOrEqual(1);
 
     monacoMockState.deltaDecorations.mockClear();
     monacoMockState.updateOptions.mockClear();
 
-    // Simulate 120 consecutive 60 FPS frames within the same active quarter-note span (beat 0.05..0.85)
     act(() => {
       for (let frame = 0; frame < 120; frame++) {
         const beat = 0.05 + (frame / 120) * 0.75;
@@ -3722,7 +3568,6 @@ describe('7. Synthetic 1,042-Measure, 15-Track (~35,000-Event) Symphony No. 1 St
     expect(monacoMockState.deltaDecorations.mock.calls.length).toBe(0);
     expect(monacoMockState.updateOptions.mock.calls.length).toBe(0);
 
-    // Also verify prop-driven rerenders within same span trigger 0 deltaDecorations & 0 updateOptions
     for (let tick = 0; tick < 12; tick++) {
       rerender(
         React.createElement(CodeEditor, {
@@ -3738,7 +3583,6 @@ describe('7. Synthetic 1,042-Measure, 15-Track (~35,000-Event) Symphony No. 1 St
     expect(monacoMockState.deltaDecorations.mock.calls.length).toBe(0);
     expect(monacoMockState.updateOptions.mock.calls.length).toBe(0);
 
-    // Advance across next quarter-note onset boundary (beat 1.15) -> fires deltaDecorations exactly once!
     act(() => {
       playheadBus.publish(1.15, true, 0.575, 120);
     });
@@ -3748,9 +3592,6 @@ describe('7. Synthetic 1,042-Measure, 15-Track (~35,000-Event) Symphony No. 1 St
   });
 });
 
-// ===========================================================================
-// BLOCK 8: Wave 6 Release-Blocker Regressions (a..g)
-// ===========================================================================
 describe('8. Wave 6 Release-Blocker Regressions', () => {
   it('8.1 (a) double-render SpessaSynthAdapter preserves shared BasicSoundBank presets and non-zero render2 RMS', async () => {
     const adapter = new SpessaSynthAdapter({ sampleRate: 44100 });
@@ -3832,7 +3673,6 @@ describe('8. Wave 6 Release-Blocker Regressions', () => {
       { inst: 'choir_aahs', sec: 'choir_soprano', fam: 'choir', midi: 67 },
     ];
 
-    // Verify SfzSampleEngine eviction callback fires cleanly on tight 1 MiB LRU budget
     let lruEvictCallbacks = 0;
     const tightSfz = new SfzSampleEngine(
       new OpfsSampleCache({ packVersion: '1.0.0', useWorker: false }),
@@ -3861,7 +3701,6 @@ describe('8. Wave 6 Release-Blocker Regressions', () => {
     }
     expect(lruEvictCallbacks).toBeGreaterThan(0);
 
-    // Hydrate all 15 instruments on OrchestralEngineCore, force eviction via pruneZonesToSet, then verify all 15 re-hydrate & sound
     const core = new OrchestralEngineCore({
       sampleRate: sr,
       maxVoices: 64,
@@ -3951,7 +3790,6 @@ describe('8. Wave 6 Release-Blocker Regressions', () => {
     expect(computeStereoDiffRms(dryPcm, roarPcm)).toBeGreaterThan(0.001);
     expect(computeStereoDiffRms(dryPcm, retPcm)).toBeGreaterThan(0.001);
 
-    // Also verify built-in lofi_rain preset (.fx(reverb) on style=standard piano) produces non-zero FX delta
     const lofiPreset = PRESET_SCORES.find((p) => p.id === 'lofi_rain');
     expect(lofiPreset).toBeDefined();
     const lofiFxScore = parser.compile(lofiPreset!.code);
@@ -4000,7 +3838,6 @@ describe('8. Wave 6 Release-Blocker Regressions', () => {
     };
 
     try {
-      // Case 1: Safari IDB tx.onabort settles cleanly (no hang) and downgrades to memory-lru
       Object.defineProperty(navigator, 'storage', { configurable: true, value: undefined });
       Object.defineProperty(globalThis, 'caches', { configurable: true, value: undefined });
       const mockDb = {
@@ -4051,7 +3888,6 @@ describe('8. Wave 6 Release-Blocker Regressions', () => {
       expect(idbCache.getSync(kIdb, 'sha_idb')?.left[0]).toBe(1234);
       idbCache.dispose();
 
-      // Case 2: OPFS saveOpfsMeta throws QuotaExceededError -> init() falls back cleanly to memory-lru
       Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: undefined });
       const quotaErr = Object.assign(new Error('Quota exceeded'), { name: 'QuotaExceededError' });
       const mockOpfsDir: any = {
@@ -4070,7 +3906,6 @@ describe('8. Wave 6 Release-Blocker Regressions', () => {
               }),
             };
           }
-          // Probe file succeeds so init() reaches loadOrSweepOpfsMeta -> saveOpfsMeta()
           return {
             createWritable: async () => ({
               write: async () => {},
@@ -4139,7 +3974,6 @@ describe('8. Wave 6 Release-Blocker Regressions', () => {
     expect(chunksReceived).toBeGreaterThanOrEqual(2);
     expect(totalInt16Samples).toBe(result.totalFrames * 2);
     expect(maxInt16Abs).toBeGreaterThan(100);
-    // Streaming sink returns 44-byte RIFF/WAVE header Blob without buffering full PCM wavParts
     expect(result.blob.size).toBe(44);
     expect(result.peakWorkingRamBytes).toBeLessThan(150 * 1024 * 1024);
   });
@@ -4225,13 +4059,11 @@ describe('9. v5.7.4 Tier 1 SF3 Orchestral Audio, Live Stability & Transport Tier
   });
 
   it('9.3 procedural placeholder zones never override Tier 1 SpessaSynth SF3, and AudioTierStatus transitions cleanly', async () => {
-    // Verify procedural zones report isProceduralOnly() === true and hasRealRecordedSamples() === false
     const core = new OrchestralEngineCore({ sampleRate: 44100, maxVoices: 32 });
     core.ensureBuiltinInstrument('violin', [60, 64, 67]);
     expect(core.hasRealRecordedSamples()).toBe(false);
     expect(core.isProceduralOnly()).toBe(true);
 
-    // Registering a real recorded sample flips hasRealRecordedSamples() to true
     const vlnManifest = createBuiltinOrchestraManifest('violin');
     core.registerZone('violin', vlnManifest.regions[0].id, {
       sampleRate: 44100,
@@ -4249,7 +4081,6 @@ describe('9. v5.7.4 Tier 1 SF3 Orchestral Audio, Live Stability & Transport Tier
     expect(core.hasRealRecordedSamples()).toBe(true);
     expect(core.isProceduralOnly()).toBe(false);
 
-    // Verify StudioAudioEngine transitions loading_sf3 -> tier1_sf3 using a local mock fetch returning a valid synthetic SF2
     const engine = new StudioAudioEngine();
     const transitions: string[] = [];
     const unsub = engine.subscribeAudioTierStatus((s) => transitions.push(s));
@@ -4290,7 +4121,6 @@ describe('9. v5.7.4 Tier 1 SF3 Orchestral Audio, Live Stability & Transport Tier
     core.ensureBuiltinInstrument('cello', [48, 50, 52, 53, 55, 57]);
     core.ensureBuiltinInstrument('french_horn', [55, 57, 60, 62, 64]);
 
-    // Schedule 80 measures x 6 dense notes/measure across 3 orchestral sections (480 events)
     const barSec = 0.25;
     const barSamples = Math.round(sr * barSec);
     const totalMeasures = 80;
@@ -4394,9 +4224,6 @@ describe('9. v5.7.4 Tier 1 SF3 Orchestral Audio, Live Stability & Transport Tier
   });
 });
 
-// ============================================================================
-// 10. v5.7.6 48-TRACK SF3 MULTI-CHANNEL, .NIENTE ISOLATION & SCHEDULER PARITY
-// ============================================================================
 describe('10. v5.7.6 48-Track SF3 Channel Allocation, .niente Isolation, NoteOn/NoteOff Parity & Scheduler Safety', () => {
   function createMockWorkletSynth() {
     let channelCount = 16;
@@ -4526,7 +4353,6 @@ describe('10. v5.7.6 48-Track SF3 Channel Allocation, .niente Isolation, NoteOn/
     expect(mock.getAddNewChannelCalls()).toBeGreaterThanOrEqual(33);
     expect(mock.noteOnCalls.length).toBe(48);
     expect(mock.noteOffCalls.length).toBe(48);
-    // Every melodic programChange was preceded by explicit Bank 0 (CC0=0, CC32=0)
     expect(mock.ccCalls.some((c) => c.cc === 0 && c.val === 0)).toBe(true);
     expect(mock.ccCalls.some((c) => c.cc === 32 && c.val === 0)).toBe(true);
 
@@ -4552,16 +4378,13 @@ describe('10. v5.7.6 48-Track SF3 Channel Allocation, .niente Isolation, NoteOn/
     const chVln1 = adapter.allocateChannelForTrack('vln1', false);
     expect(chHn1).not.toBe(chVln1);
 
-    // hn1 drives CC11 -> 0 during a .niente passage
     adapter.controlChange(chHn1, 11, 0);
     adapter.noteOn(chHn1, 60, 80, { isNiente: true });
 
-    // vln1 on its own isolated channel stays audible and never receives CC11 = 0
     adapter.noteOn(chVln1, 69, 92);
     const vlnZeroCc11 = mock.ccCalls.filter((c) => c.ch === chVln1 && c.cc === 11 && c.val === 0);
     expect(vlnZeroCc11.length).toBe(0);
 
-    // Next non-niente note on hn1 automatically restores audible CC11 = 127 before noteOn
     mock.ccCalls.length = 0;
     adapter.noteOn(chHn1, 62, 95);
     const restoredCc11 = mock.ccCalls.find((c) => c.ch === chHn1 && c.cc === 11 && c.val === 127);
@@ -4594,7 +4417,6 @@ describe('10. v5.7.6 48-Track SF3 Channel Allocation, .niente Isolation, NoteOn/
       return entry as unknown as ReturnType<typeof setTimeout>;
     };
 
-    // Note 1: .niente crescendo on hn1 (1.0s duration, starting at t=1.1s -> onDelay=100ms, offDelay=1100ms)
     const sched1 = engine.dispatchSpessaLiveNote(
       fakeCtx,
       {
@@ -4624,7 +4446,6 @@ describe('10. v5.7.6 48-Track SF3 Channel Allocation, .niente Isolation, NoteOn/
     expect(sched1).not.toBeNull();
     expect(sched1!.offDelayMs).toBeGreaterThan(sched1!.onDelayMs + 900);
 
-    // Note 2: overlapping same-pitch note on hn1 starting at t=1.6s (before Note 1 ends at 2.1s) and ending at t=2.6s
     const sched2 = engine.dispatchSpessaLiveNote(
       fakeCtx,
       {
@@ -4652,7 +4473,6 @@ describe('10. v5.7.6 48-Track SF3 Channel Allocation, .niente Isolation, NoteOn/
     expect(sched2).not.toBeNull();
     expect(sched2!.offDelayMs).toBeGreaterThan(sched2!.onDelayMs + 900);
 
-    // Execute queued callbacks in chronological order and record event timestamps
     queue.sort((a, b) => a.delayMs - b.delayMs || a.seq - b.seq);
     const noteOffTimes: number[] = [];
     const hn1Cc11Trajectory: Array<{ ms: number; val: number }> = [];
@@ -4670,9 +4490,7 @@ describe('10. v5.7.6 48-Track SF3 Channel Allocation, .niente Isolation, NoteOn/
       }
     }
 
-    // Overlapping same-pitch Note 1's noteOff at 1100ms MUST NOT kill Note 2 early; only final noteOff at 1600ms fires!
     expect(noteOffTimes).toEqual([sched2!.offDelayMs]);
-    // .niente crescendo ramped CC11 upward from near 0 to >= 80 during Note 1
     const earlyCc11 = hn1Cc11Trajectory.filter((p) => p.ms <= 1050);
     expect(earlyCc11.length).toBeGreaterThanOrEqual(4);
     expect(earlyCc11[0].val).toBeLessThanOrEqual(8);
@@ -4726,7 +4544,6 @@ describe('10. v5.7.6 48-Track SF3 Channel Allocation, .niente Isolation, NoteOn/
     } as unknown as AudioContext;
 
     const engine = new StudioAudioEngine();
-    // Directly exercise safeExpRamp with zero, negative, and NaN values/times
     const param = fakeCtx.createGain().gain;
     (engine as any).safeExpRamp(fakeCtx, param, 0, -5, 1.0);
     (engine as any).safeExpRamp(fakeCtx, param, -0.5, Number.NaN, Number.NaN);
@@ -4738,7 +4555,6 @@ describe('10. v5.7.6 48-Track SF3 Channel Allocation, .niente Isolation, NoteOn/
       expect(c.endTime).toBeGreaterThanOrEqual(2.0);
     }
 
-    // Verify SpessaSynthAdapter clamps out-of-range / NaN MIDI parameters without throwing
     const mock = createMockWorkletSynth();
     const adapter = new SpessaSynthAdapter({
       sampleRate: 48000,
@@ -4758,7 +4574,6 @@ describe('10. v5.7.6 48-Track SF3 Channel Allocation, .niente Isolation, NoteOn/
       adapter.noteOff(55, -10);
     }).not.toThrow();
 
-    // Verify a throwing event inside a beat does NOT abort subsequent notes in the same beat
     const dispatched: string[] = [];
     const origTrigger = (engine as any).triggerRealtimeVoice.bind(engine);
     let callCount = 0;
@@ -4784,6 +4599,341 @@ describe('10. v5.7.6 48-Track SF3 Channel Allocation, .niente Isolation, NoteOn/
     }
     expect(dispatched).toEqual(['vln1', 'vc1']);
     (engine as any).triggerRealtimeVoice = origTrigger;
+
+    engine.dispose();
+    adapter.dispose();
+  });
+
+  it('10.5 routes published Symphony No. 1 (with return hall_bus .fx(true_stereo_hall_reverb)) into Tier 1 SF3 with zero orchestral bypass or 16-bit fallback', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+    const symphonyPath = path.resolve(process.cwd(), 'published/symphony-no-1-in-d-minor.txt');
+    const symphonyCode = fs.readFileSync(symphonyPath, 'utf8');
+    const parser = new DocumentParser();
+    const score = parser.compile(symphonyCode);
+
+    const engine = new StudioAudioEngine();
+    const timeline = (engine as any).buildScheduledTimeline(score) as any[];
+    expect(timeline.length).toBeGreaterThan(10000);
+    expect((engine as any).timelineHasOrchestralTracks).toBe(true);
+
+    const orchItems = timeline.filter((it) => it.enginePath === 'orchestra');
+    expect(orchItems.length).toBeGreaterThan(15000);
+    const bypassedOrch = orchItems.filter((it) => it.bypassOrchestraCore);
+    expect(bypassedOrch.length).toBe(0);
+
+    const mock = createMockWorkletSynth();
+    const adapter = new SpessaSynthAdapter({
+      sampleRate: 48000,
+      dryOnly: true,
+      workletSynthFactory: () => mock.synth as any,
+    });
+    await adapter.loadSoundBankFromArrayBuffer(buildMinimalValidSf2Buffer(), {
+      id: 'ms_basic_symph',
+      name: 'MS_Basic.sf3',
+      source: 'buffer',
+    });
+    const fakeCtx = {
+      sampleRate: 48000,
+      currentTime: 0,
+      state: 'running',
+      destination: {},
+      createGain: () => ({ gain: { value: 1, setValueAtTime: () => {} }, connect: () => {}, disconnect: () => {} }),
+      createStereoPanner: () => ({ pan: { setValueAtTime: () => {} }, connect: () => {}, disconnect: () => {} }),
+    } as unknown as AudioContext;
+    await adapter.attachAudioContext(fakeCtx);
+
+    (engine as any).spessaAdapter = adapter;
+    (engine as any).dryBus = fakeCtx.createGain();
+    (engine as any).drumBus = fakeCtx.createGain();
+    (engine as any).isPlaying = true;
+
+    let fallback16BitCalls = 0;
+    const origFallback = (engine as any).scheduleAcousticPianoVoice.bind(engine);
+    (engine as any).scheduleAcousticPianoVoice = () => {
+      fallback16BitCalls++;
+    };
+
+    const seenTracks = new Set<string>();
+    const samples: any[] = [];
+    for (const it of timeline) {
+      const tid = it.event?.trackId;
+      if (tid && !seenTracks.has(tid)) {
+        seenTracks.add(tid);
+        samples.push(it);
+      }
+    }
+    expect(samples.length).toBeGreaterThanOrEqual(15);
+
+    for (const it of samples) {
+      (engine as any).triggerRealtimeVoice(fakeCtx, it, 0.002, 0);
+    }
+    await new Promise((r) => setTimeout(r, 40));
+
+    expect(fallback16BitCalls).toBe(0);
+    expect(mock.noteOnCalls.length).toBe(samples.length);
+    expect(mock.programCalls.some((p) => p.prog === 47)).toBe(true);
+
+    (engine as any).scheduleAcousticPianoVoice = origFallback;
+    engine.dispose();
+    adapter.dispose();
+  });
+
+  it('10.6 never blasts GM CC1 vibrato LFO on non-vibrato instruments and prevents stale legato .dim/.niente CC11 tails from muting the next note', async () => {
+    const mock = createMockWorkletSynth();
+    const adapter = new SpessaSynthAdapter({
+      sampleRate: 48000,
+      dryOnly: true,
+      workletSynthFactory: () => mock.synth as any,
+    });
+    await adapter.loadSoundBankFromArrayBuffer(buildMinimalValidSf2Buffer(), {
+      id: 'ms_basic_cc1',
+      name: 'MS_Basic.sf3',
+      source: 'buffer',
+    });
+    const fakeCtx = { sampleRate: 48000, currentTime: 0, destination: {} } as unknown as BaseAudioContext;
+    await adapter.attachAudioContext(fakeCtx);
+
+    const engine = new StudioAudioEngine();
+    const queue: Array<{ delayMs: number; seq: number; fn: () => void }> = [];
+    let seq = 0;
+    const scheduleTimer = (fn: () => void, delayMs: number) => {
+      const entry = { delayMs, seq: seq++, fn };
+      queue.push(entry);
+      return entry as unknown as ReturnType<typeof setTimeout>;
+    };
+
+    engine.dispatchSpessaLiveNote(
+      fakeCtx,
+      {
+        event: { trackId: 'pno', physics: {} } as any,
+        def: { id: 'pno', patch: 'acoustic_grand_piano' } as any,
+        style: 'standard',
+        patch: 'acoustic_grand_piano',
+        sfInstrument: 'acoustic_grand_piano',
+        startSec: 0.05,
+        durSec: 0.5,
+        freq: 440,
+        midi: 69,
+        amp: 0.9,
+        pan: 0,
+        normalizedVelocity: 0.85,
+        startDynD: 0.95,
+        endDynD: 0.95,
+        startExprE: 1.0,
+        endExprE: 1.0,
+      } as any,
+      0.05,
+      0.5,
+      { adapterOverride: adapter, scheduleTimer, allowWhenStopped: true }
+    );
+
+    engine.dispatchSpessaLiveNote(
+      fakeCtx,
+      {
+        event: { trackId: 'vln_vib', physics: { vibrato: true, vibratoMode: 'vib' } } as any,
+        def: { id: 'vln_vib', patch: 'violin' } as any,
+        style: 'standard',
+        patch: 'violin',
+        sfInstrument: 'violin',
+        startSec: 0.05,
+        durSec: 0.5,
+        freq: 440,
+        midi: 69,
+        amp: 0.9,
+        pan: -0.4,
+        normalizedVelocity: 0.85,
+        startDynD: 0.95,
+        endDynD: 0.95,
+        startExprE: 1.0,
+        endExprE: 1.0,
+        dynamicsState: { vibrato: 0.5 },
+      } as any,
+      0.05,
+      0.5,
+      { adapterOverride: adapter, scheduleTimer, allowWhenStopped: true }
+    );
+
+    const dimSched = engine.dispatchSpessaLiveNote(
+      fakeCtx,
+      {
+        event: { trackId: 'vc1', physics: { niente: true } } as any,
+        def: { id: 'vc1', patch: 'cello' } as any,
+        style: 'standard',
+        patch: 'cello',
+        sfInstrument: 'cello',
+        startSec: 0.1,
+        durSec: 1.0,
+        freq: 220,
+        midi: 57,
+        amp: 0.85,
+        pan: 0.3,
+        normalizedVelocity: 0.75,
+        startExprE: 0.85,
+        endExprE: 0.0,
+        swell: 'diminuendo',
+        curveType: 'niente_out',
+      } as any,
+      0.1,
+      1.0,
+      { adapterOverride: adapter, scheduleTimer, allowWhenStopped: true }
+    );
+    engine.dispatchSpessaLiveNote(
+      fakeCtx,
+      {
+        event: { trackId: 'vc1', physics: {} } as any,
+        def: { id: 'vc1', patch: 'cello' } as any,
+        style: 'standard',
+        patch: 'cello',
+        sfInstrument: 'cello',
+        startSec: 0.6,
+        durSec: 0.8,
+        freq: 246.94,
+        midi: 59,
+        amp: 0.9,
+        pan: 0.3,
+        normalizedVelocity: 0.9,
+        startExprE: 1.0,
+        endExprE: 1.0,
+      } as any,
+      0.6,
+      0.8,
+      { adapterOverride: adapter, scheduleTimer, allowWhenStopped: true }
+    );
+
+    queue.sort((a, b) => a.delayMs - b.delayMs || a.seq - b.seq);
+    const vc1Cc11After600ms: number[] = [];
+    for (const task of queue) {
+      const beforeCc = mock.ccCalls.length;
+      task.fn();
+      if (task.delayMs >= 600) {
+        for (let i = beforeCc; i < mock.ccCalls.length; i++) {
+          if (mock.ccCalls[i].ch === dimSched!.channel && mock.ccCalls[i].cc === 11) {
+            vc1Cc11After600ms.push(mock.ccCalls[i].val);
+          }
+        }
+      }
+    }
+
+    const pnoCh = adapter.getTrackChannel('pno')!;
+    const pnoCc1 = mock.ccCalls.filter((c) => c.ch === pnoCh && c.cc === 1);
+    expect(pnoCc1.length).toBeGreaterThanOrEqual(1);
+    expect(pnoCc1.every((c) => c.val === 0)).toBe(true);
+
+    const vlnCh = adapter.getTrackChannel('vln_vib')!;
+    const vlnCc1 = mock.ccCalls.filter((c) => c.ch === vlnCh && c.cc === 1);
+    expect(vlnCc1.length).toBeGreaterThanOrEqual(1);
+    expect(vlnCc1.every((c) => c.val >= 12 && c.val <= 36)).toBe(true);
+
+    expect(vc1Cc11After600ms.length).toBeGreaterThanOrEqual(1);
+    expect(vc1Cc11After600ms.every((v) => v >= 120)).toBe(true);
+
+    engine.dispose();
+    adapter.dispose();
+  });
+
+  it('10.7 enforces honest isLiveBankReady() on worklet failure, clean retry on subsequent attach, and valid live TIER1_SF3_MIRRORS', async () => {
+    expect(TIER1_SF3_MIRRORS.some((u) => u.includes('MS%20Basic.sf3'))).toBe(false);
+    expect(TIER1_SF3_MIRRORS.some((u) => u.includes('MuseScore_General.sf3'))).toBe(true);
+    expect(TIER1_SF3_MIRRORS.some((u) => u.includes('GeneralUser-GS.sf2'))).toBe(true);
+
+    let shouldFail = true;
+    const mock = createMockWorkletSynth();
+    const adapter = new SpessaSynthAdapter({
+      sampleRate: 48000,
+      dryOnly: true,
+      workletSynthFactory: () => {
+        if (shouldFail) throw new Error('Simulated transient AudioWorklet init error');
+        return mock.synth as any;
+      },
+    });
+    await adapter.loadSoundBankFromArrayBuffer(buildMinimalValidSf2Buffer(), {
+      id: 'ms_basic_retry',
+      name: 'MS_Basic.sf3',
+      source: 'buffer',
+    });
+
+    const fakeCtx = { sampleRate: 48000, currentTime: 0, destination: {} } as unknown as BaseAudioContext;
+    const mode1 = await adapter.attachAudioContext(fakeCtx);
+    expect(mode1).toBe('core-offline');
+    expect(adapter.isLiveBankReady()).toBe(false);
+
+    shouldFail = false;
+    const mode2 = await adapter.attachAudioContext(fakeCtx);
+    expect(mode2).toBe('worklet');
+    expect(adapter.isLiveBankReady()).toBe(true);
+
+    adapter.dispose();
+  });
+
+  it('10.8 dispatches a 48-track orchestral score with hall_bus true_stereo_hall_reverb, .niente swells, and chords into WorkletSynthesizer with zero 16-bit fallbacks and zero errors', async () => {
+    const trackDefs: string[] = [];
+    const m1Lines: string[] = [];
+    const patches = [
+      'piccolo', 'flute', 'oboe', 'english_horn', 'clarinet', 'bassoon',
+      'french_horn', 'trumpet', 'trombone', 'tuba', 'orchestral_harp', 'celesta',
+      'violin', 'viola', 'cello', 'contrabass',
+    ];
+    for (let i = 0; i < 48; i++) {
+      const id = `t${i + 1}`;
+      const patch = patches[i % patches.length];
+      trackDefs.push(
+        `  def ${id} "Orch ${i + 1}" style=standard patch="${patch}" vol=84 pan=${((i % 9) - 4) * 0.15} sends=@{ hall_bus: 0.35 }`
+      );
+      const note = i % 5 === 0 ? `d4:1.niente.cresc(0, 88)` : `[d4 f4]:2.mf a4:2.f`;
+      m1Lines.push(`    ${id}: ${note} |`);
+    }
+    const bigScoreCode = `tenuto "6.0" {\n  meta @{ title: "48-Track Meridian Stress", tempo: 72, time: "4/4" }\n  return hall_bus "Concert Hall" .fx(true_stereo_hall_reverb, @{ decay: 2.9, mix: 1.0 })\n${trackDefs.join('\n')}\n  measure 1 {\n${m1Lines.join('\n')}\n  }\n}`;
+
+    const parser = new DocumentParser();
+    const score = parser.compile(bigScoreCode);
+    const engine = new StudioAudioEngine();
+    const timeline = (engine as any).buildScheduledTimeline(score) as any[];
+    expect((engine as any).timelineHasOrchestralTracks).toBe(true);
+    expect(timeline.every((it) => !it.bypassOrchestraCore)).toBe(true);
+
+    const mock = createMockWorkletSynth();
+    const adapter = new SpessaSynthAdapter({
+      sampleRate: 48000,
+      dryOnly: true,
+      workletSynthFactory: () => mock.synth as any,
+    });
+    await adapter.loadSoundBankFromArrayBuffer(buildMinimalValidSf2Buffer(), {
+      id: 'ms_basic_48',
+      name: 'MS_Basic.sf3',
+      source: 'buffer',
+    });
+    const fakeCtx = {
+      sampleRate: 48000,
+      currentTime: 0,
+      state: 'running',
+      destination: {},
+      createGain: () => ({ gain: { value: 1, setValueAtTime: () => {} }, connect: () => {}, disconnect: () => {} }),
+      createStereoPanner: () => ({ pan: { setValueAtTime: () => {} }, connect: () => {}, disconnect: () => {} }),
+    } as unknown as AudioContext;
+    await adapter.attachAudioContext(fakeCtx);
+
+    (engine as any).spessaAdapter = adapter;
+    (engine as any).dryBus = fakeCtx.createGain();
+    (engine as any).drumBus = fakeCtx.createGain();
+    (engine as any).isPlaying = true;
+
+    let fallback16BitCalls = 0;
+    (engine as any).scheduleAcousticPianoVoice = () => {
+      fallback16BitCalls++;
+    };
+
+    for (const it of timeline) {
+      expect(() => {
+        (engine as any).triggerRealtimeVoice(fakeCtx, it, 0.002, 0);
+      }).not.toThrow();
+    }
+    await new Promise((r) => setTimeout(r, 40));
+
+    expect(fallback16BitCalls).toBe(0);
+    expect(mock.getChannelCount()).toBeGreaterThanOrEqual(49);
+    expect(mock.noteOnCalls.length).toBe(timeline.length);
+    expect(mock.noteOnCalls.some((n) => n.ch === 9)).toBe(false);
 
     engine.dispose();
     adapter.dispose();

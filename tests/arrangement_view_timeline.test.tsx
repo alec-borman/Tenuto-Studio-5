@@ -54,29 +54,24 @@ describe('TDB-709: Arrangement View Multi-Track Timeline, Locators & Loop Brace'
       />
     );
 
-    // Verify group row and track lanes render
     expect(screen.getByTestId('arrangement-group-row-synth_bus')).toBeInTheDocument();
     expect(screen.getByTestId('arrangement-track-lane-lead')).toBeInTheDocument();
     expect(screen.getByTestId('arrangement-track-lane-drums')).toBeInTheDocument();
 
-    // Click 'Main Drop' locator -> seeks to Measure 3
     fireEvent.click(screen.getByRole('button', { name: /Jump to locator Main Drop/i }));
     expect(onSeekToMeasure).toHaveBeenCalledWith(3);
 
-    // Click Mute and Solo on 'lead'
     fireEvent.click(screen.getByRole('button', { name: /Mute track lead/i }));
     expect(onToggleTrackMute).toHaveBeenCalledWith('lead');
 
     fireEvent.click(screen.getByRole('button', { name: /Solo track lead/i }));
     expect(onToggleTrackSolo).toHaveBeenCalledWith('lead');
 
-    // Add a new locator at Measure 2
     const locMeasureInput = screen.getByRole('spinbutton', { name: /New Locator Measure/i });
     fireEvent.change(locMeasureInput, { target: { value: '2' } });
     fireEvent.click(screen.getByRole('button', { name: /Add Arrangement Locator/i }));
     expect(onAddLocator).toHaveBeenCalledWith('Section M2', 2);
 
-    // Fold group 'synth_bus' -> hides member track 'lead'
     fireEvent.click(screen.getByRole('button', { name: /Toggle group synth_bus/i }));
     expect(screen.queryByTestId('arrangement-track-lane-lead')).not.toBeInTheDocument();
   });

@@ -30,19 +30,16 @@ describe('TDB-713: Group Tracks, Folder Folding & Multi-Point Sidechaining', () 
     expect(score.groups).toHaveLength(1);
     expect(score.groups![0].volume).toBe(50);
 
-    // Beat 1 (t=0s) has a kick hit on 'drums', so 'lead' note 0 at t=0s is ducked compared to note 1 at beat 2 (t=0.5s)
     const timeline = (engine as any).buildScheduledTimeline(score);
     const leadNotes = timeline.filter((n: any) => n.event.trackId === 'lead');
     expect(leadNotes).toHaveLength(3);
     expect(leadNotes[0].amp).toBeLessThan(leadNotes[1].amp);
 
-    // In post_mixer tap mode, muting the 'drums' trigger track disables sidechain ducking on 'lead'
     engine.toggleTrackMute('drums');
     const timelineWithMutedDrums = (engine as any).buildScheduledTimeline(score);
     const leadNotesUnDucked = timelineWithMutedDrums.filter((n: any) => n.event.trackId === 'lead');
     expect(leadNotesUnDucked[0].amp).toBeGreaterThan(leadNotes[0].amp);
 
-    // Muting the parent group 'synth_bus' mutes all member tracks ('lead')
     engine.toggleGroupMute('synth_bus');
     const timelineWithMutedGroup = (engine as any).buildScheduledTimeline(score);
     expect(timelineWithMutedGroup.filter((n: any) => n.event.trackId === 'lead')).toHaveLength(0);
@@ -76,11 +73,9 @@ describe('TDB-713: Group Tracks, Folder Folding & Multi-Point Sidechaining', () 
       />
     );
 
-    // Verify Group Strip and member track strip both render initially
     expect(screen.getByTestId('mixer-group-strip-synth_bus')).toBeInTheDocument();
     expect(screen.getByTestId('mixer-strip-lead')).toBeInTheDocument();
 
-    // Change Sidechain Tap Point to Pre-FX
     const tapSelect = screen.getByLabelText(/Sidechain Tap Point/i);
     fireEvent.change(tapSelect, { target: { value: 'pre_fx' } });
     expect(onUpdateAST).toHaveBeenCalledWith(
@@ -90,7 +85,6 @@ describe('TDB-713: Group Tracks, Folder Folding & Multi-Point Sidechaining', () 
       })
     );
 
-    // Change Group Volume spinbutton
     const grpVolInput = screen.getByRole('spinbutton', { name: /synth_bus group volume/i });
     fireEvent.change(grpVolInput, { target: { value: '80' } });
     expect(onUpdateAST).toHaveBeenCalledWith(
@@ -101,7 +95,6 @@ describe('TDB-713: Group Tracks, Folder Folding & Multi-Point Sidechaining', () 
       })
     );
 
-    // Fold group 'synth_bus' in Mixer -> hides member track strip 'lead' while keeping 'drums' visible
     fireEvent.click(screen.getByRole('button', { name: /Fold mixer group synth_bus/i }));
     expect(screen.queryByTestId('mixer-strip-lead')).not.toBeInTheDocument();
     expect(screen.getByTestId('mixer-strip-drums')).toBeInTheDocument();

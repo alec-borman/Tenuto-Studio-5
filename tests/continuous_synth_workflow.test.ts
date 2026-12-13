@@ -21,10 +21,8 @@ describe('TDB-724: True Continuous Synth Workflow, Intra-Note Windowed Detune & 
     expect(ev1.physics?.detuneMod?.startNorm).toBeCloseTo(0.4, 3);
     expect(ev1.physics?.detuneMod?.endNorm).toBeCloseTo(0.85, 3);
 
-    // Outside the window (u = 0.1 and u = 0.95), detune remains at baseline (8%)
     expect(ContinuousSynthEngine.evaluateWindowedModulation(ev1.physics?.detuneMod, 0.1, 8)).toBeCloseTo(8, 2);
     expect(ContinuousSynthEngine.evaluateWindowedModulation(ev1.physics?.detuneMod, 0.95, 8)).toBeCloseTo(8, 2);
-    // Inside the window (u = 0.62), detune reaches full 85%
     expect(ContinuousSynthEngine.evaluateWindowedModulation(ev1.physics?.detuneMod, 0.62, 8)).toBeCloseTo(85, 1);
 
     const ev2 = score.events[1];
@@ -48,7 +46,6 @@ describe('TDB-724: True Continuous Synth Workflow, Intra-Note Windowed Detune & 
       .sort((a, b) => a.pitch.midi - b.pitch.midi);
     expect(m1Notes).toHaveLength(5);
 
-    // Ab2->Ab2 (0), Eb3->Eb3 (0), C4->F4 (+5), G4->Ab4 (+1), C5->B4 (-1)
     const targetDeltas = m1Notes.map((n) => n.physics?.mpe?.bend?.[4]);
     expect(targetDeltas).toEqual([0, 0, 5, 1, -1]);
   });

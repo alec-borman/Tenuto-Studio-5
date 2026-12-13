@@ -9,11 +9,6 @@ export interface ClockFrame {
 
 export type ClockSubscriber = (frame: ClockFrame) => void;
 
-/**
- * Zero-allocation 60–120Hz `requestAnimationFrame` clock bus that streams sub-millisecond
- * playhead positions directly to active visual surfaces (Piano Roll, Guitar Tab, Arrangement,
- * Karaoke Code Editor) without triggering top-level React component tree re-renders.
- */
 class PlaybackClockBus {
   private subscribers = new Set<ClockSubscriber>();
   private currentFrame: ClockFrame = {

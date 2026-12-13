@@ -93,14 +93,12 @@ describe('TDB-701: Tenuto 6.0 DAW Grammar Extension', () => {
 
     const compiled = parser.compile(dawScore);
 
-    // 1. Verify extended ScoreMeta
     expect(compiled.version).toBe('6.0');
     expect(compiled.meta.scale).toBe('harmonic_minor');
     expect(compiled.meta.tuning).toBe('12tet');
     expect(compiled.meta.quantizeLaunch).toBe('1/1');
     expect(compiled.meta.crossfader).toBe(-0.25);
 
-    // 2. Verify Groove Pool definitions
     expect(compiled.grooves).toHaveLength(1);
     expect(compiled.grooves![0]).toMatchObject({
       id: 'mpc_swing',
@@ -111,7 +109,6 @@ describe('TDB-701: Tenuto 6.0 DAW Grammar Extension', () => {
       velocityPercent: 50,
     });
 
-    // 3. Verify Return tracks and Track DAW properties
     const returnTracks = compiled.defs.filter((d) => d.isReturn);
     expect(returnTracks).toHaveLength(2);
     expect(returnTracks[0].id).toBe('rev_bus');
@@ -130,18 +127,15 @@ describe('TDB-701: Tenuto 6.0 DAW Grammar Extension', () => {
     expect(leadTrack.fx).toEqual(['eq_eight', 'roar']);
     expect(leadTrack.fxChain).toHaveLength(2);
 
-    // 4. Verify Group tracks
     expect(compiled.groups).toHaveLength(1);
     expect(compiled.groups![0].id).toBe('synth_bus');
     expect(compiled.groups![0].trackIds).toContain('lead');
     expect(compiled.groups![0].fx).toContain('glue_compressor');
 
-    // 5. Verify Arrangement Locators
     expect(compiled.locators).toHaveLength(2);
     expect(compiled.locators![0]).toMatchObject({ name: 'Intro', measureNumber: 1, startWhole: 0 });
     expect(compiled.locators![1]).toMatchObject({ name: 'Main Drop', measureNumber: 5, startWhole: 4 });
 
-    // 6. Verify Standalone Clips & Scene Clips + Follow Actions
     expect(compiled.clips).toHaveLength(3);
     const arpClip = compiled.clips!.find((c) => c.id === 'arp_hook')!;
     expect(arpClip.trackId).toBe('lead');
@@ -157,7 +151,6 @@ describe('TDB-701: Tenuto 6.0 DAW Grammar Extension', () => {
     expect(arpClip.events[0].physics?.chance).toBe(85);
     expect(arpClip.events.some((e) => e.physics?.pickOne)).toBe(true);
 
-    // 7. Verify Scene 2 & preserved CC automation spacer
     const scene2 = compiled.scenes!.find((s) => s.index === 2)!;
     expect(scene2.name).toBe('Peak Drop');
     expect(scene2.tempo).toBe(128);

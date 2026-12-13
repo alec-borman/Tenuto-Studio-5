@@ -20,7 +20,6 @@ describe('TDB-511: The Stateless Mixer', () => {
     const voxFader = screen.getByRole('slider', { name: /vox volume/i });
     expect(voxFader).toBeInTheDocument();
     
-    // Simulate moving the fader to 110
     fireEvent.change(voxFader, { target: { value: '110' } });
     fireEvent.mouseUp(voxFader);
     

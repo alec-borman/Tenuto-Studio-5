@@ -1,19 +1,18 @@
 import { describe, it, expect } from 'vitest';
-import { DocumentParser } from '../src/compiler/DocumentParser';
-import { applyTemperamentAndMasterTune } from '../src/compiler/PitchEngine';
+import { DocumentParser } from '../src/parser/DocumentParser';
+import { applyTemperamentAndMasterTune } from '../src/parser/PitchEngine';
 import {
   ContinuousSynthEngine,
   clampCurveWindowBeforeGlide,
   computeFormantVowelFrequencies,
-} from '../src/audio/ContinuousSynthEngine';
-import { AbletonAudioFxEngine } from '../src/audio/AbletonAudioFxEngine';
+} from '../src/audio/synths/ContinuousSynthEngine';
+import { AbletonAudioFxEngine } from '../src/audio/fx/AbletonAudioFxEngine';
 import { StudioAudioEngine } from '../src/audio/StudioAudioEngine';
 
 describe('TDB-750: Anti-Skip AudioParam Guard, Wavetable Cache & Voltage/Gesture Synth Expansion (v5.4.0)', () => {
   it('prevents setValueCurveAtTime / linearRampToValueAtTime collisions via clampCurveWindowBeforeGlide', () => {
     const win = clampCurveWindowBeforeGlide(2.0, 1.0, 0.25, 0.95, 0.14);
     expect(win.startSec).toBeGreaterThanOrEqual(2.25);
-    // Must finish strictly before the glide ramp begins at (2.0 + 1.0 - 0.14 = 2.86s)
     expect(win.startSec + win.durationSec).toBeLessThanOrEqual(2.855);
   });
 
@@ -68,7 +67,6 @@ describe('TDB-750: Anti-Skip AudioParam Guard, Wavetable Cache & Voltage/Gesture
     const beat1Voices = score.events.filter(
       (ev) => ev.startTime && ev.startTime.numerator === 0
     );
-    // B3 minor 9th: B3 (59), D4 (62), F#4 (66), A4 (69), C#5 (73)
     expect(beat1Voices).toHaveLength(5);
     expect(beat1Voices.map((v) => v.pitch.midi)).toEqual([59, 62, 66, 69, 73]);
     expect(beat1Voices[0].noteNames).toEqual(['B3', 'D4', 'F#4', 'A4', 'C#5']);
@@ -77,7 +75,6 @@ describe('TDB-750: Anti-Skip AudioParam Guard, Wavetable Cache & Voltage/Gesture
     const beat2Voices = score.events.filter(
       (ev) => ev.startTime && ev.startTime.numerator === 1 && ev.startTime.denominator === 2
     );
-    // Rootless B3 minor 9th strips B3 (59) -> D4 (62), F#4 (66), A4 (69), C#5 (73)
     expect(beat2Voices).toHaveLength(4);
     expect(beat2Voices.map((v) => v.pitch.midi)).toEqual([62, 66, 69, 73]);
     expect(beat2Voices[0].noteNames).toEqual(['D4', 'F#4', 'A4', 'C#5']);
@@ -89,14 +86,12 @@ describe('TDB-750: Anti-Skip AudioParam Guard, Wavetable Cache & Voltage/Gesture
     expect(computeFormantVowelFrequencies('ooh')).toEqual([320, 800]);
     expect(ContinuousSynthEngine.computeFormantVowelFrequencies('a')).toEqual([730, 1090]);
 
-    // Wendy Carlos Alpha (78.0c/step) & master_tune (-25c)
     const baseC4 = 261.625565;
     const tunedC4 = applyTemperamentAndMasterTune(baseC4, 60, '12tet', -25, 60);
     expect(tunedC4).toBeCloseTo(baseC4 * Math.pow(2, -25 / 1200), 4);
 
     const baseC5 = 523.25113;
     const alphaC5 = applyTemperamentAndMasterTune(baseC5, 72, 'carlos_alpha', 0, 60);
-    // 12 steps above root in Carlos Alpha = 12 * 78c = 936c above C4 (or -264c relative to 12-TET C5)
     expect(alphaC5).toBeCloseTo(baseC5 * Math.pow(2, (12 * (78 - 100)) / 1200), 4);
 
     const parser = new DocumentParser();
@@ -173,7 +168,6 @@ describe('TDB-750: Anti-Skip AudioParam Guard, Wavetable Cache & Voltage/Gesture
     });
     expect(AbletonAudioFxEngine.isSupportedFx('tape_degrade')).toBe(true);
 
-    // Krell patch subdivides c4:1 into 5 autonomous EOC events whose durations sum to 1.0 whole note
     const krellEvents = score.events.filter((e) => e.trackId === 'krell');
     expect(krellEvents).toHaveLength(5);
     const krellTotalDur = krellEvents.reduce(
@@ -182,13 +176,11 @@ describe('TDB-750: Anti-Skip AudioParam Guard, Wavetable Cache & Voltage/Gesture
     );
     expect(krellTotalDur).toBeCloseTo(1.0, 5);
 
-    // Negative Harmony reflects [c4 e4 g4] (60, 64, 67) across C-G axis to C minor [c4 eb4 g4] (60, 63, 67)
     const negEvents = score.events.filter(
       (e) => e.trackId === 'plan' && e.startTime && e.startTime.numerator === 0
     );
     expect(negEvents.map((e) => e.pitch.midi)).toEqual([60, 63, 67]);
 
-    // Quartal planing on C4 (60) builds [60, 65, 70, 75]
     const quartalEvents = score.events.filter(
       (e) => e.trackId === 'plan' && e.startTime && e.startTime.numerator === 1 && e.startTime.denominator === 2
     );
@@ -222,12 +214,10 @@ describe('TDB-750: Anti-Skip AudioParam Guard, Wavetable Cache & Voltage/Gesture
       }
     `);
 
-    // 1. Dangling label `gtr_lead_or_lead_note:` must NOT swallow `lead: a4:2.mp b4:2.mp`
     const m1LeadEvents = score.events.filter((e) => e.trackId === 'lead' && e.measureNumber === 1);
     expect(m1LeadEvents).toHaveLength(2);
     expect(m1LeadEvents.map((e) => e.pitch.midi)).toEqual([69, 71]);
 
-    // 2. Build scheduled timeline and verify 4-note pad chords coalesce into 1 shared voice even with humanizeTimelinePhrasing
     const engine = new StudioAudioEngine();
     const timeline = (engine as any).buildScheduledTimeline(score);
     const padVoices = timeline.filter((item: any) => item.event.trackId === 'pad');
@@ -235,7 +225,6 @@ describe('TDB-750: Anti-Skip AudioParam Guard, Wavetable Cache & Voltage/Gesture
     expect(padVoices[0].chordVoices).toHaveLength(4);
     expect(padVoices[1].chordVoices).toHaveLength(4);
 
-    // 3. Render the 3.33s M1 pad chord and verify asymmetric unison never phase-cancels to near-zero RMS mid-hold
     const sr = 44100;
     const frames = Math.floor(padVoices[0].durSec * sr);
     const padL = new Float32Array(frames);
@@ -252,7 +241,6 @@ describe('TDB-750: Anti-Skip AudioParam Guard, Wavetable Cache & Voltage/Gesture
       expect(rms).toBeGreaterThan(0.015);
     }
 
-    // 4. Render the M1 sub-bass note (`e1` = 41.2 Hz with `.filter(120, 175)`) and verify explicit filter cutoff is not crushed by keytracking
     const subItem = timeline.find((item: any) => item.event.trackId === 'sub')!;
     const subFrames = Math.floor(subItem.durSec * sr);
     const subL = new Float32Array(subFrames);
@@ -265,7 +253,6 @@ describe('TDB-750: Anti-Skip AudioParam Guard, Wavetable Cache & Voltage/Gesture
     const subRms = Math.sqrt(subSumSq / Math.floor(1.3 * sr));
     expect(subRms).toBeGreaterThan(0.04);
 
-    // 5. Verify rolling AudioBuffer eviction behind fromSec in prebakeContinuousSynthTimeline when isLooping is false
     const mockCtx = {
       sampleRate: 44100,
       createBuffer: (channels: number, length: number, sampleRate: number) => ({
@@ -280,7 +267,6 @@ describe('TDB-750: Anti-Skip AudioParam Guard, Wavetable Cache & Voltage/Gesture
     engine.prebakeContinuousSynthTimeline(mockCtx, timeline, 72, 0, 2.0, 8);
     expect(padVoices[0].prebakedBuffer).toBeDefined();
 
-    // Advance window past M1 (startSec=0, durSec=3.33s -> 3.33 + 0.6 < 4.5s) and verify eviction
     engine.prebakeContinuousSynthTimeline(mockCtx, timeline, 72, 4.5, 8.0, 8);
     expect(padVoices[0].prebakedBuffer).toBeUndefined();
     expect(padVoices[1].prebakedBuffer).toBeDefined();
@@ -524,7 +510,4 @@ describe('TDB-750: Anti-Skip AudioParam Guard, Wavetable Cache & Voltage/Gesture
     }
   });
 });
-
-
-
 

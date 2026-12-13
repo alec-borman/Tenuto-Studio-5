@@ -25,7 +25,6 @@ describe('TDB-607 through TDB-760: Final Release Documentation, Bloat Purge & v5
     expect(snapToStandardRefreshRate(164.8)).toBe(165);
     expect(snapToStandardRefreshRate(239.76)).toBe(240);
 
-    // 144Hz monitor with two GC/compositor outlier spikes that should be trimmed out
     const deltas144 = [
       33.3,
       ...Array.from({ length: 20 }, () => 1000 / 144),
@@ -36,7 +35,6 @@ describe('TDB-607 through TDB-760: Final Release Documentation, Bloat Purge & v5
     expect(est144.isHighRefresh).toBe(true);
     expect(est144.isCalibrated).toBe(true);
 
-    // 240Hz monitor (~4.166ms per frame)
     const deltas240 = Array.from({ length: 24 }, () => 1000 / 240);
     const est240 = estimateRefreshRateFromDeltas(deltas240);
     expect(est240.snappedHz).toBe(240);
@@ -212,7 +210,6 @@ describe('TDB-607 through TDB-760: Final Release Documentation, Bloat Purge & v5
       expect(compiled.events.length).toBeGreaterThan(0);
     }
 
-    // Verify flagship Concert Hall Showcase preset compiles to full 8 measures (32 quarter beats)
     const flagship = PRESET_SCORES.find((p) => p.id === 'concertgebouw_hybrid_symphony');
     expect(flagship).toBeDefined();
     expect(flagship!.code).toContain('a5:2.f.vib~');
@@ -227,7 +224,6 @@ describe('TDB-607 through TDB-760: Final Release Documentation, Bloat Purge & v5
     );
     expect(maxEndWhole).toBeCloseTo(8.0, 4); // 8 x 4/4 measures = 32 quarter beats
 
-    // Verify mid-token tie syntax (`a5:2~.f.vib`) also parses with 0 warnings and preserves tie + vibrato
     const midTieScore = parser.compile(`tenuto "6.0" {
       meta @{ title: "Mid-Token Tie Regression", tempo: 96, time: "4/4" }
       def vln1 "Violin 1" style=standard patch="violin"
@@ -237,7 +233,6 @@ describe('TDB-607 through TDB-760: Final Release Documentation, Bloat Purge & v5
     const vlnNotes = midTieScore.events.filter((e) => e.trackId === 'vln1' && !e.pitch?.isRest);
     expect(vlnNotes.length).toBeGreaterThanOrEqual(3);
     expect(vlnNotes[0].physics?.vibrato).toBe(true);
-    // Tied a5:2~ + a5:4 resolves to 3/4 whole note (0.75)
     expect(vlnNotes[0].duration.numerator / vlnNotes[0].duration.denominator).toBeCloseTo(0.75, 4);
   });
 
@@ -263,7 +258,6 @@ describe('TDB-607 through TDB-760: Final Release Documentation, Bloat Purge & v5
     const compiled = compiler.compileDocument(scScore);
     expect(compiled.events.length).toBeGreaterThanOrEqual(8);
 
-    // Verify Binary OSC 1.1 /s_new message & #bundle encoding
     const bundles = SuperColliderEngine.buildScoreOscBundles(compiled);
     expect(bundles.length).toBeGreaterThanOrEqual(8);
     const firstBundle = bundles[0];
@@ -271,7 +265,6 @@ describe('TDB-607 through TDB-760: Final Release Documentation, Bloat Purge & v5
     expect(headerStr).toBe('#bundle');
     expect(firstBundle.byteLength % 4).toBe(0);
 
-    // Verify standalone .scd (SynthDef + Pbind) script export
     const scdScript = SuperColliderEngine.exportSuperColliderScd(compiled);
     expect(scdScript).toContain('s.waitForBoot({');
     expect(scdScript).toContain('SynthDef(\\tenuto_sc_prophet');
@@ -281,7 +274,6 @@ describe('TDB-607 through TDB-760: Final Release Documentation, Bloat Purge & v5
     expect(scdScript).toContain('Ppar([');
     expect(scdScript).toContain('Pbind(');
 
-    // Verify non-silent stereo PCM rendering across all 12 sc:* patches
     for (const patchId of SuperColliderEngine.SC_PATCH_CATALOG) {
       const left = new Float32Array(4096);
       const right = new Float32Array(4096);
@@ -323,7 +315,6 @@ describe('TDB-607 through TDB-760: Final Release Documentation, Bloat Purge & v5
       expect(peak).toBeGreaterThan(0.01);
     }
 
-    // Verify full StudioAudioEngine WAV export with SuperCollider tracks
     const audioEngine = new StudioAudioEngine();
     const wavBlob = await audioEngine.exportWavBlob(compiled);
     const wavBuffer = await wavBlob.arrayBuffer();
@@ -509,5 +500,4 @@ describe('TDB-607 through TDB-760: Final Release Documentation, Bloat Purge & v5
     expect(grammarContent).toContain('dattorro_plate');
   });
 });
-
 

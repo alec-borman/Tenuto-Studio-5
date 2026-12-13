@@ -72,7 +72,6 @@ export interface DeviceChainDockProps {
   selectedTrackId?: string | null;
   onSelectTrack?: (trackId: string) => void;
   onUpdateAST: (payload: any) => void;
-  // v5.7.2 optional orchestral engine controls
   isActive?: boolean;
   soundFontTier?: DeviceSoundFontTierChoice | string;
   onSoundFontTierChange?: (tier: DeviceSoundFontTierChoice) => void;
@@ -316,7 +315,6 @@ function renderDeviceDspCurvePath(fxType: string, params: Record<string, any>): 
   if (type.includes('roar') || type.includes('saturat') || type.includes('drum_buss') || type.includes('tape') || type.includes('console')) {
     return `M 4 35 C 45 35, 55 6, 156 6`;
   }
-  // Reverb / Echo / Delay exponential decay envelope
   return `M 4 34 L 14 6 Q 55 24, 156 35`;
 }
 
@@ -542,7 +540,6 @@ const DeviceChainDock = React.memo(function DeviceChainDock({
           params: FX_DEVICE_DEFAULTS[fxName] || { mix: 0.5 },
         }));
 
-  // Compute ADSR SVG polyline from active track macros
   const attackX = 8 + Math.round(((activeTrack.macros?.attack ?? 20) / 127) * 38);
   const decayX = attackX + 12 + Math.round(((activeTrack.macros?.decay ?? 55) / 127) * 38);
   const sustainY = 10 + Math.round((1 - (activeTrack.macros?.sub_level ?? 70) / 127) * 20);

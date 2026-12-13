@@ -162,7 +162,6 @@ export default function PublishedSongsModal({
       // Ignore storage quota errors
     }
 
-    // Trigger clean browser download of the updated .txt file so it can replace published/<id>.txt
     try {
       const blob = new Blob([currentEditorCode], { type: 'text/plain;charset=utf-8' });
       const url = URL.createObjectURL(blob);

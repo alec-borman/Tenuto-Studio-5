@@ -4,30 +4,11 @@ export interface TemporalResult {
   numerator: number;
   denominator: number;
   isGrace?: boolean;
-  /**
-   * Dual-Domain Temporal Architecture (`v5.7.0`):
-   * - `'beats'`: Metrical rational whole-note fraction (default)
-   * - `'beats_pos'`: Unmetered proportional pulse (`flow` container)
-   * - `'seconds'`: Chronometric wall-clock duration (`:350ms`, `:4.5s`, `:2m`, `:open`)
-   */
   timebase?: TemporalTimebase;
-  /**
-   * Exact rational wall-clock seconds (`numerator / denominator`) when `timebase === 'seconds'`,
-   * kept strictly JSON-serializable so `JSON.stringify` in voice caches never encounters `BigInt`.
-   */
   chronoSeconds?: { numerator: number; denominator: number };
-  /**
-   * True when token is `:open` (indefinite self-cycling / cue-bounded sustain).
-   */
   isOpen?: boolean;
 }
 
-/**
- * Signed 64-bit `BigInt` **Decaflicks** (`7,056,000,000 Hz` = `10 * 705,600,000` flicks/sec):
- * Divides every standard PCM sample rate (`44100`, `48000`, `88200`, `96000`, `176400`, `192000`),
- * NTSC/film frame rate (`24`, `30`, `60`, `120`, `144`, `240`), `1 us` (`7,056` ticks), and
- * MIDI 2.0 32-microsecond JR Timestamp (`1 / 31,250 s = 225,792` ticks) into exact integers!
- */
 export const DECAFLICKS_PER_SECOND = 7_056_000_000n;
 export const DECAFLICKS_PER_MILLISECOND = 7_056_000n;
 export const DECAFLICKS_PER_MICROSECOND = 7_056n;
@@ -65,12 +46,6 @@ export function decaflicksToMidi2JrTicks(ticks: bigint): bigint {
   return (ticks + DECAFLICKS_PER_MIDI2_JR_TICK / 2n) / DECAFLICKS_PER_MIDI2_JR_TICK;
 }
 
-/**
- * Exact analytical closed-form logarithmic integration of a linear tempo ramp `B(w)` from `b0` to `b1`
- * across whole-note span `spanW` (`w` in `[0, spanW]`):
- *   B(w) = b0 + ((b1 - b0) / spanW) * w
- *   dt = integral_0^w (240 / B(u)) du = (240 * spanW / (b1 - b0)) * ln(B(w) / b0)
- */
 export function integrateLinearTempoRampSeconds(
   w: number,
   b0: number,
@@ -97,10 +72,6 @@ export function integrateLinearTempoRampSeconds(
   return rampSec;
 }
 
-/**
- * Closed-form exponential inverse of `integrateLinearTempoRampSeconds`:
- * Recovers exact whole-note position `w` from elapsed seconds `t` across a linear tempo ramp `b0 -> b1`.
- */
 export function invertLinearTempoRampWhole(
   tSec: number,
   b0: number,
@@ -125,9 +96,6 @@ export function invertLinearTempoRampWhole(
   return safeSpan + (tSec - totalRampSec) / (240 / safeB1);
 }
 
-/**
- * Parses a standalone chronometric literal (`350ms`, `4.5s`, `2m`, `1500us`) into exact seconds.
- */
 export function parseChronometricLiteralToSeconds(raw: string): number | null {
   const clean = (raw || '').trim().replace(/^:/, '');
   const m = clean.match(/^([+-]?\d+(?:\.\d+)?)(us|ms|s|m)$/i);
@@ -208,7 +176,6 @@ export class TemporalEngine {
       return { numerator: 0, denominator: 1, isGrace: true };
     }
 
-    // Open-ended chronometric sustain `:open` (default 4.0s projection unless bounded by loop horizon or cue)
     if (/^:open$/i.test(token)) {
       const wf = this.secondsToWholeFraction(4.0);
       const result: TemporalResult = {
@@ -222,7 +189,6 @@ export class TemporalEngine {
       return result;
     }
 
-    // Chronometric wall-clock duration format: `:350ms`, `:4.5s`, `:2m`, `:500us`
     const chronoMatch = token.match(/^:([0-9]+(?:\.[0-9]+)?)(us|ms|s|m)(?:\*([0-9]+))?$/i);
     if (chronoMatch) {
       const val = parseFloat(chronoMatch[1]);
@@ -248,7 +214,6 @@ export class TemporalEngine {
       return result;
     }
 
-    // Rational fraction format e.g. :3/8
     const rationalMatch = token.match(/^:([0-9]+)\/([0-9]+)$/);
     if (rationalMatch) {
       const num = parseInt(rationalMatch[1], 10);
@@ -266,7 +231,6 @@ export class TemporalEngine {
       return result;
     }
 
-    // Standard or dotted duration with optional multiplier e.g. :4, :8., :16*3
     const match = token.match(/^:([0-9]+)(\.+)?(?:\*([0-9]+))?$/);
     if (!match) {
       throw new Error(`Invalid duration token: ${token}`);

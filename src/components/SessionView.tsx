@@ -67,8 +67,6 @@ export default function SessionView({
     ];
   }, [score]);
 
-  // Build normalized scene rows: use explicit `scenes`/`clips` if present, or synthesize
-  // virtual scene rows from `measure` numbers so every score is launchable in Session View.
   const sceneRows: NormalizedSceneRow[] = useMemo(() => {
     if (!score) return [];
 
@@ -91,7 +89,6 @@ export default function SessionView({
       });
     }
 
-    // Fallback: synthesize virtual Session scenes from measure numbers (up to 16 scenes)
     const measureNums = Array.from(
       new Set((score.events || []).map((e) => e.measureNumber || 1))
     ).sort((a, b) => a - b);

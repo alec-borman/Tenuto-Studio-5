@@ -17,26 +17,21 @@ describe('TDB-703: Global Scale Lock & Microtonal Tuning Engine (.scl / .tun)', 
   });
 
   it('parses quarter-tone accidentals (qs, qf, tqs, tqf, x) and explicit cent offsets', () => {
-    // A4 = 440 Hz
     const a4 = engine.parsePitch('a4');
     expect(a4.frequency).toBeCloseTo(440.0, 2);
 
-    // Quarter-sharp A4 (aqs4 = +50 cents above A4 = 440 * 2^(0.5/12) ≈ 452.893 Hz)
     const aqs4 = engine.parsePitch('aqs4');
     expect(aqs4.midi).toBe(69);
     expect(aqs4.microtoneCents).toBe(50);
     expect(aqs4.frequency).toBeCloseTo(452.893, 2);
 
-    // Quarter-flat A4 (aqf4 = -50 cents below A4 ≈ 427.474 Hz)
     const aqf4 = engine.parsePitch('aqf4');
     expect(aqf4.microtoneCents).toBe(-50);
     expect(aqf4.frequency).toBeCloseTo(427.474, 2);
 
-    // Double-sharp C4 (cx4 = MIDI 62 = D4)
     const cx4 = engine.parsePitch('cx4');
     expect(cx4.midi).toBe(62);
 
-    // Explicit cent deviation (c4+25c)
     const c4Plus25 = engine.parsePitch('c4+25c');
     expect(c4Plus25.midi).toBe(60);
     expect(c4Plus25.microtoneCents).toBe(25);
@@ -63,9 +58,7 @@ describe('TDB-703: Global Scale Lock & Microtonal Tuning Engine (.scl / .tun)', 
     `;
     const cents = parseScalaScl(sampleScl);
     expect(cents).toHaveLength(12);
-    // 5/4 major third = 386.314 cents (pure major third vs 400c 12-TET)
     expect(cents[3]).toBeCloseTo(386.314, 2);
-    // 3/2 perfect fifth = 701.955 cents
     expect(cents[6]).toBeCloseTo(701.955, 2);
 
     engine.setTuningConfiguration({
@@ -76,7 +69,6 @@ describe('TDB-703: Global Scale Lock & Microtonal Tuning Engine (.scl / .tun)', 
 
     const c4 = engine.parsePitch('c4');
     const e4 = engine.parsePitch('e4');
-    // In pure 5-limit Just Intonation rooted on C, E4 / C4 frequency ratio is exactly 5 / 4 = 1.25
     expect(e4.frequency / c4.frequency).toBeCloseTo(1.25, 4);
   });
 
@@ -104,8 +96,6 @@ describe('TDB-703: Global Scale Lock & Microtonal Tuning Engine (.scl / .tun)', 
     `);
 
     expect(score.events).toHaveLength(4);
-    // D harmonic minor has pitches D(2), E(4), F(5), G(7), A(9), Bb(10), C#(1)
-    // eb4 (MIDI 63) and f#4 (MIDI 66) are out-of-scale and must snap into D harmonic minor
     for (const ev of score.events) {
       expect(isMidiInScale(ev.pitch.midi, 'D', 'harmonic_minor')).toBe(true);
     }

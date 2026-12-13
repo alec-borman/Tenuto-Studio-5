@@ -17,7 +17,6 @@ describe('TDB-601: Full Grammar Parsing & Linearization', () => {
 
   it('parses a complete document without errors and produces structured AST', () => {
     const events = compiler.update(fullDoc);
-    // Basic survival – no throw
     expect(events.length).toBeGreaterThan(0);
   });
 
@@ -29,7 +28,6 @@ describe('TDB-601: Full Grammar Parsing & Linearization', () => {
       }
     `;
     const events = compiler.update(simpleDoc);
-    // Expect three events with startTimes: 0, 1/4, 1/2 (relative to measure start)
     expect(events[0].pitch.midi).toBe(60);
     expect(events[0].startTime).toEqual({ numerator: 0, denominator: 1 });
     expect(events[1].pitch.midi).toBe(62);

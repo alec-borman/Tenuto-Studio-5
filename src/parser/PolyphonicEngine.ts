@@ -16,13 +16,6 @@ export interface PolyphonicResult {
 export interface PolyphonicOptions {
   strict?: boolean;
   autoPadVoices?: boolean;
-  /**
-   * 4-Tier Polyphonic Synchronization Policy (`v5.7.0`):
-   * - `'strict'`: Throws `E3002` if parallel voices have unequal duration (unless `autoPadVoices` is true).
-   * - `'pad_rest'`: Automatically pads shorter voices with exact rational rest tokens (`r:<den>`) up to `maxDuration`.
-   * - `'free_phase'`: Leaves parallel voices unpadded at their independent durations (for Eno phasing `loop` / unmetered `flow`).
-   * - `'cue_bound'`: Unrolls or truncates voices against `cueWholeDuration` (for Lutoslawski controlled-aleatoric `box` blocks).
-   */
   policy?: VoiceSyncPolicy;
   cueWholeDuration?: number;
 }
@@ -59,7 +52,6 @@ export class PolyphonicEngine {
     const resultVoices: VoiceResult[] = [];
     let maxDuration = 0;
 
-    // Pass 1: Parse and structurally evaluate max bounding volume metrics
     for (const voiceTokens of voices) {
       const localSerializer = new ASTSerializer();
       const events: AtomicEvent[] = [];
@@ -86,7 +78,6 @@ export class PolyphonicEngine {
 
     const policy = this.resolvePolicy(options);
 
-    // Pass 2: 4-Tier VoiceSyncPolicy Evaluation
     if (policy === 'strict' || policy === 'pad_rest') {
       for (const voice of resultVoices) {
         const diff = maxDuration - voice.totalDuration;
@@ -138,7 +129,6 @@ export class PolyphonicEngine {
         voice.totalDuration = targetWhole;
       }
     }
-    // `'free_phase'` leaves each voice at its natural independent duration without padding or throwing.
 
     return {
       voices: Object.assign(resultVoices, { totalDuration: maxDuration }),

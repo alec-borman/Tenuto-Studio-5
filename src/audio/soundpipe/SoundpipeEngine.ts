@@ -110,9 +110,6 @@ const SOUNDPIPE_PATCH_SPECS: Record<SoundpipePatchId, SoundpipePatchSpec> = {
   },
 };
 
-/**
- * Pure-MIT Paul Batchelor Soundpipe / Sporth (`sp:*`) Csound-Heritage Synthesis Engine.
- */
 export class SoundpipeEngine {
   public static readonly PATCH_CATALOG: SoundpipePatchId[] = Object.keys(
     SOUNDPIPE_PATCH_SPECS
@@ -309,7 +306,6 @@ export class SoundpipeEngine {
 
         switch (patchId) {
           case 'sp:pdhalf': {
-            // Casio CZ Phase-Distortion Half-Sine: bilinear phase warp around pivot (1 - pdhalfNorm * 0.85)
             const pivot = Math.max(0.08, Math.min(0.92, 0.5 * (1 - pdhalfNorm * 0.82)));
             const warpedPh =
               ph < pivot
@@ -323,7 +319,6 @@ export class SoundpipeEngine {
           }
 
           case 'sp:fof': {
-            // IRCAM Chant Formant-Wave-Function (FOF): 3 parallel formant bursts synced to glottal epoch
             const f1 = vowelSpec.f1 || 730;
             const f2 = vowelSpec.f2 || 1090;
             const f3 = vowelSpec.f3 || 2440;
@@ -337,7 +332,6 @@ export class SoundpipeEngine {
           }
 
           case 'sp:gbuzz': {
-            // Closed-form harmonic buzz summation: sum_{k=1..8} r^{k-1} cos(k * w * t)
             let buzz = 0;
             let rPow = 1.0;
             let normSum = 0;

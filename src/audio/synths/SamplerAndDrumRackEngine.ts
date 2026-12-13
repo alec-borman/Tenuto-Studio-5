@@ -73,7 +73,6 @@ export class SamplerAndDrumRackEngine {
       startSec = Math.max(0, Number(map[resolvedKey][0]) || 0);
       endSec = Math.max(startSec + 0.02, Number(map[resolvedKey][1]) || startSec + 0.4);
     } else if (map && sliceIndex !== undefined && keys.length > 0) {
-      // Support both 1-based (.slice(1)) and 0-based indexing safely
       const normalizedIdx = sliceIndex >= 1 ? (sliceIndex - 1) % keys.length : Math.max(0, sliceIndex) % keys.length;
       resolvedKey = keys[normalizedIdx];
       const pair = map[resolvedKey];
@@ -129,11 +128,6 @@ export class SamplerAndDrumRackEngine {
     };
   }
 
-  /**
-   * Ableton 128-Pad Drum Rack Choke Group mapping:
-   * Closed Hi-Hats (`h`, `hh`, `ch`, MIDI 42, Pedal 44) and Open Hi-Hats (`oh`, MIDI 46)
-   * share Choke Group 1 so closed hi-hats immediately mute ringing open hi-hats.
-   */
   public static getChokeGroupForDrumKey(gridKey?: string, midi?: number): number {
     const k = (gridKey || '').trim().toLowerCase();
     if (k === 'h' || k === 'hh' || k === 'ch' || k === 'oh' || midi === 42 || midi === 44 || midi === 46) {
@@ -142,12 +136,6 @@ export class SamplerAndDrumRackEngine {
     return 0;
   }
 
-  /**
-   * Enforces Drum Rack Choke Groups across a sorted timeline: when a pad in Choke Group N
-   * (such as closed hi-hat `h`/`ch`) triggers on the same track while an earlier pad in
-   * Choke Group N (such as open hi-hat `oh`) is still ringing, the earlier pad's duration
-   * is truncated cleanly at the new hit's start time.
-   */
   public static applyDrumRackChokeGroups<
     T extends {
       startSec: number;
@@ -172,7 +160,6 @@ export class SamplerAndDrumRackEngine {
       const prev = lastActiveByTrackAndChoke.get(mapKey);
 
       if (prev && item.startSec > prev.startSec + 0.002) {
-        // Extend open hi-hats naturally up to 0.28s if they were default grid durations, then choke at curr.startSec
         const keyPrev = (prev.gridKey || '').toLowerCase();
         const naturalRing = keyPrev === 'oh' || prev.midi === 46 ? Math.max(prev.durSec, 0.28) : prev.durSec;
         if (prev.startSec + naturalRing > item.startSec) {
@@ -184,10 +171,6 @@ export class SamplerAndDrumRackEngine {
     }
   }
 
-  /**
-   * Renders Ableton Granulator III raised-cosine grain clouds or Simpler vocal slice chops
-   * directly into stereo Float32 PCM buffers for offline WAV export and testing.
-   */
   public static renderGranularOrSimplerNoteToStereo(
     left: Float32Array,
     right: Float32Array,
@@ -229,7 +212,6 @@ export class SamplerAndDrumRackEngine {
 
       let grainIdx = 0;
       for (let gStart = 0; gStart < maxFrames; gStart += hopFrames) {
-        // Deterministic pseudo-random spray & pan per grain
         const seed = Math.sin((grainIdx + 1) * 12.9898) * 43758.5453;
         const rand01 = seed - Math.floor(seed);
         const sprayFrames = Math.floor((rand01 - 0.5) * (params.sprayMs / 1000) * sampleRate);
@@ -249,7 +231,6 @@ export class SamplerAndDrumRackEngine {
         const gLen = Math.min(grainFrames, maxFrames - actualStart);
         for (let i = 0; i < gLen; i++) {
           const normPos = isRevGrain ? 1.0 - i / gLen : i / gLen;
-          // Raised-cosine Hann grain window: w(n) = 0.5 * (1 - cos(2*pi*n/N))
           const window = 0.5 * (1 - Math.cos(2 * Math.PI * normPos));
 
           phase1 += (2 * Math.PI * grainFreq) / sampleRate;
@@ -281,7 +262,6 @@ export class SamplerAndDrumRackEngine {
       return;
     }
 
-    // Simpler / Concrete Vocal Slice Formant & Chop Synthesis
     const keyChar = sliceRegion.sliceKey.charAt(0) || 'a';
     const vowelFormants =
       DEFAULT_VOCAL_FORMANTS[keyChar] ||
@@ -300,7 +280,6 @@ export class SamplerAndDrumRackEngine {
       const normIdx = i / Math.max(1, maxFrames - 1);
       const timeCursor = sliceRegion.reverse ? 1.0 - normIdx : normIdx;
 
-      // Subtle vocal vibrato + slice transient contour
       const vibrato = 1.0 + 0.004 * Math.sin(2 * Math.PI * 5.5 * (i / sampleRate));
       const actualFreq = freq * vibrato;
 
@@ -313,7 +292,6 @@ export class SamplerAndDrumRackEngine {
       const formantBody =
         Math.sin(p1) * 0.42 + Math.sin(p2) * 0.32 + Math.sin(p3) * 0.14;
 
-      // Reverse envelope rises exponentially toward the chop cutoff; forward decays naturally
       const chopContour = Math.exp(-timeCursor * 2.2) * (1.0 - Math.exp(-timeCursor * 35));
       const deClickWindow =
         i < 64 ? i / 64 : i > maxFrames - 96 ? Math.max(0, (maxFrames - i) / 96) : 1.0;
@@ -329,9 +307,6 @@ export class SamplerAndDrumRackEngine {
     }
   }
 
-  /**
-   * Schedules a real-time WebAudio BufferSource voice for Granulator III or Simpler vocal chops.
-   */
   public static scheduleRealtimeGranulatorOrSimplerVoice(
     ctx: BaseAudioContext,
     output: AudioNode,

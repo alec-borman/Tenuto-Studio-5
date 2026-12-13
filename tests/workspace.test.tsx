@@ -7,7 +7,6 @@ import WebGPUCanvas from '../src/components/WebGPUCanvas';
 import ErrorBoundary from '../src/components/ErrorBoundary';
 import SplitWorkspace from '../src/components/SplitWorkspace';
 
-// Mock Monaco Editor for deterministic JSDOM testing
 vi.mock('@monaco-editor/react', () => {
   return {
     default: ({ value, onChange, defaultLanguage }: any) => (
@@ -22,7 +21,6 @@ vi.mock('@monaco-editor/react', () => {
   };
 });
 
-// Mock ResizeObserver for react-resizable-panels
 global.ResizeObserver = vi.fn().mockImplementation(() => ({
   observe: vi.fn(),
   unobserve: vi.fn(),
@@ -37,7 +35,6 @@ vi.mock('react-resizable-panels', () => ({
 
 HTMLCanvasElement.prototype.getContext = vi.fn();
 
-// Malicious child to trigger Error Boundary
 const Bomb = () => {
   throw new Error("Architectural Fracture Detected");
   return null;
@@ -57,14 +54,10 @@ describe('Tenuto Studio 5 - Memory Safety & Error Boundaries [TDB-502]', () => {
   });
 
   it('safely handles rapid mount/unmount cycles without leaking PIXI applications', async () => {
-    // Render the canvas
     const { unmount } = render(<WebGPUCanvas />);
     
-    // Immediately unmount to simulate StrictMode interrupt
     unmount();
 
-    // If the component lacks proper async cleanup checks, this will throw unhandled rejections
-    // We wait briefly to ensure the async init()->destroy() pipeline resolves safely
     await waitFor(() => {
       expect(document.querySelector('canvas')).not.toBeInTheDocument();
     });
@@ -82,11 +75,9 @@ describe('Tenuto Studio 5 - Memory Safety & Error Boundaries [TDB-502]', () => {
 describe('TDB-701: Advanced Workspace Topology', () => {
   it('MUST render the exact multi-hemisphere grid configuration', () => {
     render(<SplitWorkspace />);
-    // Verify structural placeholders for the new high-density layout
     expect(screen.getByTestId('command-history-panel')).toBeInTheDocument();
     expect(screen.getByTestId('engine-status-panel')).toBeInTheDocument();
     
-    // Verify the Canvas and Mixer remain mathematically bound
     expect(screen.getByTestId('webgpu-canvas-container')).toBeInTheDocument();
     expect(screen.getByText(/Stateless Mixer/i)).toBeInTheDocument();
   });

@@ -18,13 +18,11 @@ describe('AudioRingBuffer & 30-Measure Crucible Stress Study', () => {
       expect(ring.currentFrames).toBeLessThanOrEqual(maxFrames);
     }
 
-    // Oldest 4 slots (voice-0..voice-3) were overwritten by circular wraparound
     expect(ring.has('voice-0')).toBe(false);
     expect(ring.has('voice-3')).toBe(false);
     expect(ring.has('voice-11')).toBe(true);
     expect(ring.get('voice-11')?.left[0]).toBe(12);
 
-    // Writing a single 2500-frame buffer evicts older slots to stay <= 4000 total frames
     ring.write('huge-voice', new Float32Array(2500), new Float32Array(2500));
     expect(ring.currentFrames).toBeLessThanOrEqual(maxFrames);
     expect(ring.has('huge-voice')).toBe(true);
@@ -42,7 +40,6 @@ describe('AudioRingBuffer & 30-Measure Crucible Stress Study', () => {
 
     const evicted = ring.evictTimelineWindow(timeline, 5.0, 0.5, 10.0, false);
     expect(evicted).toBe(3);
-    // [0..2] and [2..4] ended before (5.0 - 0.5 = 4.5s), and [20..22] starts after (5.0 + 10.0 = 15.0s)
     expect(timeline[0].prebakedBuffer).toBeUndefined();
     expect(timeline[1].prebakedBuffer).toBeUndefined();
     expect(timeline[2].prebakedBuffer).toBe(dummyBuf);
@@ -107,8 +104,6 @@ describe('AudioRingBuffer & 30-Measure Crucible Stress Study', () => {
       engine.voiceRingBuffer.write(`k-${i}`, pcm.left, pcm.right);
     }
     const elapsedMs = performance.now() - t0;
-    // All 2 measures (6.32s of dense 20-voice binaural pad + spectral pitch harmonizer lead + krell + release tails)
-    // must render rapidly in well under 1200ms total
     expect(elapsedMs).toBeLessThan(1200);
     expect(engine.voiceRingBuffer.currentFrames).toBeLessThanOrEqual(engine.voiceRingBuffer.maxFrames);
   });
@@ -141,7 +136,6 @@ describe('AudioRingBuffer & 30-Measure Crucible Stress Study', () => {
       expect(res.rms).toBeGreaterThan(0.001);
       expect(res.nanCount).toBe(0);
 
-      // Verify release tail frames beyond item.durSec contain smooth non-zero release energy
       const noteEndFrame = Math.ceil(timeline[i].durSec * 44100);
       if (res.left.length > noteEndFrame + 400) {
         let tailEnergy = 0;

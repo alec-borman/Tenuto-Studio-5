@@ -96,7 +96,6 @@ export default function AutomationLaneEditor({
     onCommitAutomation?.(trackId, measureNumber, selectedParam, nextPts, curveType);
   };
 
-  // Sample SVG polyline coordinates across the breakpoint segments
   const svgWidth = 420;
   const svgHeight = 56;
   const { polylinePoints, nodeCoords } = useMemo(() => {

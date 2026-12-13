@@ -277,10 +277,6 @@ export class MutablePlaitsEngine {
     };
   }
 
-  /**
-   * Renders a polyphonic or monophonic Eurorack `mi:*` voice into stereo PCM buffers
-   * with an internal Vactrol Low-Pass Gate (LPG) and 1st-order DC blocker.
-   */
   public static renderVoiceIntoStereo(
     trackLeft: Float32Array,
     trackRight: Float32Array,
@@ -377,7 +373,6 @@ export class MutablePlaitsEngine {
       Math.min(0.92, Number.isFinite(mappedRes) ? mappedRes : spec.defaultResonance)
     );
 
-    // Normalize Eurorack HARMONICS / TIMBRE / MORPH macros into [0..1]
     const rawHarmonics =
       phys?.harmonicsAmount ??
       phys?.structureAmount ??
@@ -441,7 +436,6 @@ export class MutablePlaitsEngine {
       p4[n] = (nextRand() + 1) * 0.5;
     }
 
-    // Karplus-Strong / Rings delay lines
     const ksLines: Float32Array[] = [];
     const ksWriteIdx = new Int32Array(numNotes);
     const ksLpState = new Float32Array(numNotes);
@@ -459,7 +453,6 @@ export class MutablePlaitsEngine {
       }
     }
 
-    // Clouds allpass diffuser delay lines
     const apLenL = 149;
     const apLenR = 211;
     const apBufL = new Float32Array(apLenL);
@@ -467,7 +460,6 @@ export class MutablePlaitsEngine {
     let apIdxL = 0;
     let apIdxR = 0;
 
-    // Vowel formants via PhonemeEngine
     const vowelStr =
       typeof phys?.lyric === 'string'
         ? phys.lyric
@@ -476,13 +468,11 @@ export class MutablePlaitsEngine {
           : phys?.vowelFormant?.from || 'a';
     const vowelSpec = PhonemeEngine.decomposeLyric(vowelStr).primaryVowel;
 
-    // Chamberlin 2-pole SVF + Vactrol LPG state
     let svfLowL = 0;
     let svfBandL = 0;
     let svfLowR = 0;
     let svfBandR = 0;
 
-    // 1st-order DC blocker state (R = 0.998)
     let dcInL = 0;
     let dcOutL = 0;
     let dcInR = 0;
@@ -502,7 +492,6 @@ export class MutablePlaitsEngine {
       const tSec = i * dtBase;
       const uNorm = Math.min(1, i / Math.max(1, len - 1));
 
-      // ADSR + Vactrol LPG envelope
       let env = 1.0;
       if (tSec < attackSec) {
         env = tSec / attackSec;
@@ -544,7 +533,6 @@ export class MutablePlaitsEngine {
           ? ContinuousSynthEngine.evaluateWindowedModulation(phys.detuneMod, uNorm, 0) / 100
           : baseTimbre;
 
-      // Vactrol couples amplitude to low-pass filter cutoff
       const sweepCutoff = baseCutoff + (targetCutoff - baseCutoff) * uNorm;
       const lpgCutoffScale =
         lpgMode === 'vca' ? 1.0 : 0.25 + 0.75 * Math.pow(lpgLevel, 0.65);
@@ -832,7 +820,6 @@ export class MutablePlaitsEngine {
               ksWriteIdx[n] = nextIdx;
               stringOut = cur;
             }
-            // Coupled sympathetic fifth & octave partial resonators
             p1[n] = (p1[n] + dt) % 1.0;
             p2[n] = (p2[n] + dt * 1.4983) % 1.0;
             p3[n] = (p3[n] + dt * 2.0) % 1.0;
@@ -879,7 +866,6 @@ export class MutablePlaitsEngine {
         sigR += voiceR;
       }
 
-      // Clouds Allpass Diffuser Network
       if (patchId === 'mi:clouds_texture') {
         const dL = apBufL[apIdxL];
         const gAp = 0.52;
@@ -896,7 +882,6 @@ export class MutablePlaitsEngine {
         sigR = sigR * 0.55 + outApR * 0.45;
       }
 
-      // 2-Pole Chamberlin SVF Low-Pass (`LPG` Filter)
       const fCoeff = Math.min(
         0.78,
         2 * Math.sin(Math.PI * Math.min(0.42, instCutoff * dtBase))
@@ -920,7 +905,6 @@ export class MutablePlaitsEngine {
           ? (sigR * 0.6 + svfLowR * 0.4) * lpgLevel
           : svfLowR * lpgLevel;
 
-      // 1st-Order DC-Blocking High-Pass Filter (R = 0.998)
       const cleanL = rawOutL - dcInL + 0.998 * dcOutL;
       dcInL = rawOutL;
       dcOutL = cleanL;

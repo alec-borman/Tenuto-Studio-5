@@ -9,7 +9,6 @@ export class DemarcationEngine {
     return events.map(event => {
       const clonedEvent = { ...event };
 
-      // Deep clone to prevent mutating original references linked across React DOM buffers
       if (clonedEvent.physics) {
         clonedEvent.physics = { ...clonedEvent.physics };
         delete clonedEvent.physics.pullMs;
@@ -20,7 +19,6 @@ export class DemarcationEngine {
         delete clonedEvent.physics.eocJitterPct;
         delete clonedEvent.physics.automationLoopSeconds;
 
-        // Sever completely if all unprintable bounds were eliminated
         if (Object.keys(clonedEvent.physics).length === 0) {
           delete clonedEvent.physics;
         }

@@ -68,20 +68,14 @@ export class SpatialAudioMatrix {
       return;
     }
 
-    // Speculative insertion to assess recursive cycles via Topo-DFS
     source.targets.push(targetId);
 
     if (this.detectCycle()) {
-      // Revert if cycle breaks determinism
       source.targets.pop();
       throw new Error('E4001: Circular Routing Detected');
     }
   }
 
-  /**
-   * Registers or updates a send route from `sourceTrackId` to `returnBusId` with cycle detection,
-   * level clamping (0..1), and `'pre' | 'post'` fader tap mode.
-   */
   public registerTrackSend(
     sourceTrackId: string,
     returnBusId: string,
@@ -243,11 +237,6 @@ export class SpatialAudioMatrix {
     return order;
   }
 
-  /**
-   * Computes the effective linear send gain for a track send route:
-   * - In `'post'` mode, the send scales with the track's fader volume (`0..127`) and drops to `0` if the track is muted.
-   * - In `'pre'` mode, the send bypasses the track's volume fader so the return bus hears the pre-fader signal even when fader is at 0.
-   */
   public static computeEffectiveSendGain(
     sendLevel: number,
     mode: SendTapMode,
@@ -298,7 +287,6 @@ export class SpatialAudioMatrix {
   }
 
   public parseFXChain(astString: string): FXChainInstruction {
-    // Basic deterministic regex AST mapping for primitive execution limits: e.g. .fx(reverb, @{mix: 0.9, room: "hall"})
     const match = astString.match(/\.fx\(\s*(\w+)\s*,\s*@\{(.*?)\}\s*\)/);
     
     if (!match) {
@@ -309,7 +297,6 @@ export class SpatialAudioMatrix {
     const dictString = match[2];
     const parameters: Record<string, any> = {};
 
-    // Break dictionary elements mapped mechanically mapped over comma splits
     const pairs = dictString.split(',').map(s => s.trim());
 
     pairs.forEach(pair => {

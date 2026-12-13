@@ -7,19 +7,16 @@ import { resolveSoundfontInstrument } from '../src/audio/SoundfontLibrary';
 describe('TDB-716: Wavetable Synthesizer & Modulation Matrix', () => {
   it('morphs harmonic spectra continuously from pure Sine (0.0) to Sawtooth (0.66) and Square (1.0) in basic_shapes', () => {
     const sineSpec = WavetableEngine.computeHarmonicSpectrum('basic_shapes', 0.0);
-    // At pos 0.0 (Sine), fundamental (index 1) is 1.0 and 2nd/3rd harmonics are 0.0
     expect(sineSpec.imag[1]).toBeCloseTo(1.0, 4);
     expect(sineSpec.imag[2]).toBeCloseTo(0.0, 4);
     expect(sineSpec.imag[3]).toBeCloseTo(0.0, 4);
 
     const sawSpec = WavetableEngine.computeHarmonicSpectrum('basic_shapes', 2 / 3);
-    // At pos 2/3 (Sawtooth), both even (index 2) and odd (index 3) harmonics are present
     expect(sawSpec.imag[1]).toBeCloseTo(1.0, 2);
     expect(sawSpec.imag[2]).toBeGreaterThan(0.4);
     expect(sawSpec.imag[3]).toBeGreaterThan(0.3);
 
     const squareSpec = WavetableEngine.computeHarmonicSpectrum('basic_shapes', 1.0);
-    // At pos 1.0 (Square), even harmonics (index 2) vanish and odd harmonics (index 3) remain strong
     expect(squareSpec.imag[2]).toBeCloseTo(0.0, 3);
     expect(squareSpec.imag[3]).toBeCloseTo(1 / 3, 2);
   });

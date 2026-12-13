@@ -20,11 +20,9 @@ describe('TDB-514: The Spatial Audio Matrix & DSP Routing', () => {
     matrix.createBus('bus://b');
     matrix.createBus('bus://c');
     
-    // Valid routing A -> B -> C
     matrix.route('bus://a', 'bus://b');
     matrix.route('bus://b', 'bus://c');
     
-    // Attempt to route C -> A (Creates a circular loop)
     expect(() => matrix.route('bus://c', 'bus://a')).toThrowError(/E4001: Circular Routing Detected/);
   });
 

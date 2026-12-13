@@ -1,14 +1,3 @@
-/**
- * src/audio/orchestra/SpessaSynthAdapter.ts
- * Tier 1 SoundFont2 / SoundFont3 orchestral engine powered by Apache-2.0
- * `spessasynth_core` (deterministic offline/core PCM + full SF2.01 modulators)
- * and optional lazy `spessasynth_lib` `WorkletSynthesizer` (off-thread live audio),
- * with automatic `core-offline` fallback in jsdom/Node/Electron `file://` [SE-01/SE-02].
- *
- * Includes MIT `MS Basic.sf3` default + GeneralUser GS v2.0.3 catalog,
- * RIFF/`sfbk` validation, atomic hot-swap with buffer release [MGC-10],
- * and chunked split-channel offline rendering (zero 15 GiB stem OOM [MGC-10]).
- */
 
 import {
   type BasicSoundBank,
@@ -37,7 +26,7 @@ export const TIER1_SF3_MIRRORS: readonly string[] = [
   '/orchestra-pack/MS_Basic.sf3',
   '/orchestra-pack/MuseScore_General.sf3',
   'https://huggingface.co/MuScriptor/assets/resolve/main/MuseScore_General.sf3',
-  'https://raw.githubusercontent.com/musescore/MuseScore/master/share/sound/MS%20Basic.sf3',
+  'https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2',
 ];
 
 export const MIN_REMOTE_SF3_BYTES = 1_000_000;
@@ -174,7 +163,6 @@ export const GM_PROGRAM_BY_INSTRUMENT: Readonly<Record<string, number>> = {
   steel_drums: 114,
   taiko_drum: 116,
   melodic_tom: 117,
-  // Common Tenuto orchestral & piano patch aliases
   salamander_grand: 0,
   grand_piano: 0,
   piano: 0,
@@ -224,7 +212,6 @@ export interface SpessaAdapterOptions {
   initialVoicesCap?: number;
   /** Maximum decoded PCM bytes kept by spessasynth_core (default 48 MiB). */
   decodedSampleBudgetBytes?: number;
-  /** Optional factory override for WorkletSynthesizer instantiation (e.g. offline test harness). */
   workletSynthFactory?: (
     ctx: BaseAudioContext,
     config: {
@@ -277,9 +264,6 @@ function clampFiniteInt(value: number, min: number, max: number, fallback: numbe
   return rounded;
 }
 
-/**
- * Pure validator for `.sf2` / `.sf3` RIFF/`sfbk` binary buffers (zero AudioContext or network).
- */
 export function validateSoundBankBuffer(
   buffer: ArrayBuffer | Uint8Array,
   maxBytes: number = MAX_SOUNDBANK_BYTES_DEFAULT,
@@ -305,7 +289,6 @@ export function validateSoundBankBuffer(
     };
   }
 
-  // ASCII 'RIFF' at 0..3 and 'sfbk' at 8..11
   const isRiff =
     bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46;
   const isSfbk =
@@ -331,13 +314,11 @@ export function validateSoundBankBuffer(
     };
   }
 
-  // Heuristic SF3 detection: filename .sf3, ifil major >= 3, or 'OggS' magic in first 64 KiB
   let format: 'sf2' | 'sf3' =
     filenameHint && /\.sf3$/i.test(filenameHint.trim()) ? 'sf3' : 'sf2';
   const scanLimit = Math.min(byteLength - 8, 65536);
   if (format === 'sf2') {
     for (let i = 12; i < scanLimit; i++) {
-      // 'ifil' chunk: [0x69, 0x66, 0x69, 0x6C], size(4), major(u16 LE), minor(u16 LE)
       if (
         bytes[i] === 0x69 &&
         bytes[i + 1] === 0x66 &&
@@ -351,7 +332,6 @@ export function validateSoundBankBuffer(
           break;
         }
       }
-      // 'OggS' Vorbis stream magic
       if (
         bytes[i] === 0x4f &&
         bytes[i + 1] === 0x67 &&
@@ -372,10 +352,6 @@ export function validateSoundBankBuffer(
   };
 }
 
-/**
- * 4-tier persistent soundbank cache (OPFS -> CacheStorage -> IndexedDB -> capped 64 MiB memory map)
- * with Safari `createWritable` guard & private-mode getter protection [SE-05, MGC-10].
- */
 class SoundBankVault {
   private static readonly OPFS_DIR = 'tenuto-soundbanks-v1';
   private static readonly CACHE_NAME = 'tenuto-soundbanks-v1';
@@ -458,7 +434,6 @@ class SoundBankVault {
   public async get(id: string): Promise<ArrayBuffer | null> {
     const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '_');
 
-    // Tier 1: OPFS
     const dir = await this.openOpfsDir();
     if (dir) {
       try {
@@ -470,7 +445,6 @@ class SoundBankVault {
       }
     }
 
-    // Tier 2: CacheStorage
     const cache = await this.openCache();
     if (cache) {
       try {
@@ -483,7 +457,6 @@ class SoundBankVault {
       }
     }
 
-    // Tier 3: IndexedDB
     const db = await this.openIdb();
     if (db) {
       try {
@@ -507,7 +480,6 @@ class SoundBankVault {
       }
     }
 
-    // Tier 4: Capped in-memory fallback
     const mem = this.memoryFallback.get(safeId);
     return mem ? mem.slice(0) : null;
   }
@@ -515,7 +487,6 @@ class SoundBankVault {
   public async put(id: string, buffer: ArrayBuffer): Promise<void> {
     const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '_');
 
-    // Tier 1: OPFS
     const dir = await this.openOpfsDir();
     if (dir) {
       try {
@@ -529,7 +500,6 @@ class SoundBankVault {
       }
     }
 
-    // Tier 2: CacheStorage
     const cache = await this.openCache();
     if (cache) {
       try {
@@ -543,7 +513,6 @@ class SoundBankVault {
       }
     }
 
-    // Tier 3: IndexedDB
     const db = await this.openIdb();
     if (db) {
       try {
@@ -577,7 +546,6 @@ class SoundBankVault {
       }
     }
 
-    // Tier 4: Strictly capped <= 64 MiB [MGC-10]
     if (buffer.byteLength > MAX_VAULT_MEMORY_BYTES) return;
     if (this.memoryFallback.has(safeId)) {
       this.memoryBytes = Math.max(0, this.memoryBytes - this.memoryFallback.get(safeId)!.byteLength);
@@ -702,7 +670,6 @@ export class SpessaSynthAdapter {
 
   private coreProcessor: SpessaSynthProcessor | null = null;
   private activeSoundBank: BasicSoundBank | null = null;
-  /** Held transiently only until uploaded to WorkletSynthesizer, then nulled [MGC-10]. */
   private pendingWorkletRawBuffer: ArrayBuffer | null = null;
   private activeBankInfo: LoadedSoundBankInfo | null = null;
 
@@ -758,13 +725,22 @@ export class SpessaSynthAdapter {
       clean === 'drums' ||
       clean === 'drum_kit' ||
       clean === 'percussion' ||
+      clean === 'perc' ||
+      clean === 'bd' ||
+      clean === 'sd' ||
+      clean.startsWith('perc') ||
       clean.includes('drum_kit') ||
       clean.includes('percussion') ||
       clean.includes('cymbal') ||
       clean.includes('snare') ||
       clean.includes('bass_drum') ||
       clean.includes('tam_tam') ||
-      clean.includes('gong')
+      clean.includes('gong') ||
+      clean.includes('triangle') ||
+      clean.includes('tambourine') ||
+      clean.includes('woodblock') ||
+      clean.includes('castanet') ||
+      clean.includes('crash')
     ) {
       return { program: 0, bank: 128, isPercussion: true };
     }
@@ -779,8 +755,8 @@ export class SpessaSynthAdapter {
     if (clean.includes('flute') || clean.startsWith('fl')) return { program: 73, bank: 0, isPercussion: false };
     if (clean.includes('english_horn') || clean.includes('cor_anglais')) return { program: 69, bank: 0, isPercussion: false };
     if (clean.includes('oboe') || clean.startsWith('ob')) return { program: 68, bank: 0, isPercussion: false };
-    if (clean.includes('clarinet') || clean.startsWith('cl')) return { program: 71, bank: 0, isPercussion: false };
-    if (clean.includes('bassoon') || clean.startsWith('bsn') || clean.includes('fagott')) return { program: 70, bank: 0, isPercussion: false };
+    if (clean.includes('clarinet') || clean.startsWith('cl') || clean.startsWith('bcl')) return { program: 71, bank: 0, isPercussion: false };
+    if (clean.includes('bassoon') || clean.startsWith('bsn') || clean.startsWith('cbsn') || clean.includes('fagott')) return { program: 70, bank: 0, isPercussion: false };
     if (clean.includes('horn') || clean.startsWith('hn')) return { program: 60, bank: 0, isPercussion: false };
     if (clean.includes('muted_trumpet')) return { program: 59, bank: 0, isPercussion: false };
     if (clean.includes('trumpet') || clean.startsWith('tpt')) return { program: 56, bank: 0, isPercussion: false };
@@ -818,9 +794,12 @@ export class SpessaSynthAdapter {
   }
 
   public isLiveBankReady(): boolean {
-    if (!this.activeBankInfo) return false;
-    if (this.workletSynth) return this.workletBankLoaded;
-    return Boolean(this.coreProcessor);
+    return Boolean(
+      this.activeBankInfo &&
+        this.mode === 'worklet' &&
+        this.workletSynth &&
+        this.workletBankLoaded
+    );
   }
 
   public getAllocatedChannelCount(): number {
@@ -847,7 +826,6 @@ export class SpessaSynthAdapter {
     return this.options.initialVoicesCap;
   }
 
-  /** Exposes parsed BasicSoundBank for chunked offline export (W4.4 seam [MGC-10]). */
   public getActiveSoundBank(): BasicSoundBank | null {
     return this.activeSoundBank;
   }
@@ -865,15 +843,37 @@ export class SpessaSynthAdapter {
     return this.activeBankInfo.presets.find((p) => p.program === program) ?? null;
   }
 
-  /**
-   * Attaches an AudioContext, attempting lazy `spessasynth_lib` `WorkletSynthesizer`
-   * and degrading gracefully to `'core-offline'` in jsdom/Node/Electron `file://` [SE-01/SE-02].
-   */
   public async attachAudioContext(
     ctx: BaseAudioContext,
     destination?: AudioNode
   ): Promise<SpessaAdapterMode> {
     this.sampleRate = ctx.sampleRate || 48000;
+
+    if (
+      this.audioCtx === ctx &&
+      this.mode === 'worklet' &&
+      this.workletSynth &&
+      this.workletBankLoaded
+    ) {
+      const dest = destination ?? ctx.destination;
+      if (this.connectedDestination !== dest) {
+        try {
+          if (this.connectedDestination) {
+            this.workletSynth.disconnect(this.connectedDestination);
+          }
+        } catch {
+          // Ignore disconnect failure on stale node
+        }
+        try {
+          this.workletSynth.connect(dest);
+          this.connectedDestination = dest;
+        } catch {
+          // Ignore reconnect failure
+        }
+      }
+      return 'worklet';
+    }
+
     this.audioCtx = ctx;
 
     const customFactory = this.options.workletSynthFactory;
@@ -938,23 +938,30 @@ export class SpessaSynthAdapter {
         // Ignore if mock or older synth lacks voiceCap system parameter
       }
 
-      // Upload a cloned copy of the raw bank buffer so transfer never detaches active buffers [MGC-10]
-      if (this.pendingWorkletRawBuffer && this.currentBankKey) {
-        const rawCopy = this.pendingWorkletRawBuffer.slice(0);
-        await synth.soundBankManager.addSoundBank(rawCopy, this.currentBankKey, 0);
+      let uploadBuf = this.pendingWorkletRawBuffer;
+      if (!uploadBuf && this.activeBankInfo && !customFactory) {
+        uploadBuf = await this.vault.get(this.activeBankInfo.id);
+      }
+      if (uploadBuf && (this.currentBankKey || this.activeBankInfo)) {
+        const bankKey = this.currentBankKey ?? `tenuto_bank_${++this.bankIdCounter}`;
+        this.currentBankKey = bankKey;
+        const rawCopy = uploadBuf.slice(0);
+        await synth.soundBankManager.addSoundBank(rawCopy, bankKey, 0);
         await synth.isReady;
         this.workletBankLoaded = true;
         this.pendingWorkletRawBuffer = null;
         this.reapplyChannelPrograms();
       } else if (this.activeBankInfo && customFactory) {
-        // Custom test harness bank already loaded
         this.workletBankLoaded = true;
         this.reapplyChannelPrograms();
       }
 
       this.mode = 'worklet';
       return 'worklet';
-    } catch {
+    } catch (err) {
+      if (!isHeadlessTestEnv()) {
+        console.warn('[SpessaSynthAdapter] Live AudioWorklet attach failed, degrading to core-offline:', err);
+      }
       if (this.pendingWorkletRawBuffer && this.pendingWorkletRawBuffer.byteLength === 0) {
         this.pendingWorkletRawBuffer = null;
       }
@@ -982,8 +989,6 @@ export class SpessaSynthAdapter {
       return null;
     }
     try {
-      // Wrapped dynamic ?raw import: works in Vite dev/prod + Electron file:// Blob URL,
-      // and never crashes Node/Vitest if unsupported [SE-01].
       const rawMod = (await import(
         'spessasynth_lib/dist/spessasynth_processor.min.js?raw'
       )) as { default?: string };
@@ -997,10 +1002,6 @@ export class SpessaSynthAdapter {
     }
   }
 
-  /**
-   * Validates, parses, lists presets, and atomically hot-swaps a `.sf2` or `.sf3` ArrayBuffer.
-   * Releases raw buffers post-parse/post-handoff to minimize RAM [MGC-10].
-   */
   public async loadSoundBankFromArrayBuffer(
     buffer: ArrayBuffer,
     meta: { id?: string; name: string; source: SoundBankSourceKind; license?: string }
@@ -1010,7 +1011,6 @@ export class SpessaSynthAdapter {
       throw new Error(validation.error ?? 'Invalid SoundFont buffer.');
     }
 
-    // Parse clone so original buffer remains intact if worklet transfer is needed
     const parsedBank = SoundBankLoader.fromArrayBuffer(buffer.slice(0));
     const nextId = meta.id ?? `user_${Date.now()}_${this.bankIdCounter + 1}`;
 
@@ -1033,7 +1033,6 @@ export class SpessaSynthAdapter {
       throw new Error('SoundFont contains zero valid presets.');
     }
 
-    // Atomic hot-swap: initialize processor if needed, delete previous bank FIRST to avoid 2x RAM spike [MGC-10]
     if (!this.coreProcessor) {
       this.coreProcessor = new SpessaSynthProcessor(this.sampleRate, {
         eventsEnabled: false,
@@ -1070,14 +1069,12 @@ export class SpessaSynthAdapter {
       await this.workletSynth.soundBankManager.addSoundBank(buffer.slice(0), nextBankKey, 0);
       await this.workletSynth.isReady;
       this.workletBankLoaded = true;
-      // Worklet already owns its copy — release raw buffer immediately [MGC-10]
       this.pendingWorkletRawBuffer = null;
     } else if (
       this.options.enableWorklet &&
       (!isHeadlessTestEnv() || Boolean(this.options.workletSynthFactory)) &&
       buffer.byteLength <= Math.min(this.options.maxBankBytes, MAX_PENDING_WORKLET_RAW_BYTES)
     ) {
-      // Keep transient raw copy until attachAudioContext() hands it off (cleared on worklet load or dispose)
       this.pendingWorkletRawBuffer = buffer.slice(0);
     } else {
       this.pendingWorkletRawBuffer = null;
@@ -1169,7 +1166,7 @@ export class SpessaSynthAdapter {
 
     for (const url of urls) {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 30000);
+      const timeoutId = setTimeout(() => controller.abort(), 90000);
       const onExternalAbort = () => controller.abort();
       options?.signal?.addEventListener('abort', onExternalAbort, { once: true });
 
@@ -1219,10 +1216,6 @@ export class SpessaSynthAdapter {
     );
   }
 
-  /**
-   * Ensures the default MIT Tier 1 `.sf3` SoundBank is loaded (Memory -> OPFS/CacheStorage -> remote mirrors).
-   * Never performs external network fetches in headless Vitest/jsdom environments unless a custom `fetchImpl` is provided.
-   */
   public async ensureTier1Sf3Loaded(options?: {
     urls?: readonly string[];
     signal?: AbortSignal;
@@ -1252,7 +1245,10 @@ export class SpessaSynthAdapter {
           return null;
         }
         return await this.loadBuiltinSoundBank('ms_basic', options);
-      } catch {
+      } catch (err) {
+        if (!isHeadlessTestEnv()) {
+          console.warn('[SpessaSynthAdapter] Failed to load Tier 1 SoundFont bank:', err);
+        }
         return null;
       } finally {
         this.tier1LoadPromise = null;
@@ -1263,12 +1259,6 @@ export class SpessaSynthAdapter {
     return loadTask;
   }
 
-  // --- Dynamic multi-channel allocation & real-time MIDI control surface ---
-
-  /**
-   * Ensures both the offline coreProcessor and live WorkletSynthesizer have allocated
-   * MIDI channels up through `channel` (calling `addNewChannel()` beyond channel 15).
-   */
   public ensureChannelAllocated(channel: number): number {
     const ch = clampFiniteInt(channel, 0, 255, 0);
     if (this.coreProcessor) {
@@ -1291,11 +1281,6 @@ export class SpessaSynthAdapter {
     return ch;
   }
 
-  /**
-   * Deterministically maps a score track ID to a dedicated non-colliding MIDI channel:
-   * - Melodic tracks skip channel 9 and dynamically expand beyond 16 via `addNewChannel()`.
-   * - Percussion tracks claim channel 9 first, then dedicated drum channels beyond 15 if needed.
-   */
   public allocateChannelForTrack(trackId: string, isPercussion: boolean = false): number {
     const key = trackId || 'orch';
     const existing = this.trackChannels.get(key);
@@ -1318,7 +1303,6 @@ export class SpessaSynthAdapter {
     this.allocatedChannels.add(ch);
     this.channelNienteActive.set(ch, false);
 
-    // Initialize clean audible defaults on freshly claimed channel
     this.controlChange(ch, 7, 100);
     this.controlChange(ch, 11, 127);
     this.controlChange(ch, 10, 64);
@@ -1352,7 +1336,6 @@ export class SpessaSynthAdapter {
     const drum = Boolean(isPercussion || bank === 128 || ch === 9);
     let resolvedBank = drum ? 0 : clampFiniteInt(bank, 0, 127, 0);
 
-    // Verify requested bank exists in loaded presets; fall back to GM Bank 0 to avoid empty banks
     if (!drum && resolvedBank !== 0 && this.activeBankInfo) {
       const exact = this.activeBankInfo.presets.some(
         (p) => !p.isPercussion && p.bank === resolvedBank && p.program === prog
@@ -1378,7 +1361,19 @@ export class SpessaSynthAdapter {
     }
     if (this.workletSynth) {
       if (drum && ch !== 9) {
-        this.workletSynth.midiChannels?.[ch]?.setDrums?.(true);
+        const chProxy = this.workletSynth.midiChannels?.[ch];
+        if (chProxy && typeof chProxy.setDrums === 'function') {
+          chProxy.setDrums(true);
+        } else {
+          const postFn = (this.workletSynth as unknown as { post?: (msg: unknown) => void }).post;
+          if (typeof postFn === 'function') {
+            postFn.call(this.workletSynth, {
+              channelNumber: ch,
+              type: 'setDrums',
+              data: true,
+            });
+          }
+        }
       }
       this.workletSynth.controllerChange(ch, 0 as MIDIController, resolvedBank);
       this.workletSynth.controllerChange(ch, 32 as MIDIController, 0);
@@ -1400,7 +1395,6 @@ export class SpessaSynthAdapter {
     const note = clampFiniteInt(midi, 0, 127, 60);
     const vel = clampFiniteInt(velocity, 1, 127, 80);
 
-    // Protect non-niente notes from inheriting a muted CC7 or CC11=0 state from a preceding .niente passage
     if (!options?.isNiente) {
       if ((this.channelCc7.get(ch) ?? 100) <= 0) {
         this.controlChange(ch, 7, 100);
@@ -1469,10 +1463,6 @@ export class SpessaSynthAdapter {
     this.workletSynth?.stopAll(force);
   }
 
-  /**
-   * Streaming chunked offline renderer with optional split-channel stems.
-   * Allocates strictly ONE quantum-aligned chunk buffer at a time (eliminates 15 GiB OOM [MGC-10]).
-   */
   public async renderEventsInChunks(
     events: readonly SpessaMidiEvent[],
     durationSec: number,
@@ -1501,7 +1491,6 @@ export class SpessaSynthAdapter {
       Math.floor((options?.chunkFrames ?? defaultChunkFrames) / 128) * 128
     );
 
-    // Fresh isolated SpessaSynthProcessor guarantees deterministic output without mutating live voices
     const processor = new SpessaSynthProcessor(sr, {
       eventsEnabled: false,
       effectsEnabled: !dryOnly,
@@ -1514,7 +1503,6 @@ export class SpessaSynthAdapter {
     try {
       await processor.ready;
 
-      // Determine max channel & sort events stably by sample frame
       let maxChannel = 15;
       const usedChannels = new Set<number>();
       const sorted: SortedScheduledEvent[] = events.map((event, idx) => {
@@ -1533,7 +1521,6 @@ export class SpessaSynthAdapter {
         processor.createMIDIChannel();
       }
 
-      // Apply cached channel programs as initial defaults before score events
       for (const [ch, cfg] of this.channelPrograms.entries()) {
         while (processor.midiChannels.length <= ch) {
           processor.createMIDIChannel();
@@ -1550,7 +1537,6 @@ export class SpessaSynthAdapter {
       const leftBuf = new Float32Array(chunkFrames);
       const rightBuf = new Float32Array(chunkFrames);
 
-      // Reusable per-chunk channel stems if splitChannels is enabled
       let channelOutputs: Float32Array[][] | undefined;
       let channelStemsMap: Map<number, { left: Float32Array; right: Float32Array }> | undefined;
       if (splitChannels) {
@@ -1610,7 +1596,6 @@ export class SpessaSynthAdapter {
           absCursor += step;
         }
 
-        // Scrub any non-finite samples
         for (let i = 0; i < frameCount; i++) {
           if (!Number.isFinite(leftBuf[i])) leftBuf[i] = 0;
           if (!Number.isFinite(rightBuf[i])) rightBuf[i] = 0;
@@ -1638,7 +1623,6 @@ export class SpessaSynthAdapter {
 
       return { sampleRate: sr, totalFrames, totalChunks };
     } finally {
-      // Detach shared BasicSoundBank BEFORE processor.destroy() so destroySoundBank() never wipes activeSoundBank [B6]
       try {
         processor.soundBankManager.deleteSoundBank('offline_render', false);
       } catch {
@@ -1652,10 +1636,6 @@ export class SpessaSynthAdapter {
     }
   }
 
-  /**
-   * Convenience offline render returning contiguous buffers for short/medium durations.
-   * Guards against monolithic OOM on long symphonies with splitChannels [MGC-10].
-   */
   public async renderEventsOffline(
     events: readonly SpessaMidiEvent[],
     durationSec: number,

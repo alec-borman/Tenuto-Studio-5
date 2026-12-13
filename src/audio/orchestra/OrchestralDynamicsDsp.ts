@@ -1,22 +1,3 @@
-/**
- * src/audio/orchestra/OrchestralDynamicsDsp.ts
- * Zero-allocation per-voice orchestral acoustic dynamics DSP (Tenuto Studio 5 v5.7.2).
- *
- * Implements:
- * - 10-stage RBJ TDF-II biquad bank with 64-sample sub-block Schur-Cohn convex linear ramping
- * - Strict 4-axis decoupling: Dynamics D(t), Expression E(t) down to exact 0.0 (-inf dB),
- *   Note Velocity V (attack transients), and Vibrato Vib(t) (bypassed on nonVib)
- * - Deterministically seeded evaluateDynamicCurve (+ scalar zero-alloc overload)
- * - Brass Burgers-equation wave-steepener + 10 Hz DC blocker + dynamic bell LPF
- * - Bowed strings rosin burst, fixed-Hz P1/P2/Bridge Hill formants & bow-position tilt
- * - Woodwinds flute air chiff, oboe/bassoon formants & wrapped zero-trig 16-24 Hz flutter LFO
- * - 5-Mute orthogonal filter bank (con_sord, straight_mute, cup_mute, harmon_mute, stopped)
- * - 6-line independent harp sympathetic string resonance comb shimmer bank (6 x 4096 ring)
- * - Exact analytical evaluateBiquadBankMagnitudeDb helper
- *
- * ZERO `const enum` declarations (`isolatedModules: true`).
- * ZERO per-block/per-sample heap allocations inside DSP kernels.
- */
 
 import {
   normalizeBowTechnique,
@@ -27,15 +8,10 @@ import {
   type OrchestralFamily,
 } from './types';
 
-// ---------------------------------------------------------------------------
-// Fixed Constants & Flat Typed-Array Layout
-// ---------------------------------------------------------------------------
-
 export const BIQUAD_STAGE_COUNT = 10; // Stages 0..8 signal cascade, Stage 9 excitation noise BPF
 export const BIQUAD_COEFF_STRIDE = 5; // [b0, b1, b2, a1, a2]
 export const BIQUAD_STATE_STRIDE = 2; // [z1, z2] TDF-II delay states
 
-// Veto M-01: 6 independent per-tap delay lines (4096 samples each -> C1 @ 96 kHz safe)
 export const HARP_TAP_COUNT = 6;
 export const HARP_LINE_SIZE = 4096;
 export const HARP_LINE_MASK = HARP_LINE_SIZE - 1;
@@ -45,7 +21,6 @@ export const HARP_RING_MASK = HARP_LINE_MASK;
 export const DSP_CONTROL_SUBBLOCK = 64;
 export const DENORMAL_FLUSH_EPS = 1e-25;
 
-// Scalar state indices inside Float64Array(20) `scalars`
 export const SCALAR_D_SMOOTH = 0;
 export const SCALAR_E_SMOOTH = 1;
 export const SCALAR_VIB_SMOOTH = 2;
@@ -67,7 +42,6 @@ export const SCALAR_SAMPLE_AGE = 17;
 export const SCALAR_LAST_F0_HZ = 18;
 export const SCALAR_LAST_D_COEFF = 19;
 
-// Internal dirty-check cache slots inside `scalars` (indices 0..19 preserved)
 const SCALAR_CACHE_D = 20;
 const SCALAR_CACHE_FORMANT_SCALE = 21;
 const SCALAR_CACHE_F0_HZ = 22;
@@ -77,18 +51,11 @@ const SCALAR_SLOT_COUNT = 24;
 const LAYER_WEIGHT_COUNT = 4;
 const FILTER_DIRTY_EPS = 1e-4;
 
-// Pre-allocated scratch for zero-HeapNumber float64 parameter passing into biquad/weight writers:
-// [0]=sampleRate (or D), [1]=fcRaw, [2]=qOrSRaw, [3]=gainDbRaw
 const BIQUAD_PARAM_SCRATCH = new Float64Array(4);
 
-// Hoisted module-scope typed constants (zero per-call allocation)
 const LAYER_KNOTS = new Float32Array([0.12, 0.40, 0.70, 0.95]);
 const HARP_RATIOS = new Float32Array([1.0, 1.5, 2.0, 2.5, 3.0, 4.0]);
 const HARP_BASE_DECAY_SEC = new Float32Array([1.10, 0.95, 0.85, 0.72, 0.62, 0.52]);
-
-// ---------------------------------------------------------------------------
-// Public Types
-// ---------------------------------------------------------------------------
 
 export type DynamicsDspFamily =
   | 'brass'
@@ -183,10 +150,6 @@ export interface OrchestralDynamicsVoiceState {
   filterRampRemaining: number;
   coeffsDirty: boolean;
 }
-
-// ---------------------------------------------------------------------------
-// Calibration Tables (Frozen Module-Scope Constants)
-// ---------------------------------------------------------------------------
 
 export const DYNAMIC_MARK_TO_D: Readonly<Record<string, number>> = {
   niente: 0.0,
@@ -343,10 +306,6 @@ const WOODWIND_PRESET_TABLE: Readonly<Record<string, WoodwindPresetSpec>> = {
   },
 };
 
-// ---------------------------------------------------------------------------
-// Internal Math & Normalization Helpers
-// ---------------------------------------------------------------------------
-
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
@@ -359,10 +318,6 @@ export function fastTanh(x: number): number {
   return (x * (27.0 + x2)) / (27.0 + 9.0 * x2);
 }
 
-/**
- * Veto M-04: Wrapped zero-trig parabolic cosine approximating cos(2*pi*p)
- * for any finite p (fastCosNorm(0) === +1.0, fastCosNorm(0.5) === -1.0, max err < 0.0011).
- */
 export function fastCosNorm(p: number): number {
   const q = p + 0.25 - Math.floor(p + 0.25);
   const u = q < 0.5 ? q * 2.0 : (q - 1.0) * 2.0;
@@ -535,20 +490,12 @@ function resolveEffectiveMute(mute: MuteType | string | undefined): MuteType {
   return normalizeMuteType(mute);
 }
 
-// ---------------------------------------------------------------------------
-// Decoupled Expression Gain, Dynamic Layer Weights & Dynamic Curves
-// ---------------------------------------------------------------------------
-
-/** Pure post-timbre expression gain law reaching exact 0.0 (-inf dB) for .niente. */
 export function evaluateExpressionGain(expr: number): number {
   if (!Number.isFinite(expr) || expr <= 1e-6) return 0.0;
   if (expr >= 1.0) return 1.0;
   return expr * Math.pow(10, -1.8 * (1.0 - expr));
 }
 
-/**
- * Internal zero-HeapNumber dynamic layer weights writer reading `D` from `BIQUAD_PARAM_SCRATCH[0]`.
- */
 function computeDynamicLayerWeightsFromScratch(outWeights: Float32Array): void {
   const rawD = BIQUAD_PARAM_SCRATCH[0];
   const d0 = Number.isFinite(rawD) ? rawD : 0.5;
@@ -580,10 +527,6 @@ function computeDynamicLayerWeightsFromScratch(outWeights: Float32Array): void {
   outWeights[k + 1] = Math.sin(theta);
 }
 
-/**
- * Computes 4 equal-power dynamic layer crossfade weights [w_pp, w_mp, w_mf, w_ff]
- * into pre-allocated `outWeights` (sum of squares === 1.0 across D in [0, 1]).
- */
 export function computeDynamicLayerWeights(D: number, outWeights: Float32Array): void {
   BIQUAD_PARAM_SCRATCH[0] = D;
   computeDynamicLayerWeightsFromScratch(outWeights);
@@ -593,10 +536,6 @@ const FP_NORM = 1.0 / (1.0 - Math.exp(-18.0));
 const SFZ_NORM = 1.0 / (1.0 - Math.exp(-0.92 * 9.0));
 const RFZ_NORM = 1.0 / (1.0 - Math.exp(-5.0));
 
-/**
- * Pure zero-allocation scalar dynamic curve evaluator.
- * Guarantees exact endpoints: val(0) === startVal and val(1) === endVal.
- */
 export function evaluateDynamicCurveScalar(
   uRaw: number,
   startVal: number,
@@ -650,13 +589,11 @@ export function evaluateDynamicCurveScalar(
       break;
     }
     case 'sfz': {
-      // Veto M-05: normalized so s(1) === 1.0 exactly
       const s = u < 0.08 ? 0.0 : (1.0 - Math.exp(-(u - 0.08) * 9.0)) * SFZ_NORM;
       val = startVal + (endVal - startVal) * s;
       break;
     }
     case 'rfz': {
-      // Veto M-05: reinforced surge peaking near u = 0.22 and settling cleanly to val(1) === endVal
       const sSettle =
         u <= 0.22
           ? 0.15 * (1.0 - Math.cos((Math.PI * u) / 0.22)) * 0.5
@@ -693,18 +630,12 @@ export function evaluateDynamicCurveScalar(
     val += drift;
   }
 
-  // Clamp to [0, 1] when endpoints lie in normalized control space
   if (startVal >= 0.0 && startVal <= 1.0 && endVal >= 0.0 && endVal <= 1.0) {
     return clamp(val, 0.0, 1.0);
   }
   return val;
 }
 
-/**
- * Deterministically seeded dynamic curve evaluator supporting BOTH canonical argument orders:
- * - Blueprint order: `evaluateDynamicCurve(u, startVal, endVal, curveType, optionsOrSeed?)`
- * - Constitution order: `evaluateDynamicCurve(curveType, t, startVal, endVal, seedOrOptions?)`
- */
 export function evaluateDynamicCurve(
   uRaw: number,
   startVal: number,
@@ -765,10 +696,6 @@ export function evaluateDynamicCurve(
     microDriftAmount
   );
 }
-
-// ---------------------------------------------------------------------------
-// Zero-Allocation RBJ Biquad Writers (Veto M-06 hardened)
-// ---------------------------------------------------------------------------
 
 export function writeBiquadBypass(buf: Float64Array, stage: number): void {
   const o = stage * BIQUAD_COEFF_STRIDE;
@@ -980,7 +907,6 @@ function writeBiquadLowShelfFromScratch(buf: Float64Array, stage: number): void 
   const maxFc = sr * 0.46;
   const fc0 = Number.isFinite(fcRaw) ? fcRaw : 300;
   const fc = fc0 < 20 ? 20 : fc0 > maxFc ? maxFc : fc0;
-  // Veto M-06: strict S in [0.1, 1.0] and Math.max(0, ...) inside sqrt
   const s0 = Number.isFinite(sRaw) ? sRaw : 0.75;
   const S = s0 < 0.1 ? 0.1 : s0 > 1.0 ? 1.0 : s0;
   const g0 = Number.isFinite(gainDbRaw) ? gainDbRaw : 0;
@@ -1035,7 +961,6 @@ function writeBiquadHighShelfFromScratch(buf: Float64Array, stage: number): void
   const maxFc = sr * 0.46;
   const fc0 = Number.isFinite(fcRaw) ? fcRaw : 2500;
   const fc = fc0 < 20 ? 20 : fc0 > maxFc ? maxFc : fc0;
-  // Veto M-06: strict S in [0.1, 1.0] and Math.max(0, ...) inside sqrt
   const s0 = Number.isFinite(sRaw) ? sRaw : 0.75;
   const S = s0 < 0.1 ? 0.1 : s0 > 1.0 ? 1.0 : s0;
   const g0 = Number.isFinite(gainDbRaw) ? gainDbRaw : 0;
@@ -1081,10 +1006,6 @@ export function writeBiquadHighShelf(
   writeBiquadHighShelfFromScratch(buf, stage);
 }
 
-/**
- * Exact closed-form analytical transfer magnitude (dB) of active signal stages 0..8
- * in `state.coeffsCurr` at frequency `freqHz`.
- */
 export function evaluateBiquadBankMagnitudeDb(
   state: OrchestralDynamicsVoiceState,
   freqHz: number,
@@ -1118,10 +1039,6 @@ export function evaluateBiquadBankMagnitudeDb(
   return totalDb;
 }
 
-// ---------------------------------------------------------------------------
-// Pre-Allocated Voice State & Pool
-// ---------------------------------------------------------------------------
-
 export function createOrchestralDynamicsVoiceState(
   sampleRate: number,
   seed: number = 0x12345678
@@ -1154,7 +1071,6 @@ export function createOrchestralDynamicsVoiceState(
   return state;
 }
 
-/** Resets all voice state in-place with ZERO heap allocations (Veto M-06 unity bypass init). */
 export function resetOrchestralDynamicsVoiceState(
   state: OrchestralDynamicsVoiceState,
   seed: number = 0x12345678
@@ -1243,14 +1159,6 @@ export class OrchestralDynamicsVoicePool {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Zero-Allocation Filter Target Updater
-// ---------------------------------------------------------------------------
-
-/**
- * Recomputes target RBJ coefficients for all 10 stages (0..8 signal, 9 excitation noise)
- * and updates harp sympathetic delay/gain taps. Strictly zero heap allocations.
- */
 export function updateVoiceFilterTargets(
   state: OrchestralDynamicsVoiceState,
   config: OrchestralDynamicsVoiceConfig,
@@ -1275,14 +1183,12 @@ export function updateVoiceFilterTargets(
   const f0Raw = Number.isFinite(config.f0Hz) ? config.f0Hz : 440.0;
   const f0 = f0Raw < 20.0 ? 20.0 : f0Raw > maxF0 ? maxF0 : f0Raw;
 
-  // Veto M-08: formantScale clamped [0.80, 1.25] for RR tilt & coupled vibrato body-formant modulation
   const fsRaw =
     control.formantScale !== undefined && Number.isFinite(control.formantScale)
       ? control.formantScale
       : 1.0;
   const formantScale = fsRaw < 0.80 ? 0.80 : fsRaw > 1.25 ? 1.25 : fsRaw;
 
-  // Vibrato Stage 5 shimmer factor (bypassed when nonVib === true)
   let vibAmt = 0.0;
   if (!config.nonVib) {
     const vRaw = state.coeffsInitialized ? scalars[SCALAR_VIB_SMOOTH] : control.vibrato;
@@ -1298,7 +1204,6 @@ export function updateVoiceFilterTargets(
     vibShimmer = 1.0 + 0.035 * vibAmt * cosVal;
   }
 
-  // Flutter-tongue Stage 5 cutoff modulation evaluated at sub-block midpoint
   let flutterCutMod = 1.0;
   if (config.flutterTongue) {
     const frRaw =
@@ -1329,7 +1234,6 @@ export function updateVoiceFilterTargets(
     ((encodeBowCode(bowPos) & 7) << 11) |
     (harpActive ? 1 << 14 : 0);
 
-  // Per-voice dirty-check: skip all 10 RBJ biquad recomputations when inputs are steady within 1e-4
   if (
     state.filterRampRemaining === 0 &&
     state.lastFilterConfigKey === configKey &&
@@ -1350,18 +1254,15 @@ export function updateVoiceFilterTargets(
 
   let mask = 0;
 
-  // Initialize Stages 0..5 to bypass first (Veto M-06)
   for (let s = 0; s < 6; s++) {
     writeBiquadBypass(targets, s);
   }
 
-  // ---- Family-Specific Stages 0..5 & Stage 9 (Excitation Noise BPF) ----
   if (family === 'brass') {
     const spec = BRASS_PRESET_TABLE[config.preset] ?? BRASS_PRESET_TABLE.trombone;
     const B =
       spec.betaInst * Math.pow(dSmooth, 1.65) + (mute === 'stopped' ? 0.28 : 0.0);
 
-    // Stage 0: Bell Flare Presence High-Shelf
     const flareDb = spec.bellFlareMaxDb * Math.min(1.35, B);
     if (Math.abs(flareDb) > 0.02) {
       scratch[1] = spec.bellFlareHz * formantScale;
@@ -1371,9 +1272,7 @@ export function updateVoiceFilterTargets(
       mask |= 1 << 0;
     }
 
-    // Stage 5: Dynamic Bell Cutoff LPF
     let fBell = spec.fMin * Math.pow(spec.fMax / spec.fMin, Math.pow(dSmooth, 0.85));
-    // Veto M-03: Hand-stopped horn opens high-frequency metallic radiation so 6.8 kHz peak >= +6 dB
     if (mute === 'stopped') {
       fBell = Math.min(maxFc, Math.max(fBell * 2.2, 11500.0));
     }
@@ -1385,7 +1284,6 @@ export function updateVoiceFilterTargets(
     writeBiquadLowpassFromScratch(targets, 5);
     mask |= 1 << 5;
 
-    // Stage 9: Lip-buzz tonguing transient BPF
     scratch[1] = spec.tonguingHz;
     scratch[2] = 1.3;
     writeBiquadBandpassPeakFromScratch(targets, 9);
@@ -1395,7 +1293,6 @@ export function updateVoiceFilterTargets(
     const bhOffsetDb =
       bowPos === 'sul_pont' ? 2.5 : bowPos === 'sul_tasto' ? -3.0 : 0.0;
 
-    // Stages 0..2: Fixed-Hz Instrument Body Formants (scaled by formantScale for RR/vib)
     scratch[1] = spec.p1Hz * formantScale;
     scratch[2] = spec.p1Q;
     scratch[3] = spec.p1Db * bodyScale;
@@ -1412,7 +1309,6 @@ export function updateVoiceFilterTargets(
     writeBiquadPeakingEqFromScratch(targets, 2);
     mask |= (1 << 0) | (1 << 1) | (1 << 2);
 
-    // Stages 3..4: Bow-Position Spectral Tilt / Techniques
     let rosinHz = spec.rosinHz;
     let rosinQ = spec.rosinQ;
     let lpfCut = spec.fMin * Math.pow(spec.fMax / spec.fMin, Math.pow(dSmooth, 0.85));
@@ -1453,7 +1349,6 @@ export function updateVoiceFilterTargets(
       rosinHz = 1850.0;
       rosinQ = 2.2;
     } else if (bowPos === 'harmonics') {
-      // Veto M-08: lower clamp floor to 220/260 Hz so f0=220 Hz achieves >= 10 dB upper-harmonic cut
       const h1Raw = f0 * 1.55;
       const hCut1 = h1Raw < 220.0 ? 220.0 : h1Raw > 4800.0 ? 4800.0 : h1Raw;
       const h2Raw = f0 * 1.75;
@@ -1467,7 +1362,6 @@ export function updateVoiceFilterTargets(
       mask |= (1 << 3) | (1 << 4);
       rosinHz = 4100.0;
     } else if (spec.hasWarmShelf) {
-      // G-03: Cello warm shelf in Stage 3 ONLY on normal arco bowing
       scratch[1] = 175.0;
       scratch[2] = 0.75;
       scratch[3] = 2.5;
@@ -1475,7 +1369,6 @@ export function updateVoiceFilterTargets(
       mask |= 1 << 3;
     }
 
-    // Stage 5: Dynamic Timbre LPF
     const lpfMod = lpfCut * cutMod;
     lpfCut = lpfMod < 220.0 ? 220.0 : lpfMod > maxFc ? maxFc : lpfMod;
     scratch[1] = lpfCut;
@@ -1483,7 +1376,6 @@ export function updateVoiceFilterTargets(
     writeBiquadLowpassFromScratch(targets, 5);
     mask |= 1 << 5;
 
-    // Stage 9: Velocity-scaled rosin / wood-tap BPF
     scratch[1] = rosinHz;
     scratch[2] = rosinQ;
     writeBiquadBandpassPeakFromScratch(targets, 9);
@@ -1529,7 +1421,6 @@ export function updateVoiceFilterTargets(
       mask |= 1 << 3;
     }
 
-    // Stage 5: Dynamic Timbre LPF (+ flutter-tongue cutoff modulation)
     const lpfRaw =
       spec.fMin * Math.pow(spec.fMax / spec.fMin, Math.pow(dSmooth, 0.85)) * cutMod;
     const lpfCut = lpfRaw < 250.0 ? 250.0 : lpfRaw > maxFc ? maxFc : lpfRaw;
@@ -1538,12 +1429,10 @@ export function updateVoiceFilterTargets(
     writeBiquadLowpassFromScratch(targets, 5);
     mask |= 1 << 5;
 
-    // Stage 9: Flute air chiff / double-reed tonguing BPF
     scratch[1] = spec.chiffHz;
     scratch[2] = spec.chiffQ;
     writeBiquadBandpassPeakFromScratch(targets, 9);
   } else if (family === 'harp') {
-    // Gentle harp soundboard warmth + dynamic LPF
     scratch[1] = 260.0 * formantScale;
     scratch[2] = 1.4;
     scratch[3] = 2.0;
@@ -1559,7 +1448,6 @@ export function updateVoiceFilterTargets(
     scratch[2] = 1.2;
     writeBiquadBandpassPeakFromScratch(targets, 9);
   } else {
-    // Percussion / Choir / Keyboard: gentle dynamic timbre LPF only
     const lpfRaw =
       1800.0 * Math.pow(14000.0 / 1800.0, Math.pow(dSmooth, 0.85)) * cutMod;
     const lpfCut = lpfRaw < 250.0 ? 250.0 : lpfRaw > maxFc ? maxFc : lpfRaw;
@@ -1572,7 +1460,6 @@ export function updateVoiceFilterTargets(
     writeBiquadBandpassPeakFromScratch(targets, 9);
   }
 
-  // ---- Stages 6..8: Orthogonal 5-Mute Filter Bank ----
   writeBiquadBypass(targets, 6);
   writeBiquadBypass(targets, 7);
   writeBiquadBypass(targets, 8);
@@ -1646,7 +1533,6 @@ export function updateVoiceFilterTargets(
     mask |= (1 << 6) | (1 << 7) | (1 << 8);
   }
 
-  // Veto M-06: clear delay states & snap to bypass on 0 -> 1 stage activation
   if (state.coeffsInitialized) {
     const newlyEnabled = mask & ~prevMask;
     if (newlyEnabled !== 0) {
@@ -1664,7 +1550,6 @@ export function updateVoiceFilterTargets(
   }
   state.activeStageMask = mask;
 
-  // ---- Harp 6-Line Sympathetic Resonance Taps (Veto M-01) ----
   if (harpActive) {
     const f0Changed = Math.abs(f0 - scalars[SCALAR_LAST_F0_HZ]) > 0.05;
     const dChanged = Math.abs(dSmooth - scalars[SCALAR_LAST_D_COEFF]) > 0.02;
@@ -1684,7 +1569,6 @@ export function updateVoiceFilterTargets(
     }
   }
 
-  // Update dynamic layer weights in-place (zero float64 call-boundary boxing)
   scratch[0] = dSmooth;
   computeDynamicLayerWeightsFromScratch(state.layerWeights);
 
@@ -1699,15 +1583,6 @@ export function updateVoiceFilterTargets(
   }
 }
 
-// ---------------------------------------------------------------------------
-// Main Zero-Allocation Block DSP Kernel
-// ---------------------------------------------------------------------------
-
-/**
- * Processes an audio block in-place through the 10-stage orchestral dynamics DSP chain.
- * Supports stereo (`right !== null`) and mono (`right === null`).
- * Strictly ZERO heap allocations.
- */
 export function processOrchestralDynamicsBlock(
   state: OrchestralDynamicsVoiceState,
   left: Float32Array,
@@ -1726,7 +1601,6 @@ export function processOrchestralDynamicsBlock(
   const mute = resolveEffectiveMute(config.mute);
   const bowPos = resolveEffectiveBowPosition(config);
 
-  // G-01: Clamp all control inputs cleanly to prevent NaN/Infinity (inlined: zero float64 boxing)
   const td0 = Number.isFinite(control.dynamics) ? control.dynamics : 0.5;
   const targetD = td0 < 0.0 ? 0.0 : td0 > 1.0 ? 1.0 : td0;
   const re0 = Number.isFinite(control.expression) ? control.expression : 1.0;
@@ -1741,7 +1615,6 @@ export function processOrchestralDynamicsBlock(
   const vel0 = Number.isFinite(config.velocity) ? config.velocity : 0.7;
   const vel = vel0 < 0.0 ? 0.0 : vel0 > 1.0 ? 1.0 : vel0;
 
-  // Brassiness Potential B(D) target
   let targetBrassB = 0.0;
   let brassSpec: BrassPresetSpec | null = null;
   if (family === 'brass') {
@@ -1750,7 +1623,6 @@ export function processOrchestralDynamicsBlock(
       brassSpec.betaInst * Math.pow(targetD, 1.65) + (mute === 'stopped' ? 0.28 : 0.0);
   }
 
-  // Cold-start initialization of 1-pole smoothers so block 0 has zero unwanted ramp-from-0
   const scalars = state.scalars;
   if (!state.coeffsInitialized) {
     scalars[SCALAR_D_SMOOTH] = targetD;
@@ -1759,7 +1631,6 @@ export function processOrchestralDynamicsBlock(
     scalars[SCALAR_BRASS_B_SMOOTH] = targetBrassB;
   }
 
-  // One-shot note-on excitation noise burst arming (V-scaled attack transient)
   let noiseDecayMul = 1.0;
   let noiseAttackInc = 1.0 / (0.003 * sr);
   let noiseFloor = 0.0;
@@ -1767,7 +1638,6 @@ export function processOrchestralDynamicsBlock(
   let hasNoiseExcitation = false;
 
   if (vel <= 1e-6) {
-    // Silent velocity (e.g. linear impulse response verification): disable stochastic noise floor
     hasNoiseExcitation = false;
     if (!state.noiseTriggered) {
       scalars[SCALAR_NOISE_ENV] = 0.0;
@@ -1844,17 +1714,14 @@ export function processOrchestralDynamicsBlock(
     state.noiseTriggered = true;
   }
 
-  // Per-sample 1-pole smoother alphas
   const alphaD = 1.0 - Math.exp(-invSr / 0.012);
   const alphaE = 1.0 - Math.exp(-invSr / (control.expressionFastDrop ? 0.0035 : 0.008));
   const alphaVib = 1.0 - Math.exp(-invSr / 0.015);
   const alphaB = 1.0 - Math.exp(-invSr / 0.010);
 
-  // Brass DC blocker pole at 10 Hz (Veto M-02) & sample-rate slope scale
   const rDc = Math.exp((-2.0 * Math.PI * 10.0) / sr);
   const srSlopeScale = sr / 44100.0;
 
-  // Flutter-tongue LFO params
   const flutterActive = Boolean(config.flutterTongue);
   let flutterInc = 0.0;
   let flutterDepth = 0.0;
@@ -1868,7 +1735,6 @@ export function processOrchestralDynamicsBlock(
     flutterDepth = fd0 < 0.0 ? 0.0 : fd0 > 1.0 ? 1.0 : fd0;
   }
 
-  // Vibrato LFO increment (bypassed when nonVib === true)
   let vibInc = 0.0;
   if (!config.nonVib) {
     const vr0 =
@@ -1876,7 +1742,6 @@ export function processOrchestralDynamicsBlock(
     vibInc = (vr0 < 0.5 ? 0.5 : vr0 > 12.0 ? 12.0 : vr0) * invSr;
   }
 
-  // Harp sympathetic shimmer params (Veto M-01)
   const hr0 = Number.isFinite(config.harpResonance) ? config.harpResonance : 0.0;
   const harpRes = hr0 < 0.0 ? 0.0 : hr0 > 1.0 ? 1.0 : hr0;
   const harpActive = family === 'harp' || harpRes > 0.0;
@@ -1926,7 +1791,6 @@ export function processOrchestralDynamicsBlock(
     const subLen = Math.min(DSP_CONTROL_SUBBLOCK, frameCount - processed);
     const invSubLen = 1.0 / subLen;
 
-    // Sync scalar state before target update
     scalars[SCALAR_D_SMOOTH] = smoothD;
     scalars[SCALAR_VIB_SMOOTH] = smoothVib;
     scalars[SCALAR_FLUTTER_PHASE] = flutterPhase;
@@ -1964,7 +1828,6 @@ export function processOrchestralDynamicsBlock(
       }
     }
 
-    // Hoist Stage 9 (excitation noise BPF) coeffs into local scalars
     const o9 = 9 * BIQUAD_COEFF_STRIDE;
     let nB0 = coeffsCurr[o9];
     let nB1 = coeffsCurr[o9 + 1];
@@ -1983,7 +1846,6 @@ export function processOrchestralDynamicsBlock(
     const subEnd = subStart + subLen;
 
     for (let i = subStart; i < subEnd; i++) {
-      // 1-pole control smoothers
       smoothD += alphaD * (targetD - smoothD);
       smoothE += alphaE * (targetExprGain - smoothE);
       if (targetExprGain === 0.0 && smoothE < 1e-7) {
@@ -1995,7 +1857,6 @@ export function processOrchestralDynamicsBlock(
       let sL = left[i];
       let sR = isStereo ? right[i] : sL;
 
-      // [Stage 1] Brass Burgers-Equation Nonlinear Wave-Steepener + 10 Hz DC Blocker (Veto M-02)
       if (isBrass && smoothB > 1e-5) {
         const cCuivre = smoothD > 0.78 ? (smoothD - 0.78) / 0.22 : 0.0;
         const g = 1.0 + smoothB * (4.2 + 2.6 * cCuivre);
@@ -2046,7 +1907,6 @@ export function processOrchestralDynamicsBlock(
         }
       }
 
-      // [Stage 2] Stages 0..2: Body Formants / Woodwind Formants / Brass Bell Shelf
       for (let st = 0; st < 3; st++) {
         if ((activeMask & (1 << st)) === 0) continue;
         const co = st * BIQUAD_COEFF_STRIDE;
@@ -2083,7 +1943,6 @@ export function processOrchestralDynamicsBlock(
         }
       }
 
-      // Col legno pitched sustain body decay (decays pitched body to 0.14 = -17 dB over 38 ms)
       if (isColLegno) {
         const bodyMul = 0.14 + 0.86 * colLegnoEnv;
         sL *= bodyMul;
@@ -2091,7 +1950,6 @@ export function processOrchestralDynamicsBlock(
         colLegnoEnv *= colLegnoDecayMul;
       }
 
-      // Flutter-tongue LFO (16-24 Hz wrapped parabolic cosine, Veto M-04)
       let gFlutter = 1.0;
       let flutterNoiseBoost = 0.0;
       if (flutterActive) {
@@ -2105,7 +1963,6 @@ export function processOrchestralDynamicsBlock(
         if (flutterPhase >= 1.0) flutterPhase -= 1.0;
       }
 
-      // Excitation Noise Burst (Rosin / Flute Air Chiff / Lip-Buzz) injected before Stages 3..8
       if (hasNoiseExcitation || flutterNoiseBoost > 0.0) {
         if (isRamping) {
           nB0 += dnB0;
@@ -2134,7 +1991,6 @@ export function processOrchestralDynamicsBlock(
         }
       }
 
-      // [Stages 3..8] Bow Tilt + Dynamic Timbre LPF + 5-Mute Filter Bank
       for (let st = 3; st < 9; st++) {
         if ((activeMask & (1 << st)) === 0) continue;
         const co = st * BIQUAD_COEFF_STRIDE;
@@ -2171,7 +2027,6 @@ export function processOrchestralDynamicsBlock(
         }
       }
 
-      // [Stage 6] Harp Sympathetic String Resonance 6-Line Comb Shimmer Bank (Veto M-01)
       if (harpActive && harpRes > 1e-5) {
         const monoIn = isStereo ? 0.5 * (sL + sR) : sL;
         let symL = 0.0;
@@ -2207,7 +2062,6 @@ export function processOrchestralDynamicsBlock(
         }
       }
 
-      // Vibrato AM (bypassed when nonVib === true or smoothVib === 0)
       let gVib = 1.0;
       if (!config.nonVib && smoothVib > 1e-5) {
         const vq = vibPhase + 0.25 - Math.floor(vibPhase + 0.25);
@@ -2218,7 +2072,6 @@ export function processOrchestralDynamicsBlock(
         if (vibPhase >= 1.0) vibPhase -= 1.0;
       }
 
-      // [Stage 7] Pure Post-Timbre Gain Stage (Veto M-08 explicit g_dyn + exact .niente 0.0)
       const gDyn = includeDynamicGain ? Math.pow(10.0, (-18.0 * (1.0 - smoothD)) / 20.0) : 1.0;
       const totalGain = smoothE * gDyn * gFlutter * gVib;
 
@@ -2229,7 +2082,6 @@ export function processOrchestralDynamicsBlock(
       sampleAge += 1.0;
     }
 
-    // Store Stage 9 state & snap coeffsCurr = coeffsTarget to eliminate FP drift when ramping
     if (isRamping) {
       coeffsCurr[o9] = coeffsTarget[o9];
       coeffsCurr[o9 + 1] = coeffsTarget[o9 + 1];
@@ -2270,7 +2122,6 @@ export function processOrchestralDynamicsBlock(
     processed += subLen;
   }
 
-  // G-01: Flush all remaining IIR scalar/Float32 states at block boundary (inlined: zero boxing)
   scalars[SCALAR_D_SMOOTH] = smoothD;
   scalars[SCALAR_E_SMOOTH] = smoothE;
   scalars[SCALAR_VIB_SMOOTH] = smoothVib;

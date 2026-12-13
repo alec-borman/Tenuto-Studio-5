@@ -149,9 +149,6 @@ export function validateLicenseMetadata(metadata, extraTexts = []) {
   };
 }
 
-/**
- * Parses an SFZ note token (numeric 0..127 or note name like c4, f#3, bb2, c-1 -> C4 = 60).
- */
 export function parseSfzNote(raw) {
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     return Math.max(0, Math.min(127, Math.round(raw)));
@@ -220,7 +217,6 @@ const KNOWN_SFZ_OPCODES = new Set([
 ]);
 
 function stripSfzComments(line) {
-  // Strip // comments while preserving :// URLs
   for (let i = 0; i < line.length - 1; i++) {
     if (line[i] === '/' && line[i + 1] === '/') {
       if (i > 0 && line[i - 1] === ':') continue;
@@ -238,8 +234,6 @@ function parseOpcodePairs(bodyText) {
     const line = stripSfzComments(rawLine).trim();
     if (!line) continue;
 
-    // Locate all whitespace-delimited `opcode=` tokens on this line (supports spaces inside sample= values
-    // and cleanly delimits unknown SFZ opcodes such as lorand=, fil_type=, amp_velcurve_1=).
     const matches = [];
     const tokenRegex = /(?:^|\s)([a-z_][a-z0-9_]*)=/gi;
     let m;
@@ -322,7 +316,6 @@ function applyOpcodeToScope(scope, key, val) {
       break;
     }
     case 'loop_end': {
-      // V-03: SFZ loop_end is inclusive -> convert strictly to exclusive (rawInclusive + 1)
       const v = num();
       if (Number.isFinite(v) && v >= 0) {
         scope.loop_end = Math.floor(v) + 1;
@@ -361,13 +354,9 @@ function applyOpcodeToScope(scope, key, val) {
   }
 }
 
-/**
- * Pure SFZ text parser implementing #define macros and <control>/<global>/<master>/<group>/<region> scoping.
- */
 export function parseSfzText(sfzText, options = {}) {
   scanTextForForbiddenLicenses(sfzText, options.sourceLabel || 'sfz');
 
-  // Pass 1: Process #define $MACRO value directives
   const defines = new Map();
   const rawLines = sfzText.split(/\r?\n/);
   const expandedLines = [];
@@ -502,10 +491,6 @@ export function parseSfzText(sfzText, options = {}) {
   return { control: controlScope, regions };
 }
 
-/**
- * Loads an SFZ file from disk, resolving `#include "rel.sfz"` with cycle detection
- * and strict root-directory containment.
- */
 export async function parseSfzFile(sfzFilePath, rootInputDir, options = {}) {
   const absRoot = path.resolve(rootInputDir);
   const visited = new Set();
@@ -541,10 +526,6 @@ export async function parseSfzFile(sfzFilePath, rootInputDir, options = {}) {
   return parseSfzText(expanded, { ...options, sourceLabel: sfzFilePath });
 }
 
-/**
- * Pure-Node RIFF/WAVE decoder supporting PCM 16/24/32-bit, IEEE Float32, and `smpl` loop chunk.
- * Converts WAV `smpl` inclusive `dwEnd` strictly to exclusive `Math.min(frameCount, dwEnd + 1)` [V-03].
- */
 export function decodeWavBuffer(buf) {
   const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
   if (u8.byteLength < 44) {
@@ -579,7 +560,6 @@ export function decodeWavBuffer(buf) {
       sampleRate = view.getUint32(bodyStart + 4, true);
       bitsPerSample = view.getUint16(bodyStart + 14, true);
       if (audioFormat === 0xfffe && size >= 40 && bodyStart + 26 <= u8.byteLength) {
-        // WAVE_FORMAT_EXTENSIBLE: subformat code at offset +24
         audioFormat = view.getUint16(bodyStart + 24, true);
       }
     } else if (id === 'data') {
@@ -617,7 +597,6 @@ export function decodeWavBuffer(buf) {
       if (audioFormat === 1 && bitsPerSample === 16) {
         val = view.getInt16(p, true) / 32768;
       } else if (audioFormat === 1 && bitsPerSample === 24) {
-        // 24-bit signed little-endian with sign extension [P-04]
         const raw = u8[p] | (u8[p + 1] << 8) | (u8[p + 2] << 16);
         const signed = raw >= 0x800000 ? raw - 0x1000000 : raw;
         val = signed / 8388608;
@@ -632,7 +611,6 @@ export function decodeWavBuffer(buf) {
     }
   }
 
-  // V-03: Convert inclusive WAV smpl dwEnd to exclusive loopEnd
   let loopStart;
   let loopEnd;
   if (smplLoopStart >= 0 && smplLoopEndInclusive >= smplLoopStart && frameCount > 0) {
@@ -653,9 +631,6 @@ export function decodeWavBuffer(buf) {
   };
 }
 
-/**
- * Reads RFC 7845 OpusHead `pre_skip` uint16 LE at byte offset `opusHeadIdx + 10` [V-09].
- */
 export function readOpusPreSkip(oggBuffer) {
   const buf = Buffer.isBuffer(oggBuffer) ? oggBuffer : Buffer.from(oggBuffer);
   const idx = buf.indexOf(Buffer.from('OpusHead', 'ascii'));
@@ -663,11 +638,6 @@ export function readOpusPreSkip(oggBuffer) {
   return buf.readUInt16LE(idx + 10);
 }
 
-/**
- * Polarity-aware, stereo-joint, silence/DC/OOB-safe cross-correlation phase alignment [V-13].
- * Accepts either planar `Float32Array[]` or mono `Float32Array` for both ref and target.
- * Covers low pitches down to Contrabass/Tuba (`maxLag` up to 2048 >= 1024).
- */
 export function computePhaseAlignmentLag(
   refInput,
   targetInput,
@@ -689,7 +659,6 @@ export function computePhaseAlignmentLag(
 
   const f0 = 440 * Math.pow(2, (pitchMidi - 69) / 12);
   const T0 = sampleRate / Math.max(16, f0);
-  // V-13: maxLag up to 2048 covers down to 23.4 Hz @ 48 kHz without ±T0 jump
   let maxLag = Math.max(16, Math.min(2048, Math.ceil(T0 * 0.5)));
   maxLag = Math.min(maxLag, Math.floor((minLen - 32) / 3));
   if (maxLag < 1) {
@@ -714,7 +683,6 @@ export function computePhaseAlignmentLag(
     )
   );
 
-  // Auto-seek peak-RMS sustain window if initial window is near-silent [V-13]
   const computeWindowEnergy = (st) => {
     let e = 0;
     for (let c = 0; c < chPairs; c++) {
@@ -744,7 +712,6 @@ export function computePhaseAlignmentLag(
     }
   }
 
-  // Pre-compute mean-centered reference channels and reference variance
   const refMeans = new Float64Array(chPairs);
   let refVar = 0;
   for (let c = 0; c < chPairs; c++) {
@@ -808,7 +775,6 @@ export function computePhaseAlignmentLag(
     return { lagSamples: 0, correlation: 0, invertPolarity: false };
   }
 
-  // V-13 Polarity inversion check
   if (bestNegR <= -0.5 && Math.abs(bestNegR) > bestPosR + 0.05) {
     return {
       lagSamples: bestNegLag,
@@ -824,9 +790,6 @@ export function computePhaseAlignmentLag(
   };
 }
 
-/**
- * Resamples planar Float32 channels when source sampleRate differs from targetSampleRate [V-09].
- */
 export function resampleChannelsLinear(channels, srcRate, dstRate) {
   if (!channels.length || srcRate === dstRate || srcRate <= 0 || dstRate <= 0) {
     return channels;
@@ -848,9 +811,6 @@ export function resampleChannelsLinear(channels, srcRate, dstRate) {
   });
 }
 
-/**
- * Trims pre-skip samples and quantizes planar Float32 audio to Int16 PCM with unsigned TPDF dither [V-10].
- */
 export function trimAndQuantizePcm(channels, sampleRate, options = {}) {
   const chCount = channels.length >= 2 ? 2 : 1;
   const srcL = channels[0] || new Float32Array(0);
@@ -932,9 +892,6 @@ export function trimAndQuantizePcm(channels, sampleRate, options = {}) {
   };
 }
 
-/**
- * Encodes a CompactInt16Sample into a Node Buffer in 32-byte header TS5P v1 wire format.
- */
 export function encodeTs5pBuffer(sample) {
   const frameCount = sample.frameCount;
   const channels = sample.channels === 2 && sample.right ? 2 : 1;
@@ -982,7 +939,6 @@ function applyLagShift(channels, lagSamples, invertPolarity) {
   }
 
   if (lagSamples > 0) {
-    // Target is delayed by lagSamples -> trim leading lagSamples
     const shift = Math.min(lagSamples, Math.max(0, srcLen - 1));
     const newLen = srcLen - shift;
     return channels.map((ch) => {
@@ -991,7 +947,6 @@ function applyLagShift(channels, lagSamples, invertPolarity) {
       return out;
     });
   } else {
-    // Target is early by |lagSamples| -> prepend |lagSamples| zeros
     const pad = Math.abs(lagSamples);
     const newLen = srcLen + pad;
     return channels.map((ch) => {
@@ -1016,9 +971,6 @@ async function scanDirectoryLicenseFiles(dirPath) {
   return texts;
 }
 
-/**
- * Full offline SFZ orchestral pack builder pipeline.
- */
 export async function buildOrchestraPack(options) {
   const inputDir = path.resolve(options.inputDir);
   const outputDir = path.resolve(options.outputDir);
@@ -1087,7 +1039,6 @@ export async function buildOrchestraPack(options) {
       parsedRegions.push(...res.regions);
     }
 
-    // Decode all region WAVs
     const loadedItems = [];
     for (const region of parsedRegions) {
       const wavAbs = path.resolve(inst.instPath, region.sample);
@@ -1104,7 +1055,6 @@ export async function buildOrchestraPack(options) {
       }
       const frameCount = channels[0].length;
 
-      // Rescale & reconcile loop points (exclusive [V-03, V-09])
       const rawLs = region.loop_start ?? decoded.loopStart;
       const rawLe = region.loop_end ?? decoded.loopEnd;
       let loopStart = rawLs !== undefined ? Math.round(rawLs * rateRatio) : undefined;
@@ -1124,7 +1074,6 @@ export async function buildOrchestraPack(options) {
       loadedItems.push({ region, channels });
     }
 
-    // Cross-correlation phase alignment grouped by (instrumentId, trigger, sw_last, pitch_keycenter, seq_position) [V-13]
     const alignGroups = new Map();
     for (const item of loadedItems) {
       const r = item.region;
@@ -1155,7 +1104,6 @@ export async function buildOrchestraPack(options) {
           refStart
         );
         if (res.correlation >= 0.25 && (res.lagSamples !== 0 || res.invertPolarity)) {
-          // Guard loop_start - lagSamples >= 0 [V-13]
           const canShiftLoop =
             item.region.loop_start === undefined || item.region.loop_start - res.lagSamples >= 0;
           const appliedLag = canShiftLoop ? res.lagSamples : 0;
@@ -1174,7 +1122,6 @@ export async function buildOrchestraPack(options) {
       }
     }
 
-    // Emit assets for each region
     let instTotalBytes = 0;
     const relInstDir = `samples/${inst.instrumentId}`;
     if (!dryRun) {

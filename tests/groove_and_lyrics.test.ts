@@ -24,14 +24,12 @@ describe('TDB-705: Groove Pool Engine, .lyric("...") AST Parser & Phoneme Tokeni
     expect(vocoderEvents[4].physics?.lyric).toBe('it');
     expect(vocoderEvents[8].physics?.lyric).toBe('right');
 
-    // Verify PhonemeEngine decomposes "right" into liquid onset 'r', diphthong AA -> IY, and plosive coda 't'
     const rightPhonemes = PhonemeEngine.decomposeLyric('right');
     expect(rightPhonemes.onsetConsonant).toBe('liquid');
     expect(rightPhonemes.primaryVowel.vowelCode).toBe('AA');
     expect(rightPhonemes.secondaryVowel?.vowelCode).toBe('IY');
     expect(rightPhonemes.codaConsonant).toBe('plosive');
 
-    // Verify "Doin'" decomposes into plosive 'd' + diphthong UW -> IH + nasal 'n'
     const doinPhonemes = PhonemeEngine.decomposeLyric("Doin'");
     expect(doinPhonemes.onsetConsonant).toBe('plosive');
     expect(doinPhonemes.primaryVowel.vowelCode).toBe('UW');
@@ -50,13 +48,10 @@ describe('TDB-705: Groove Pool Engine, .lyric("...") AST Parser & Phoneme Tokeni
       velocityPercent: 50,
     };
 
-    // On-beat 16th note (index 0, startWhole = 0) should not be delayed by swing
     const onBeat = GrooveEngine.applyGrooveToEvent(mpcGroove, 0.0, 0.0, 90, 120, 0);
     expect(onBeat.startSec).toBeCloseTo(0.0, 4);
     expect(onBeat.velocity).toBeGreaterThan(90);
 
-    // Off-beat 16th note (index 1, startWhole = 1/16 = 0.0625, baseStartSec = 0.125s at 120 BPM)
-    // must be delayed by MPC swing timing and slightly attenuated in velocity
     const offBeat = GrooveEngine.applyGrooveToEvent(mpcGroove, 0.0625, 0.125, 90, 120, 1);
     expect(offBeat.startSec).toBeGreaterThan(0.125);
     expect(offBeat.velocity).toBeLessThan(90);
@@ -77,7 +72,6 @@ describe('TDB-705: Groove Pool Engine, .lyric("...") AST Parser & Phoneme Tokeni
     const timeline = (engine as any).buildScheduledTimeline(groovedScore);
     expect(timeline).toHaveLength(2);
     expect(timeline[0].startSec).toBeCloseTo(0.0, 4);
-    // Second 16th note (unswung = 0.125s) is pushed later into the pocket by mpc_swing
     expect(timeline[1].startSec).toBeGreaterThan(0.13);
   });
 });

@@ -20,16 +20,12 @@ describe('TDB-712: Send & Return Tracks (bus:// Routing Matrix)', () => {
     });
     expect(matrix.getTrackSends('lead')).toHaveLength(1);
 
-    // Attempting to route rev_bus back into lead must throw E4001: Circular Routing Detected
     expect(() => matrix.registerTrackSend('rev_bus', 'lead', 0.3)).toThrowError(
       /E4001: Circular Routing Detected/
     );
 
-    // Post-fader send scales with track fader volume (at volume 50/100, 0.5 send -> 0.25 effective gain)
     expect(SpatialAudioMatrix.computeEffectiveSendGain(0.5, 'post', 50, false)).toBeCloseTo(0.25, 3);
-    // Pre-fader send bypasses track fader volume (at volume 0/100, 0.5 send -> still 0.5 effective gain!)
     expect(SpatialAudioMatrix.computeEffectiveSendGain(0.5, 'pre', 0, false)).toBeCloseTo(0.5, 3);
-    // Muted track drops send gain to 0
     expect(SpatialAudioMatrix.computeEffectiveSendGain(0.5, 'pre', 100, true)).toBe(0);
   });
 
@@ -60,7 +56,6 @@ describe('TDB-712: Send & Return Tracks (bus:// Routing Matrix)', () => {
     const onUpdateAST = vi.fn();
     render(<Mixer astState={mockASTState} onUpdateAST={onUpdateAST} />);
 
-    // Update send level for lead -> rev_bus
     const sendInput = screen.getByRole('spinbutton', { name: /lead send rev_bus/i });
     fireEvent.change(sendInput, { target: { value: '0.75' } });
     expect(onUpdateAST).toHaveBeenCalledWith(
@@ -72,7 +67,6 @@ describe('TDB-712: Send & Return Tracks (bus:// Routing Matrix)', () => {
       })
     );
 
-    // Toggle Pre/Post send mode
     fireEvent.click(screen.getByRole('button', { name: /Toggle send mode rev_bus for lead/i }));
     expect(onUpdateAST).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -83,7 +77,6 @@ describe('TDB-712: Send & Return Tracks (bus:// Routing Matrix)', () => {
       })
     );
 
-    // Click '+ Add Return Bus'
     fireEvent.click(screen.getByRole('button', { name: /Add Return Track/i }));
     expect(onUpdateAST).toHaveBeenCalledWith(
       expect.objectContaining({

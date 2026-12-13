@@ -83,10 +83,8 @@ describe('TDB-723: Ableton Live 12 MIDI Transformations, Scale-Locked Generators
       />
     );
 
-    // MPE curve overlay is rendered on the first note
     expect(screen.getByTestId('mpe-curve-0')).toBeInTheDocument();
 
-    // Open MIDI Tools toolbar and trigger Transform + Generator
     fireEvent.click(screen.getByRole('button', { name: /Toggle MIDI Tools/i }));
     expect(screen.getByTestId('midi-tools-bar')).toBeInTheDocument();
 

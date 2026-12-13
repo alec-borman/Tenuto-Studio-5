@@ -1,4 +1,3 @@
-import { playbackDiag } from './PlaybackDiagnostics';
 
 export interface BakedVoicePcm {
   left: Float32Array;
@@ -37,17 +36,6 @@ interface ActiveJob extends QueuedJob {
   cancelled: boolean;
 }
 
-/**
- * Dedicated multi-worker pool that renders synth voices off the main thread.
- *
- * Key guarantees:
- * - Earliest-`startSec`-first priority scheduling so the note closest to the playhead
- *   is ALWAYS rendered first.
- * - `cancelStaleJobs(playheadSec)` purges any queued job that the playhead has already
- *   passed, preventing queue backlog starvation during dense passages.
- * - `cancelQueuedBySeed(voiceSeed)` cancels a queued job if the main thread rendered
- *   it synchronously as an urgent fallback.
- */
 export class VoiceBakePool {
   private workers: Worker[] = [];
   private activeByWorker = new Map<Worker, ActiveJob | null>();
@@ -149,10 +137,6 @@ export class VoiceBakePool {
     });
   }
 
-  /**
-   * Purges any job still waiting in `this.queue` whose note window has already elapsed
-   * (`startSec + durSec <= playheadSec + 0.03`), freeing workers for upcoming notes.
-   */
   public cancelStaleJobs(playheadSec: number): number {
     if (this.queue.length === 0) return 0;
     let cancelledCount = 0;
@@ -161,19 +145,8 @@ export class VoiceBakePool {
       const q = this.queue[i];
       const startSec = q.item.startSec ?? 0;
       const durSec = q.item.durSec ?? 0.25;
-      // Drop queued jobs whose entire duration plus release tail is already completely behind the playhead
       if (startSec + durSec + 0.4 <= playheadSec) {
         cancelledCount++;
-        playbackDiag.recordWorkerEvent({
-          jobId: q.jobId,
-          event: 'cancel_stale',
-          trackId: q.item.event?.trackId || 'synth',
-          patch: q.item.patch || 'synth',
-          noteStartSec: startSec,
-          durSec,
-          activeWorkers: this.activeByJobId.size,
-          queuedJobs: this.queue.length - cancelledCount,
-        });
         q.reject(new Error('Voice bake stale'));
       } else {
         keep.push(q);
@@ -183,10 +156,6 @@ export class VoiceBakePool {
     return cancelledCount;
   }
 
-  /**
-   * Promotes a queued job with matching voiceSeed to urgent priority and immediately
-   * dispatches it to any available worker.
-   */
   public promoteUrgentBySeed(voiceSeed: number): boolean {
     const job = this.queue.find((q) => q.voiceSeed === voiceSeed);
     if (!job) return false;
@@ -196,11 +165,6 @@ export class VoiceBakePool {
     return true;
   }
 
-  /**
-   * If the main thread decides to synchronously render an imminent voice because its
-   * start time has arrived while it was still sitting in `this.queue`, remove it from
-   * `this.queue` so a worker doesn't waste time re-rendering it.
-   */
   public cancelQueuedBySeed(voiceSeed: number): boolean {
     const idx = this.queue.findIndex((q) => q.voiceSeed === voiceSeed);
     if (idx < 0) return false;
@@ -209,10 +173,6 @@ export class VoiceBakePool {
     return true;
   }
 
-  /**
-   * Checks whether a specific `voiceSeed` is already actively being rendered by a worker
-   * (as opposed to sitting in the waiting queue).
-   */
   public isActivelyRenderingSeed(voiceSeed: number): boolean {
     for (const active of this.activeByJobId.values()) {
       if (active.voiceSeed === voiceSeed && !active.cancelled) {
@@ -261,10 +221,6 @@ export class VoiceBakePool {
     }
   }
 
-  /**
-   * Cancels all queued jobs for the current playback session immediately (0ms) and marks
-   * in-flight worker jobs as cancelled so pressing Stop -> Play starts with an empty queue.
-   */
   cancelPending(): void {
     while (this.queue.length > 0) {
       const queued = this.queue.shift()!;
@@ -285,15 +241,6 @@ export class VoiceBakePool {
     this.activeByJobId.delete(jobId);
     this.activeByWorker.set(active.worker, null);
 
-    playbackDiag.recordWorkerTimeout(
-      active.item.startSec ?? 0,
-      active.item.event?.measure ?? 1,
-      active.item.event?.beat ?? 1,
-      jobId,
-      active.item.event?.trackId
-    );
-
-    // Terminate and respawn the stalled worker so the pool stays healthy
     this.replaceWorker(active.worker);
 
     if (!active.cancelled) {
@@ -372,24 +319,6 @@ export class VoiceBakePool {
     const roundTripMs = now - active.dispatchedAtMs;
     const queueWaitMs = Math.max(0, active.dispatchedAtMs - active.enqueuedAtMs);
     const bakeMs = typeof workerBakeMs === 'number' ? workerBakeMs : roundTripMs;
-
-    playbackDiag.recordWorkerEvent({
-      jobId,
-      event: 'complete',
-      trackId: active.item.event?.trackId || 'synth',
-      patch: active.item.patch || 'synth',
-      noteStartSec: active.item.startSec ?? 0,
-      durSec: active.item.durSec ?? 0,
-      urgent: active.urgent,
-      queueWaitMs,
-      bakeMs,
-      frames: left ? left.length : 0,
-      pcmPeak: peak,
-      pcmRms: rms,
-      pcmNanCount: nanCount,
-      activeWorkers: this.activeByJobId.size,
-      queuedJobs: this.queue.length,
-    });
 
     if (!active.cancelled) {
       if (error || !left || !right) {

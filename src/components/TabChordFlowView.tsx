@@ -396,10 +396,8 @@ function getInstrumentColor(trackId: string, idx: number = 0): string {
   return TRACK_COLORS[clean] || FALLBACK_COLORS[idx % FALLBACK_COLORS.length];
 }
 
-// Standard 6-string guitar open MIDI pitches (Low E6 to High E1): E2(40), A2(45), D3(50), G3(55), B3(59), E4(64)
 const STANDARD_GUITAR_OPEN_MIDI = [40, 45, 50, 55, 59, 64];
 
-// Tab staff lines top-to-bottom (index 0 = String 1 High E4, index 5 = String 6 Low E2)
 const TAB_STAFF_OPEN_MIDI_TOP_DOWN = [64, 59, 55, 50, 45, 40];
 const TAB_STAFF_STRING_LABELS = ['e', 'B', 'G', 'D', 'A', 'E'];
 
@@ -838,11 +836,6 @@ export function extractCodeChordSlices(
   }));
 }
 
-/**
- * Builds per-instrument, per-voice note trajectory segments (`TrackedVoiceEvent[]`).
- * CRITICAL RULE: Notes stay 100% flat (`targetMidi === startMidi`) unless the note
- * explicitly carries `.detune(...)`, `.glide(...)`, or `.mpe(bend)`.
- */
 export function buildTrueVoiceTrajectories(
   events: any[],
   selectedTrackId: string | null = null
@@ -979,10 +972,6 @@ export function buildTrueVoiceTrajectories(
   return trajectories;
 }
 
-/**
- * Evaluates the MIDI pitch of a `TrackedVoiceEvent` at `wholeTime`.
- * Non-sliding notes return their exact `startMidi` across 100% of their duration.
- */
 export function evaluateTrackedEventMidiAtWhole(
   item: TrackedVoiceEvent,
   wholeTime: number
@@ -1247,7 +1236,6 @@ const TabChordFlowView = React.memo(function TabChordFlowView({
     }
   }, [availableTracks, selectedTrackId]);
 
-  // Desktop trackpad pinch-to-zoom AND mobile two-finger touch pinch-to-zoom
   useEffect(() => {
     const viewport = scrollViewportRef.current;
     if (!viewport) return;
@@ -1328,7 +1316,6 @@ const TabChordFlowView = React.memo(function TabChordFlowView({
     [events, selectedTrackId]
   );
 
-  // Build O(1) measure -> chordSlice map (replaces O(M*S) `.find()` inside ruler loop)
   const measureToChordSlice = useMemo(() => {
     const map = new Map<number, ChordFlowSlice>();
     for (let i = 0; i < chordSlices.length; i++) {
@@ -1341,7 +1328,6 @@ const TabChordFlowView = React.memo(function TabChordFlowView({
     return map;
   }, [chordSlices]);
 
-  // Build per-track sorted IntervalTimeIndex + global IntervalTimeIndex ONCE per `[allTrajectories]`
   const { indexedTracksMap, globalTrajectoryIndex, initialGlobalItems, maxEndWhole } =
     useMemo(() => {
       const grouped = new Map<string, TrackedVoiceEvent[]>();
@@ -1412,11 +1398,8 @@ const TabChordFlowView = React.memo(function TabChordFlowView({
 
   const activeSlice = chordSlices[activeSliceIndex];
 
-  // In vertical iPhone 15 Pro portrait mode, collapse the 228px left blocker card to 0px
-  // (replaced by a sleek full-width top ribbon above each track's 6-string tab highway)
   const headerWidthPx = isIphonePortrait ? 0 : 228;
   const effectiveHitZoneX = isIphonePortrait ? 56 : 0;
-  // Minimum 96px per whole note (24px per quarter beat) so measures and beats never crush into unreadable stacks
   const wholeNoteScale = Math.max(96, Math.round(240 * zoomLevel));
   const isSingleTrackFocus = visibleTracks.length === 1;
   const isSingleOrPairTrack = visibleTracks.length <= 2;
@@ -1436,7 +1419,6 @@ const TabChordFlowView = React.memo(function TabChordFlowView({
     ? effectiveHitZoneX + playheadBus.getSnapshot().wholeNote * wholeNoteScale
     : playheadX;
 
-  // Quantized horizontal viewport frustum culling state (jsdom fallback 1200 / 393)
   const [cullWindow, setCullWindow] = useState<{ scrollLeft: number; viewportW: number }>(() => ({
     scrollLeft: 0,
     viewportW: isIphonePortrait ? 393 : JSDOM_FALLBACK_VIEWPORT_W,
@@ -1535,7 +1517,6 @@ const TabChordFlowView = React.memo(function TabChordFlowView({
     }
   }, [maxEndWhole, visibleTracks.length, isIphonePortrait, headerWidthPx, commitViewportMetrics]);
 
-  // Prop-driven auto-scroll fallback when `playheadBus` is omitted
   useEffect(() => {
     if (playheadBus) return;
     const el = scrollViewportRef.current;
@@ -1560,7 +1541,6 @@ const TabChordFlowView = React.memo(function TabChordFlowView({
     }
   }, [playheadBus, playheadX, isPlaying, playheadBeat, isIphonePortrait, headerWidthPx, commitViewportMetrics]);
 
-  // Imperative DOM refs per track for 60-240 Hz PlayheadBus cursor & clipPath rect updates
   const trackDomRefs = useRef<
     Map<string, { playheadGroup: SVGGElement | null; clipRect: SVGRectElement | null }>
   >(new Map());
@@ -1649,7 +1629,6 @@ const TabChordFlowView = React.memo(function TabChordFlowView({
         }
       }
 
-      // Gate React chord/fretboard/orb updates via FNV-1a signature of active items + measure + glide step
       const buf = activeGlobalBufRef.current;
       const count = globalTrajectoryIndexRef.current.queryPointInto(
         snap.wholeNote,
@@ -1685,8 +1664,6 @@ const TabChordFlowView = React.memo(function TabChordFlowView({
     return active.length > 0 ? active : initialGlobalItems;
   }, [globalTrajectoryIndex, initialGlobalItems, currentWhole]);
 
-  // Use each active note's written `startMidi` for harmonic chord detection so mid-glide
-  // passing frequencies never produce false chord symbols like Emaj7 at M8:4
   const livePlayheadMidis = useMemo(() => {
     const pitched = activeGlobalItems.filter((item) => item.trackId !== 'drums');
     const source = pitched.length > 0 ? pitched : activeGlobalItems;
@@ -1714,7 +1691,6 @@ const TabChordFlowView = React.memo(function TabChordFlowView({
     [livePlayheadMidis, preferFlats, activeSlice]
   );
 
-  // Unified horizontal frustum window & strict two-pass global 380-note cap across all visible tracks
   const {
     cullMinX,
     cullMaxX,
@@ -1746,7 +1722,6 @@ const TabChordFlowView = React.memo(function TabChordFlowView({
       beats.push(b);
     }
 
-    // Step 1: Frustum-query each visible track via its O(log N + K) IntervalTimeIndex
     const rawPerTrack = new Map<string, TrackedVoiceEvent[]>();
     let totalRaw = 0;
     const nonEmptyTrackIds: string[] = [];
@@ -1762,7 +1737,6 @@ const TabChordFlowView = React.memo(function TabChordFlowView({
       }
     }
 
-    // Step 2: Strict global 380-note cap (two-pass allocator guaranteeing sum <= 380 < 400)
     const quotas = new Map<string, number>();
     if (totalRaw <= MAX_MOUNTED_TAB_NOTES) {
       for (const [tId, arr] of rawPerTrack.entries()) {
@@ -1772,7 +1746,6 @@ const TabChordFlowView = React.memo(function TabChordFlowView({
       let remaining = MAX_MOUNTED_TAB_NOTES;
       const baseEach = nonEmptyTrackIds.length <= MAX_MOUNTED_TAB_NOTES ? 1 : 0;
 
-      // Pass 1: base allocation of 1 note per non-empty track (up to remaining)
       for (let i = 0; i < nonEmptyTrackIds.length; i++) {
         const tId = nonEmptyTrackIds[i];
         const alloc = Math.min(baseEach, remaining);
@@ -1780,7 +1753,6 @@ const TabChordFlowView = React.memo(function TabChordFlowView({
         remaining -= alloc;
       }
 
-      // Pass 2: proportional allocation of remaining budget strictly clamped to `remaining`
       let surplusTotal = 0;
       for (let i = 0; i < nonEmptyTrackIds.length; i++) {
         const tId = nonEmptyTrackIds[i];
@@ -1802,7 +1774,6 @@ const TabChordFlowView = React.memo(function TabChordFlowView({
             remaining -= share;
           }
         }
-        // Distribute any rounding remainder 1-by-1 without ever exceeding MAX_MOUNTED_TAB_NOTES
         for (let i = 0; i < nonEmptyTrackIds.length && remaining > 0; i++) {
           const tId = nonEmptyTrackIds[i];
           const arrLen = rawPerTrack.get(tId)!.length;
@@ -1815,7 +1786,6 @@ const TabChordFlowView = React.memo(function TabChordFlowView({
       }
     }
 
-    // Step 3: Lazy SVG path generation ONLY on the <= 380 culled items
     const topPad = 16;
     const bottomPad = 16;
     const usableH = Math.max(44, staffHeightPx - topPad - bottomPad);
@@ -1900,7 +1870,6 @@ const TabChordFlowView = React.memo(function TabChordFlowView({
     preferFlats,
   ]);
 
-  // Per-track memoization cache for chord symbol / guitar voicing by sorted MIDI key
   const trackHarmonyCacheRef = useRef<
     Map<string, { symbol: ChordSymbolInfo | null; guitar: GuitarVoicingDiagram }>
   >(new Map());
@@ -2493,7 +2462,6 @@ const TabChordFlowView = React.memo(function TabChordFlowView({
                 } border-b border-amber-100/20 relative bg-black/10 hover:bg-black/20 transition-colors overflow-hidden`}
               >
                 {isIphonePortrait ? (
-                  /* Full-Width Compact Top Track Ribbon in Vertical iPhone 15 Pro Mode (Locked 32px Single-Line Height!) */
                   <div
                     data-testid={`portrait-track-header-${track.id}`}
                     style={{
@@ -2581,7 +2549,6 @@ const TabChordFlowView = React.memo(function TabChordFlowView({
                     </div>
                   </div>
                 ) : (
-                  /* Desktop Opaque Sticky Left Per-Instrument Header + Mini 6-String Fretboard */
                   <div
                     style={{
                       width: `${headerWidthPx}px`,

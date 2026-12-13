@@ -31,7 +31,6 @@ import { renderContinuousVoicePcm } from './synths/renderContinuousVoicePcm';
 import { AbletonAudioFxEngine } from './fx/AbletonAudioFxEngine';
 import { VoiceBakePool } from './VoiceBakePool';
 import { VoicePcmRingBuffer } from './AudioRingBuffer';
-import { playbackDiag } from './PlaybackDiagnostics';
 import { estimateRefreshRateFromDeltas } from '../utils/useDisplayRefreshRate';
 import {
   BOW_CODE,
@@ -97,7 +96,6 @@ import {
 } from './orchestra/SpessaSynthAdapter';
 import { SpessaSynthProcessor, type MIDIController } from 'spessasynth_core';
 
-/** Replaced at Vite dev/build time with the IIFE-bundled TenutoProcessor.ts worklet source. */
 const TENUTO_WORKLET_BUNDLE_CODE: string = '__TENUTO_WORKLET_BUNDLE_PLACEHOLDER__';
 
 export interface ChunkedExportOptions {
@@ -125,9 +123,6 @@ export interface ChunkedWavResult {
   peakWorkingRamBytes: number;
 }
 
-/**
- * Lightweight 30-line internal interval index for O(log E + K) meter scans (zero W4.5 imports).
- */
 interface InternalEventTimeIndex {
   events: AtomicEvent[];
   starts: Float64Array;
@@ -189,10 +184,6 @@ function queryInternalEventTimeIndex(
   }
 }
 
-/**
- * Stateful streaming Concertgebouw diffuser for non-orchestral stems:
- * replaces the legacy 849 MiB `dryL/dryR` copy with a 16 KiB (2048-frame) stereo circular ER ring.
- */
 class LegacyHallDiffuserState {
   private readonly combLensL: number[];
   private readonly combLensR: number[];
@@ -500,7 +491,6 @@ export class StudioAudioEngine {
   private isMetronomeEnabled: boolean = false;
   private countInBars: number = 0;
   private trackSends: Map<string, Map<string, { level: number; mode: SendTapMode }>> = new Map();
-  /** Off-main-thread synth renderer. `undefined` = not created yet, `null` = unavailable (falls back to main thread). */
   private bakePool: VoiceBakePool | null | undefined = undefined;
   private pendingBakes: Set<ScheduledNoteEvent> = new Set();
   private pendingBakeKeys: Map<string, Promise<void>> = new Map();
@@ -511,7 +501,6 @@ export class StudioAudioEngine {
   private static readonly EXPLICIT_SYNTH_PATCH_RE =
     /(supersaw|hyper_saw|reese|sub_bass|808|acid|303|wavetable|serum|vital|fm_bell|dx7|pluck_synth|arp_synth|lead_synth|pad_synth|noise_riser|analog_lead|poly_synth|operator|drift|meld|granulator|simpler)/i;
 
-  // v5.7.2 Three-Tier Orchestral Engine & Performance Subsystems
   private orchestralTier: OrchestralTier = 'auto';
   private seatingPreset: SeatingPreset = 'american';
   private opfsSampleCache: OpfsSampleCache | null = null;
@@ -532,6 +521,8 @@ export class StudioAudioEngine {
   private spessaLiveTrackChannels: Map<string, number> = new Map();
   private spessaLiveTimers: Set<ReturnType<typeof setTimeout>> = new Set();
   private spessaActiveNoteCounts: Map<string, number> = new Map();
+  private spessaChannelNoteGen: Map<number, number> = new Map();
+  private spessaChannelLastStartMs: Map<number, number> = new Map();
   private static orchestralWorkletContexts = new WeakSet<BaseAudioContext>();
   private static orchestralWorkletBlobUrl: string | null = null;
   private readonly workletCmdScratch = new Float64Array(ORCHESTRA_CMD_STRIDE);
@@ -571,10 +562,6 @@ export class StudioAudioEngine {
     return this.masterVolumeScalar;
   }
 
-  /**
-   * Lightweight high-frequency playhead subscription decoupled from React root state.
-   * Coexists cleanly with legacy `this.onProgress`.
-   */
   public subscribePlayhead(listener: PlayheadTickListener): () => void {
     this.playheadListeners.add(listener);
     return () => {
@@ -753,6 +740,8 @@ export class StudioAudioEngine {
     }
     this.spessaLiveTimers.clear();
     this.spessaActiveNoteCounts.clear();
+    this.spessaChannelNoteGen.clear();
+    this.spessaChannelLastStartMs.clear();
   }
 
   public clearUserSoundFont(): void {
@@ -883,7 +872,12 @@ export class StudioAudioEngine {
       return false;
     }
     try {
-      if (!this.spessaOutputBus || this.spessaLiveAttachedCtx !== ctx) {
+      const needsAttach =
+        !this.spessaOutputBus ||
+        this.spessaLiveAttachedCtx !== ctx ||
+        this.spessaAdapter.getMode() !== 'worklet' ||
+        !this.spessaAdapter.isLiveBankReady();
+      if (needsAttach) {
         try {
           this.spessaOutputBus?.disconnect();
         } catch {
@@ -893,12 +887,18 @@ export class StudioAudioEngine {
         this.spessaOutputBus.gain.value = 1.0;
         this.connectOrchestralBusToMasterAndHall(this.spessaOutputBus);
         const mode = await this.spessaAdapter.attachAudioContext(ctx, this.spessaOutputBus);
-        this.spessaLiveAttachedCtx = ctx;
-        return mode === 'worklet';
+        if (mode === 'worklet' && this.spessaAdapter.isLiveBankReady()) {
+          this.spessaLiveAttachedCtx = ctx;
+          return true;
+        }
+        this.spessaLiveAttachedCtx = null;
+        return false;
       }
       this.connectOrchestralBusToMasterAndHall(this.spessaOutputBus);
-      return this.spessaAdapter.getMode() === 'worklet';
-    } catch {
+      return this.spessaAdapter.isLiveBankReady();
+    } catch (err) {
+      console.warn('[Tenuto Audio] ensureSpessaLiveAttached failed:', err);
+      this.spessaLiveAttachedCtx = null;
       return false;
     }
   }
@@ -999,7 +999,6 @@ export class StudioAudioEngine {
       if (sessionId !== undefined && (!this.isPlaying || this.playbackSessionId !== sessionId)) {
         return;
       }
-      // Deterministic index alignment between main-thread orchestralCore and AudioWorklet
       this.orchestralCore.getOrRegisterInstrumentIndex(instId);
       let sent = this.workletHydratedInstruments.get(instId);
       const missing: number[] = [];
@@ -1022,7 +1021,6 @@ export class StudioAudioEngine {
         this.workletHydratedRegions.set(instId, sentRegions);
       }
 
-      // Pre-synthesize Int16 zones on main thread per-instrument & transfer via Transferable [B3]
       const prepared = prepareBuiltinInstrumentZonesForWorklet(instId, sr, missing, sentRegions);
       if (isFirstForInst || prepared.zones.length > 0) {
         const node = this.orchestralWorkletNode;
@@ -1056,7 +1054,6 @@ export class StudioAudioEngine {
           this.workletZoneAckResolvers.delete(reqId);
           done?.();
         }
-        // Cooperative yield between instruments so main thread stays responsive during cold hydration [B3]
         await yieldCooperative();
       }
     }
@@ -1072,7 +1069,6 @@ export class StudioAudioEngine {
       this.orchestralWorkletNode &&
       this.orchestralWorkletCtx === ctx
     ) {
-      // Ensure orchestralOutputBus is connected to current masterGain + native hall send on Play #2+ [Repro P0-3]
       this.connectOrchestralBusToMasterAndHall(this.orchestralOutputBus);
       return true;
     }
@@ -1083,7 +1079,6 @@ export class StudioAudioEngine {
     if (!worklet || typeof worklet.addModule !== 'function' || typeof AudioWorkletNode === 'undefined') {
       return false;
     }
-    // Safe fallback when placeholder is unreplaced (e.g. Vitest or raw TS import)
     if (
       !TENUTO_WORKLET_BUNDLE_CODE ||
       TENUTO_WORKLET_BUNDLE_CODE.includes('__TENUTO_WORKLET_BUNDLE_PLACEHOLDER__')
@@ -1163,7 +1158,6 @@ export class StudioAudioEngine {
         resolve();
       }
       this.workletZoneAckResolvers.clear();
-      // Reset main-thread orchestralCore so instrument indices match fresh worklet 1-to-1
       this.orchestralCore = new OrchestralEngineCore({
         sampleRate: ctx.sampleRate || 48000,
         maxVoices: detectDefaultMaxVoices(),
@@ -1180,15 +1174,15 @@ export class StudioAudioEngine {
 
   private static isNonHallAbletonFx(fxType: string): boolean {
     const t = fxType.toLowerCase();
-    return t !== 'concert_hall' && t !== 'signalsmith_reverb';
+    return (
+      t !== 'concert_hall' &&
+      t !== 'concert_hall_stage' &&
+      t !== 'signalsmith_reverb' &&
+      t !== 'true_stereo_hall_reverb' &&
+      t !== 'bricasti_m7'
+    );
   }
 
-  /**
-   * Shared B7 FX/Return parity guard used identically by RT (`triggerRealtimeVoice`)
-   * and Offline (`renderScoreInChunks`): returns true when a `style=standard` track/event
-   * carries ANY non-hall Ableton FX (all 17 effects incl. vocoder/reverb/roar/ott/delay)
-   * or sends to ANY custom `return` bus carrying non-hall FX.
-   */
   private static shouldBypassOrchestraCoreForTrack(
     trackDef: TrackDefinition | undefined,
     ev: AtomicEvent | undefined,
@@ -1230,8 +1224,6 @@ export class StudioAudioEngine {
     ) {
       return 'sampler_granulator';
     }
-    // ORCHESTRAL PRECEDENCE — Checked BEFORE ContinuousSynthEngine physics heuristics
-    // so orchestral `.flutter`, `.harmonics`, `.trem`, or `.preSwell` NEVER hijack into supersaw!
     const isExplicitSynthPatch = StudioAudioEngine.EXPLICIT_SYNTH_PATCH_RE.test(patch || '');
     const isExplicitOrchestralTier = Boolean(def?.soundfontTier && def.soundfontTier !== 'auto');
     const isOrchestralTrack =
@@ -1270,11 +1262,6 @@ export class StudioAudioEngine {
     return this.ctx;
   }
 
-  /**
-   * Synchronously creates and unlocks the WebAudio `AudioContext` inside the immediate
-   * DOM click/keydown user-gesture stack frame before any `await` boundary can expire
-   * Chrome/Safari/Electron user-activation permissions.
-   */
   public unlockAudioContext(): AudioContext | null {
     try {
       const ctx = this.ensureContext();
@@ -1297,15 +1284,6 @@ export class StudioAudioEngine {
     }
   }
 
-  /**
-   * Builds a strictly feed-forward master bus DAG:
-   *   Voices -> dryBus  ----(dry)----> masterGain -> compressor -> destination
-   *                \---(send)---> reverbSendBus -> reverbNode -> reverbWetGain -^
-   *   Drums  -> drumBus ---(dry)----> masterGain
-   *                \---(room)---> reverbSendBus
-   * Because masterGain and reverbWetGain NEVER connect back to dryBus or drumBus,
-   * positive feedback loops are structurally impossible.
-   */
   private rebuildMasterChain(ctx: AudioContext): void {
     try {
       this.dryBus?.disconnect();
@@ -1364,7 +1342,6 @@ export class StudioAudioEngine {
     this.drumBus.gain.value = 1.0;
     this.drumBus.connect(this.masterGain);
 
-    // Attach lightweight real-time AnalyserNode taps so F12 logs show live hardware dBFS/Peak/RMS
     if (typeof (ctx as unknown as { createAnalyser?: unknown }).createAnalyser === 'function') {
       try {
         this.masterAnalyser = ctx.createAnalyser();
@@ -1411,7 +1388,6 @@ export class StudioAudioEngine {
       this.reverbWetGain = null;
     }
 
-    // Reconnect persistent orchestral & SpessaSynth worklet output buses to master + native hall send
     if (this.orchestralOutputBus && this.orchestralWorkletCtx === ctx) {
       this.connectOrchestralBusToMasterAndHall(this.orchestralOutputBus);
     }
@@ -1457,55 +1433,6 @@ export class StudioAudioEngine {
     }
   }
 
-  private sampleHardwareSignalTelemetry(
-    nowCtxSec: number,
-    playheadSec: number,
-    measure: number,
-    beat: number
-  ): void {
-    if (!this.masterAnalyser) return;
-    const master = this.readAnalyserStats(this.masterAnalyser);
-    const dry = this.readAnalyserStats(this.dryAnalyser);
-    const drum = this.readAnalyserStats(this.drumAnalyser);
-    const compRed =
-      this.compressorNode && typeof this.compressorNode.reduction === 'number'
-        ? this.compressorNode.reduction
-        : 0;
-
-    // Count how many scheduled voices are actively sounding right now (startTime <= nowCtxSec <= endTime - 0.15)
-    let audibleVoices = 0;
-    for (const meta of this.activeVoiceMeta.values()) {
-      if (meta.startTime <= nowCtxSec + 0.01 && meta.endTime - 0.25 >= nowCtxSec) {
-        audibleVoices++;
-      }
-    }
-
-    const masterDb =
-      master.peak <= 0.000001 ? -120 : Math.round(20 * Math.log10(master.peak) * 10) / 10;
-
-    playbackDiag.recordSignalSample({
-      playheadSec,
-      measure,
-      beat,
-      masterPeak: master.peak,
-      masterRms: master.rms,
-      masterDb,
-      dryPeak: dry.peak,
-      dryRms: dry.rms,
-      drumPeak: drum.peak,
-      compReductionDb: compRed,
-      nanSamples: master.nanCount + dry.nanCount + drum.nanCount,
-      activeVoices: this.activeVoices.size,
-      audibleVoices,
-    });
-  }
-
-  /**
-   * Generates a warm, wood-paneled Concertgebouw Hall stereo impulse response:
-   * - Discrete lateral early reflections at 19ms, 34ms, 53ms, and 79ms
-   * - Exponentially damped 2.1s diffuse tail filtered through a warm 2.4kHz low-pass filter
-   *   so strings, brass, and woodwinds blend into a lush acoustic room with zero metallic fizz.
-   */
   private createImpulseReverb(ctx: BaseAudioContext, seconds: number = 2.1, decay: number = 3.4): ConvolverNode {
     const convolver = ctx.createConvolver();
     const rate = ctx.sampleRate || 44100;
@@ -1528,7 +1455,6 @@ export class StudioAudioEngine {
       for (let i = preDelaySamples; i < length; i++) {
         const progress = (i - preDelaySamples) / Math.max(1, length - preDelaySamples);
         const rawNoise = Math.random() * 2 - 1;
-        // Progressive air-absorption low-pass filter: darker as tail decays
         const cutoffAlpha = Math.max(0.06, 0.28 * (1 - 0.65 * progress));
         lp1 += cutoffAlpha * (rawNoise - lp1);
         lp2 += cutoffAlpha * (lp1 - lp2);
@@ -1614,13 +1540,6 @@ export class StudioAudioEngine {
     return this.sidechainTapMode;
   }
 
-  /**
-   * Computes the sidechain ducking gain scalar (in [0.22, 1.0]) at `noteStartSec`
-   * when a sidechain trigger transient fires near `noteStartSec`:
-   * - `'pre_fx'`: Fixed raw trigger velocity (ignores source track fader and mute)
-   * - `'post_fx'`: Scaled by source event velocity & FX drive (ignores source track fader)
-   * - `'post_mixer'`: Scaled by source track fader volume (and disabled if source track is muted)
-   */
   public computeSidechainDuckScalar(
     noteStartSec: number,
     triggerEvents: Array<{
@@ -1660,7 +1579,6 @@ export class StudioAudioEngine {
 
           let envelope = 0;
           if (dt < 0) {
-            // 2ms linear lookahead pre-transient ramp [-2ms, 0ms]
             envelope = Math.max(0, Math.min(1, (dt + 0.002) / 0.002));
           } else if (dt <= 0.004) {
             envelope = 1.0;
@@ -1669,7 +1587,6 @@ export class StudioAudioEngine {
               0,
               Math.min(1, (dt - 0.004) / Math.max(0.005, recoverySec - 0.004))
             );
-            // Smooth S-curve cosine recovery
             envelope = 0.5 * (1 + Math.cos(Math.PI * progress));
           }
 
@@ -1691,7 +1608,6 @@ export class StudioAudioEngine {
           triggerStrength *= Math.max(0, Math.min(1.27, trig.sourceTrackVol / 100));
         }
 
-        // Fast attack (0..15ms) and exponential release (15..240ms)
         const envelope = dt <= 0.015 ? 1.0 : Math.exp(-(dt - 0.015) / 0.11);
         const depth = 0.68 * triggerStrength * envelope;
         if (depth > maxDuckDepth) {
@@ -1725,10 +1641,6 @@ export class StudioAudioEngine {
     return this.trackSends.get(trackId)?.get(returnBusId);
   }
 
-  /**
-   * Computes deterministic Peak and RMS meter levels (in dBFS, -60 to +6 dB) and normalized
-   * meter fill (0..1) for each track at `currentQuarterBeat`.
-   */
   public getTrackMeterLevels(
     score: CompiledScore | null,
     currentQuarterBeat: number = 0
@@ -1741,7 +1653,6 @@ export class StudioAudioEngine {
 
     const currentWhole = Math.max(0, currentQuarterBeat / 4);
 
-    // O(log E + K) cached interval index query instead of full O(E) scan per frame
     let timeIndex = this.meterIndexCache.get(score.events);
     if (!timeIndex) {
       timeIndex = buildInternalEventTimeIndex(score.events);
@@ -1779,7 +1690,6 @@ export class StudioAudioEngine {
       const activeEnergy = activeEnergyByTrack.get(def.id) || 0;
 
       if (!this.isPlaying && activeEnergy === 0) {
-        // Static preview level based on track fader volume when idle
         const idleNorm = Math.max(0, Math.min(1, (volMidi / 127) * 0.65));
         const idleDb = idleNorm > 0.01 ? Math.max(-48, Math.round(20 * Math.log10(idleNorm))) : -60;
         levels[def.id] = {
@@ -1932,9 +1842,6 @@ export class StudioAudioEngine {
     };
   }
 
-  /**
-   * Starts or seeks playback from a specific 1-based `measureNumber` (and optionally stops at `endMeasure`).
-   */
   public async seekToMeasure(
     score: CompiledScore,
     measureNumber: number,
@@ -2032,10 +1939,6 @@ export class StudioAudioEngine {
     return elapsedSec;
   }
 
-  /**
-   * Piecewise inverse of `wholeNoteToSeconds`: converts elapsed playback time (`elapsedSec`)
-   * back into exact whole-note score position across any number of `meta @{ tempo: ... }` or `rubato` ramps.
-   */
   public secondsToWholeNote(
     elapsedSec: number,
     baseTempo: number,
@@ -2105,9 +2008,6 @@ export class StudioAudioEngine {
     return cursorWhole + remainingSec / finalSecPerWhole;
   }
 
-  /**
-   * Returns the active tempo (BPM) at a given whole-note position in the score.
-   */
   public getTempoAtWholeNote(
     wholeNote: number,
     baseTempo: number,
@@ -2187,10 +2087,6 @@ export class StudioAudioEngine {
     };
   }
 
-  /**
-   * Evaluates a note's MPE (MIDI Polyphonic Expression) `bend` (semitones), `slide` (0..127),
-   * and `pressure` (0..127) breakpoint arrays at normalized note progress `u` in `[0, 1]`.
-   */
   public static evaluateMpeAtNormalizedTime(
     mpe: { bend?: number[]; slide?: number[]; pressure?: number[] } | undefined,
     u: number
@@ -2462,7 +2358,6 @@ export class StudioAudioEngine {
         /lead|chord|color/i.test(trackId);
       let rawDuckScalar = 1.0;
       if (!isSidechainSource && sidechainTriggers.length > 0) {
-        // O(log T) binary search window passed to locked computeSidechainDuckScalar (bit-identical)
         triggerWindowScratch.length = 0;
         const minTrigSec = rawStartSec - 0.25;
         const maxTrigSec = rawStartSec + 0.02;
@@ -2491,8 +2386,6 @@ export class StudioAudioEngine {
         }
       }
       const noteSpanSec = Math.max(0.05, rawEndSec - rawStartSec);
-      // Short notes (<= 0.6s) take the full transient duckScalar; long sustained half/whole notes (> 0.6s)
-      // amortize static attenuation so a Beat 1 kick never crushes a 2.5-second hold by 50%.
       const duckScalar =
         noteSpanSec > 0.6 && activeSidechainMode !== 'ghost_vca'
           ? 1.0 - (1.0 - rawDuckScalar) * Math.min(0.28, 0.2 / noteSpanSec)
@@ -2527,7 +2420,9 @@ export class StudioAudioEngine {
         enginePath === 'orchestra' &&
         StudioAudioEngine.shouldBypassOrchestraCoreForTrack(def, ev, returnDefsById);
       if (enginePath === 'continuous_synth') hasContSynth = true;
-      if (enginePath === 'orchestra' && !bypassOrchestraCore) hasOrchestra = true;
+      if (enginePath === 'orchestra' || (enginePath === 'drum' && sfInstrument === 'timpani')) {
+        hasOrchestra = true;
+      }
       const isContSynthVoice = enginePath === 'continuous_synth';
       if (ev.physics?.pizz || ev.physics?.bowTechnique === 'pizz') {
         durSec = Math.min(0.16, Math.max(0.045, durSec * 0.35));
@@ -2549,7 +2444,6 @@ export class StudioAudioEngine {
         durSec = durSec * 1.65;
       }
 
-      // Map MIDI velocity (0..127) onto studio dynamic curve, preserving exact 0.0 for .niente
       const isNiente = Boolean(ev.physics?.niente);
       const minAmp = isNiente ? 0.0 : 0.05;
       const velToAudibleCurve = (v: number) =>
@@ -2616,7 +2510,6 @@ export class StudioAudioEngine {
         }
       }
 
-      // Decoupled 4-axis orchestral controls: D(t), E(t), V, Vib(t)
       const curveType: DynamicCurveType =
         ev.physics?.dynamicCurve ??
         (ev.physics?.fp
@@ -2838,8 +2731,6 @@ export class StudioAudioEngine {
     this.timelineHasContinuousSynth = hasContSynth;
     this.timelineHasOrchestralTracks = hasOrchestra;
 
-    // 1. Sort by trackId then startSec and coalesce simultaneous ContinuousSynthEngine chord notes FIRST
-    // so humanizeTimelinePhrasing never mutates earlier chord members' durations before coalescing.
     list.sort((a, b) => {
       if (a.event.trackId !== b.event.trackId) {
         return (a.event.trackId || '').localeCompare(b.event.trackId || '');
@@ -2886,7 +2777,6 @@ export class StudioAudioEngine {
       coalescedList.push(curr);
     }
 
-    // 2. Apply phrase legatos and dynamic arches, plus 5-pass PerformanceArticulationEngine planning for orchestra
     this.humanizeTimelinePhrasing(coalescedList);
 
     if (hasOrchestra) {
@@ -3020,12 +2910,6 @@ export class StudioAudioEngine {
     return buf;
   }
 
-  /**
-   * Rolling Lookahead JIT Prebaker backed by `VoicePcmRingBuffer`:
-   * Pre-renders ContinuousSynthEngine voices within `[fromSec, toSec]` (capped at `maxVoicesToBake`
-   * and `timeBudgetMs`) and evicts finished `prebakedBuffer` instances behind the playhead
-   * so pressing Play starts immediately and RAM stays strictly bounded across 60+ measure scores.
-   */
   public prebakeContinuousSynthTimeline(
     ctx: BaseAudioContext,
     timeline: ScheduledNoteEvent[],
@@ -3128,11 +3012,6 @@ export class StudioAudioEngine {
     return ContinuousSynthEngine.isContinuousSynthPatch(item.patch, item.style, item.event.physics);
   }
 
-  /**
-   * Queues upcoming synth voices in `[fromSec, toSec]` for rendering on the worker pool into
-   * `voiceRingBuffer`. First purges any stale queued jobs behind `fromSec` so workers NEVER
-   * waste time baking notes that the playhead has already passed.
-   */
   private requestWorkerBakes(
     ctx: AudioContext,
     timeline: ScheduledNoteEvent[],
@@ -3264,7 +3143,6 @@ export class StudioAudioEngine {
         }
         finish();
       },
-      // On worker failure or stale cancellation, clean up pending state cleanly.
       () => finish()
     );
     promiseRef = promise;
@@ -3272,11 +3150,6 @@ export class StudioAudioEngine {
     return promise;
   }
 
-  /**
-   * Plays a voice whose worker bake finished after its scheduled start.
-   * For short sequencer/arp notes (`durSec <= 0.35s`) that finished within 320ms of `absStart`,
-   * plays the full note from `offset = 0` at `now + 0.004` rather than silently dropping it!
-   */
   private triggerDeferredVoice(item: ScheduledNoteEvent): void {
     if (!this.isPlaying || !this.ctx) return;
     const ctx = this.ctx;
@@ -3285,61 +3158,18 @@ export class StudioAudioEngine {
     const absStart = this.startContextTime + item.startSec;
     const rawLateSec = Math.max(0, now + 0.005 - absStart);
 
-    // Only drop if the note is genuinely ancient (> 400ms past the end of the note)
     if (rawLateSec >= item.durSec + 0.4) {
-      playbackDiag.recordVoiceEvent({
-        playheadSec,
-        measure: (item.event as any).measure || 1,
-        beat: (item.event as any).beat || 1,
-        trackId: item.event.trackId || 'synth',
-        style: item.style,
-        patch: item.patch,
-        startSec: item.startSec,
-        durSec: item.durSec,
-        offsetSec: rawLateSec,
-        freqHz: item.freq,
-        amp: item.amp,
-        chordVoices: item.chordVoices ? item.chordVoices.length : 1,
-        path: 'deferred_drop',
-        pcmPeak: item.pcmStats?.peak,
-        pcmRms: item.pcmStats?.rms,
-        pcmNanCount: item.pcmStats?.nanCount,
-        activeVoices: this.activeVoices.size,
-        note: `late=${(rawLateSec * 1000).toFixed(0)}ms`,
-      });
       return;
     }
 
-    // For short notes (< 0.4s) that arrived slightly late, start from offset 0 so the transient is heard
     const joinOffset =
       item.durSec <= 0.4
         ? 0
         : Math.min(rawLateSec, Math.max(0, item.durSec - 0.08));
 
-    playbackDiag.recordVoiceEvent({
-      playheadSec,
-      measure: (item.event as any).measure || 1,
-      beat: (item.event as any).beat || 1,
-      trackId: item.event.trackId || 'synth',
-      style: item.style,
-      patch: item.patch,
-      startSec: item.startSec,
-      durSec: item.durSec,
-      offsetSec: joinOffset,
-      freqHz: item.freq,
-      amp: item.amp,
-      chordVoices: item.chordVoices ? item.chordVoices.length : 1,
-      path: 'deferred_join',
-      pcmPeak: item.pcmStats?.peak,
-      pcmRms: item.pcmStats?.rms,
-      pcmNanCount: item.pcmStats?.nanCount,
-      activeVoices: this.activeVoices.size,
-      note: `late=${(rawLateSec * 1000).toFixed(0)}ms`,
-    });
     this.triggerRealtimeVoice(ctx, item, Math.max(absStart, now + 0.005), joinOffset, true);
   }
 
-  /** Drops voices whose scheduled end has passed but whose cleanup never removed them. */
   private pruneFinishedVoices(now: number): void {
     for (const [voice, meta] of this.activeVoiceMeta) {
       if (meta.endTime < now - 0.1) {
@@ -3365,11 +3195,6 @@ export class StudioAudioEngine {
     this.prebakeContinuousSynthTimeline(ctx, timeline, tempoBpm, fromSec, upToSec, maxItems);
   }
 
-  /**
-   * Detects connected melodic phrases per track so consecutive notes overlap smoothly
-   * by 65ms, enter inside the sustained body of the recording (`isPhraseContinuation`),
-   * and apply natural human phrase-arch breathing when no explicit swell is written.
-   */
   private humanizeTimelinePhrasing(list: ScheduledNoteEvent[]): void {
     const byTrack = new Map<string, ScheduledNoteEvent[]>();
     for (const item of list) {
@@ -3407,12 +3232,10 @@ export class StudioAudioEngine {
             prev.durSec = Math.max(prev.durSec, curr.startSec - prev.startSec + 0.085);
           }
         } else if (gap > 0.08 && gap <= 1.2 && !prevStacc && !prevIsContSynth && !prevIsOrchestra) {
-          // Bridge up to 50% of short rests/breaths so notes taper smoothly rather than slamming shut
           prev.durSec += Math.min(gap * 0.5, 0.38);
         }
       }
 
-      // Phrase Arch Shaping: gently arch dynamics (+8% mid-phrase, -6% cadence) on connected phrases of 3+ notes
       let phraseStart = 0;
       while (phraseStart < notes.length) {
         let phraseEnd = phraseStart;
@@ -3471,7 +3294,6 @@ export class StudioAudioEngine {
       };
     }
 
-    // 1. Bowed Strings (Violin, Viola, Cello, Contrabass, String Ensembles)
     if (
       inst.includes('violin') ||
       inst.includes('viola') ||
@@ -3482,14 +3304,12 @@ export class StudioAudioEngine {
       return {
         attackSec: isSlurred ? 0.085 : isStacc ? 0.022 : isMarc ? 0.028 : 0.055,
         releaseSec: isStacc ? 0.26 : 0.78,
-        // Skip 95ms-125ms past the recorded bow-scrape transient on connected/legato string notes
         sampleOffsetSec: isSlurred ? 0.105 + rrOffset : isStacc || isMarc ? 0.006 : 0.024 + rrOffset * 0.5,
         sustainRatio: 0.98,
         filterCutoffHz: applyCutOverride(Math.round(4400 * velScale)),
       };
     }
 
-    // 2. Choir & Warm Pads
     if (inst.includes('choir') || inst.includes('voice') || inst.includes('pad')) {
       return {
         attackSec: isSlurred ? 0.095 : 0.068,
@@ -3500,7 +3320,6 @@ export class StudioAudioEngine {
       };
     }
 
-    // 3. Woodwinds (Flute, Piccolo, Oboe, English Horn, Clarinet, Bassoon, Sax)
     if (
       inst.includes('flute') ||
       inst.includes('piccolo') ||
@@ -3519,7 +3338,6 @@ export class StudioAudioEngine {
       };
     }
 
-    // 4. Orchestral Brass (French Horn, Trumpet, Trombone, Tuba, Brass Section)
     if (
       inst.includes('horn') ||
       inst.includes('trumpet') ||
@@ -3537,7 +3355,6 @@ export class StudioAudioEngine {
       };
     }
 
-    // 5. Pianos, Harps, Timpani, Chromatic Percussion & Plucked Instruments
     return {
       attackSec: isSlurred ? 0.022 : 0.012,
       releaseSec: 0.85,
@@ -3556,17 +3373,8 @@ export class StudioAudioEngine {
   ): void {
     if (!this.dryBus || !this.drumBus) return;
     const playheadSec = Math.max(0, ctx.currentTime - this.startContextTime);
-    const evMeasure = (item.event as any).measureNumber || (item.event as any).measure || 1;
-    const evBeat =
-      (item.event as any).beat ||
-      (item.event.startTime
-        ? Number((((item.event.startTime.numerator / item.event.startTime.denominator) % 1) * 4 + 1).toFixed(2))
-        : 1);
     const evTrackId = item.event.trackId || 'pno';
-    const chordVoicesCount = item.chordVoices ? item.chordVoices.length : 1;
 
-    // Soft-steal the voice with the shortest remaining duration when active voices exceed 128
-    // so short 16th-note percussion/ratchet bursts never kill long sustained sub-bass or pad holds.
     if (this.activeVoices.size >= 128) {
       this.pruneFinishedVoices(ctx.currentTime);
     }
@@ -3598,7 +3406,6 @@ export class StudioAudioEngine {
       this.activeVoices.delete(victim);
       this.activeVoiceMeta.delete(victim);
       victim.fadeOutAndStop(ctx.currentTime);
-      playbackDiag.recordVoiceStolen(evTrackId, playheadSec);
     }
 
     const safeStart = this.safeParamTime(ctx, absStartSec) + (absStartSec <= ctx.currentTime + 0.004 ? 0.006 : 0);
@@ -3607,12 +3414,9 @@ export class StudioAudioEngine {
     const isDrumTrack = item.style === 'grid' || Boolean(item.gridKey);
     const targetBus: AudioNode = isDrumTrack ? this.drumBus : this.dryBus;
 
-    // 0. Live Tier 1 SpessaSynth WorkletSynthesizer Dispatch (strict single-engine priority:
-    //    Tier 2 real recorded SFZ > Tier 1 SpessaSynth SF3 > Procedural fallback)
     const hasRealTier2Samples = Boolean(this.orchestralCore?.hasRealRecordedSamples());
     if (
       item.enginePath === 'orchestra' &&
-      !item.bypassOrchestraCore &&
       this.spessaAdapter &&
       this.spessaAdapter.isLiveBankReady() &&
       this.spessaAdapter.getMode() === 'worklet'
@@ -3630,7 +3434,6 @@ export class StudioAudioEngine {
       }
     }
 
-    // 1. Unified Real-Time Orchestral Worklet Dispatch (checked BEFORE ContinuousSynth!) [B4, B7, T5]
     if (
       item.enginePath === 'orchestra' &&
       !item.bypassOrchestraCore &&
@@ -3672,7 +3475,6 @@ export class StudioAudioEngine {
         Boolean(phys?.fp || phys?.dynamicAccent === 'subp')
       );
 
-      // Batch scheduler-tick worklet commands into a single postMessage per tick when no custom vibCurve is attached
       if (this.inSchedulerTickBatch && !artPlan?.vibratoCc21Points) {
         const neededLen = (this.workletBatchCount + 1) * ORCHESTRA_CMD_STRIDE;
         if (neededLen > this.workletBatchBuffer.length) {
@@ -3738,7 +3540,6 @@ export class StudioAudioEngine {
       }
     }
 
-    // Lazily create transient panner ONLY for branches that own its lifecycle (fixes independentDesk2 orphan leak!)
     let voiceOut: AudioNode = targetBus;
     let pannerNode: StereoPannerNode | null = null;
     const ensurePanner = (): { out: AudioNode; panner: StereoPannerNode | null } => {
@@ -3761,22 +3562,6 @@ export class StudioAudioEngine {
 
       if (isHammerBlow) {
         this.scheduleDrumHit(ctx, voiceOut, pannerNode, 'hammer', item.midi, safeStart, item.amp);
-        playbackDiag.recordVoiceEvent({
-          playheadSec,
-          measure: evMeasure,
-          beat: evBeat,
-          trackId: evTrackId,
-          style: item.style,
-          patch: 'hammer',
-          startSec: item.startSec,
-          durSec,
-          offsetSec: inNoteOffsetSec,
-          freqHz: item.freq,
-          amp: item.amp,
-          chordVoices: 1,
-          path: 'drum_synth',
-          activeVoices: this.activeVoices.size,
-        });
         return;
       }
 
@@ -3786,6 +3571,19 @@ export class StudioAudioEngine {
 
       if (isTimpaniStrike) {
         const timpMidi = key === 'ht' ? 52 : key === 'mt' ? 48 : 45;
+        if (
+          this.spessaAdapter &&
+          this.spessaAdapter.isLiveBankReady() &&
+          this.spessaAdapter.getMode() === 'worklet'
+        ) {
+          this.dispatchSpessaLiveNote(
+            ctx,
+            { ...item, midi: timpMidi, sfInstrument: 'timpani', patch: 'timpani' },
+            safeStart,
+            Math.max(0.38, durSec)
+          );
+          return;
+        }
         const timpSample = this.soundfontLoader.getCachedSampleForNote('timpani', timpMidi);
         if (timpSample) {
           this.scheduleSoundfontBufferVoice(
@@ -3805,22 +3603,6 @@ export class StudioAudioEngine {
             item.noteIndexInTrack,
             item.normalizedVelocity
           );
-          playbackDiag.recordVoiceEvent({
-            playheadSec,
-            measure: evMeasure,
-            beat: evBeat,
-            trackId: evTrackId,
-            style: item.style,
-            patch: 'timpani',
-            startSec: item.startSec,
-            durSec,
-            offsetSec: inNoteOffsetSec,
-            freqHz: item.freq,
-            amp: item.amp,
-            chordVoices: 1,
-            path: 'soundfont',
-            activeVoices: this.activeVoices.size,
-          });
           return;
         }
       }
@@ -3839,22 +3621,6 @@ export class StudioAudioEngine {
       if (chokeMapKey && drumCleanup) {
         this.activeChokeGroups.set(chokeMapKey, drumCleanup);
       }
-      playbackDiag.recordVoiceEvent({
-        playheadSec,
-        measure: evMeasure,
-        beat: evBeat,
-        trackId: evTrackId,
-        style: item.style,
-        patch: `drum:${item.gridKey || 'k'}`,
-        startSec: item.startSec,
-        durSec,
-        offsetSec: inNoteOffsetSec,
-        freqHz: item.freq,
-        amp: item.amp,
-        chordVoices: 1,
-        path: 'drum_synth',
-        activeVoices: this.activeVoices.size,
-      });
       return;
     }
 
@@ -3881,22 +3647,6 @@ export class StudioAudioEngine {
       this.activeVoiceMeta.set(cleanup, {
         startTime: safeStart,
         endTime: safeStart + durSec + 0.25,
-      });
-      playbackDiag.recordVoiceEvent({
-        playheadSec,
-        measure: evMeasure,
-        beat: evBeat,
-        trackId: evTrackId,
-        style: item.style,
-        patch: item.patch,
-        startSec: item.startSec,
-        durSec,
-        offsetSec: inNoteOffsetSec,
-        freqHz: item.freq,
-        amp: item.amp,
-        chordVoices: chordVoicesCount,
-        path: 'ableton_synth',
-        activeVoices: this.activeVoices.size,
       });
       return;
     }
@@ -3930,14 +3680,12 @@ export class StudioAudioEngine {
             const pool = this.getBakePool();
 
             if (pool !== null) {
-              // Worker pool is available! Promote to urgent (or dispatch urgently)
               if (this.pendingBakes.has(item)) {
                 pool.promoteUrgentBySeed(voiceSeed);
               } else {
                 this.bakeItemInWorker(ctx, pool, item, tempo, voiceSeed, cacheKey, true);
               }
 
-              // Sound immediate realtime synth voice so playback never has gaps or silences!
               this.scheduleSynthVoice(
                 ctx,
                 voiceOut,
@@ -3954,27 +3702,9 @@ export class StudioAudioEngine {
                 item.cutoffHzOverride
               );
 
-              playbackDiag.recordVoiceEvent({
-                playheadSec,
-                measure: evMeasure,
-                beat: evBeat,
-                trackId: evTrackId,
-                style: item.style,
-                patch: item.patch,
-                startSec: item.startSec,
-                durSec,
-                offsetSec: inNoteOffsetSec,
-                freqHz: item.freq,
-                amp: item.amp,
-                chordVoices: chordVoicesCount,
-                path: 'osc_fallback',
-                activeVoices: this.activeVoices.size,
-                note: 'worker rendering in background; immediate realtime synth fallback sounding',
-              });
               return;
             }
 
-            // Fallback ONLY when Web Workers are completely unavailable (e.g. headless unit tests)
             triggerPath = 'sync_fallback';
             const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
             const { left: chL, right: chR, peak, rms, nanCount } = renderContinuousVoicePcm(
@@ -3989,39 +3719,10 @@ export class StudioAudioEngine {
             item.prebakedBuffer = buf;
             item.pcmStats = { peak, rms, nanCount };
 
-            playbackDiag.recordSyncBake(
-              bakeMs,
-              playheadSec,
-              evMeasure,
-              evBeat,
-              evTrackId,
-              item.patch,
-              item.durSec,
-              peak
-            );
           }
         }
 
         if (!isDeferredJoin) {
-          playbackDiag.recordVoiceEvent({
-            playheadSec,
-            measure: evMeasure,
-            beat: evBeat,
-            trackId: evTrackId,
-            style: item.style,
-            patch: item.patch,
-            startSec: item.startSec,
-            durSec,
-            offsetSec: inNoteOffsetSec,
-            freqHz: item.freq,
-            amp: item.amp,
-            chordVoices: chordVoicesCount,
-            path: triggerPath,
-            pcmPeak: item.pcmStats?.peak,
-            pcmRms: item.pcmStats?.rms,
-            pcmNanCount: item.pcmStats?.nanCount,
-            activeVoices: this.activeVoices.size + 1,
-          });
         }
 
         const src = ctx.createBufferSource();
@@ -4146,22 +3847,6 @@ export class StudioAudioEngine {
         startTime: safeStart,
         endTime: safeStart + durSec + 0.35,
       });
-      playbackDiag.recordVoiceEvent({
-        playheadSec,
-        measure: evMeasure,
-        beat: evBeat,
-        trackId: evTrackId,
-        style: item.style,
-        patch: item.patch,
-        startSec: item.startSec,
-        durSec,
-        offsetSec: inNoteOffsetSec,
-        freqHz: item.freq,
-        amp: item.amp,
-        chordVoices: chordVoicesCount,
-        path: 'wavetable',
-        activeVoices: this.activeVoices.size,
-      });
       return;
     }
 
@@ -4191,22 +3876,6 @@ export class StudioAudioEngine {
       this.activeVoiceMeta.set(cleanup, {
         startTime: safeStart,
         endTime: safeStart + durSec + 0.35,
-      });
-      playbackDiag.recordVoiceEvent({
-        playheadSec,
-        measure: evMeasure,
-        beat: evBeat,
-        trackId: evTrackId,
-        style: item.style,
-        patch: item.patch,
-        startSec: item.startSec,
-        durSec,
-        offsetSec: inNoteOffsetSec,
-        freqHz: item.freq,
-        amp: item.amp,
-        chordVoices: chordVoicesCount,
-        path: 'ableton_synth',
-        activeVoices: this.activeVoices.size,
       });
       return;
     }
@@ -4290,22 +3959,6 @@ export class StudioAudioEngine {
             item.hasNextConnectedNote,
             item.cutoffHzOverride
           );
-          playbackDiag.recordVoiceEvent({
-            playheadSec,
-            measure: evMeasure,
-            beat: evBeat,
-            trackId: evTrackId,
-            style: item.style,
-            patch: item.sfInstrument,
-            startSec: item.startSec,
-            durSec,
-            offsetSec: inNoteOffsetSec,
-            freqHz: item.freq,
-            amp: effAmp,
-            chordVoices: 2,
-            path: 'soundfont',
-            activeVoices: this.activeVoices.size,
-          });
           return;
         }
 
@@ -4329,22 +3982,6 @@ export class StudioAudioEngine {
           item.hasNextConnectedNote,
           item.cutoffHzOverride
         );
-        playbackDiag.recordVoiceEvent({
-          playheadSec,
-          measure: evMeasure,
-          beat: evBeat,
-          trackId: evTrackId,
-          style: item.style,
-          patch: item.sfInstrument,
-          startSec: item.startSec,
-          durSec,
-          offsetSec: inNoteOffsetSec,
-          freqHz: item.freq,
-          amp: effAmp,
-          chordVoices: 1,
-          path: 'soundfont',
-          activeVoices: this.activeVoices.size,
-        });
         return;
       }
     }
@@ -4381,22 +4018,6 @@ export class StudioAudioEngine {
         item.event.physics
       );
     }
-    playbackDiag.recordVoiceEvent({
-      playheadSec,
-      measure: evMeasure,
-      beat: evBeat,
-      trackId: evTrackId,
-      style: item.style,
-      patch: item.patch,
-      startSec: item.startSec,
-      durSec,
-      offsetSec: inNoteOffsetSec,
-      freqHz: item.freq,
-      amp: item.amp,
-      chordVoices: chordVoicesCount,
-      path: 'osc_fallback',
-      activeVoices: this.activeVoices.size,
-    });
   }
 
   private scheduleSoundfontBufferVoice(
@@ -4994,7 +4615,6 @@ export class StudioAudioEngine {
     const key = gridKey.toLowerCase();
     const sr = ctx.sampleRate || 44100;
 
-    // 0. MAHLER WOODEN BOX HAMMER (hammer / ham): Non-metallic deep wooden resonator box thud
     if (key === 'hammer' || key === 'ham') {
       const subOsc = ctx.createOscillator();
       const woodOsc1 = ctx.createOscillator();
@@ -5070,7 +4690,6 @@ export class StudioAudioEngine {
       return;
     }
 
-    // 1. STUDIO KICK DRUM (k / bd / kick / 36): Sub Membrane + Punch Body + Beater Click
     if (key === 'k' || key === 'bd' || key === 'kick' || midi === 36) {
       const subOsc = ctx.createOscillator();
       const bodyOsc = ctx.createOscillator();
@@ -5138,7 +4757,6 @@ export class StudioAudioEngine {
       return;
     }
 
-    // 2. STUDIO HAND CLAP (cp / clap / 39): 4-Burst Human Flam Envelope + Warm 1.35kHz Bandpass
     if (key === 'cp' || key === 'clap' || midi === 39) {
       const dur = 0.24;
       const cacheKey = `clap:${sr}`;
@@ -5148,7 +4766,6 @@ export class StudioAudioEngine {
         buf = ctx.createBuffer(1, len, sr);
         const data = buf.getChannelData(0);
 
-        // 4 staggered micro-clap transients at 0ms, 11ms, 21ms, and 32ms + diffused tail
         for (let i = 0; i < len; i++) {
           const t = i / sr;
           let env = 0;
@@ -5209,7 +4826,6 @@ export class StudioAudioEngine {
       return;
     }
 
-    // 3. ACOUSTIC STUDIO SNARE (s / sd / snare / rim / 37 / 38): Dual Drumhead Modes + Bandpass Snare Wires
     if (key === 's' || key === 'sd' || key === 'snare' || key === 'rim' || midi === 38 || midi === 37) {
       const mode1 = ctx.createOscillator();
       const mode2 = ctx.createOscillator();
@@ -5234,7 +4850,6 @@ export class StudioAudioEngine {
       mode1.stop(startSec + 0.12);
       mode2.stop(startSec + 0.12);
 
-      // Snare wires: bandpass-filtered shell rattle + crisp stick snap
       const dur = 0.21;
       const cacheKey = `snare_wires:${sr}`;
       let buf = this.drumBufferCache.get(cacheKey);
@@ -5303,7 +4918,6 @@ export class StudioAudioEngine {
       return;
     }
 
-    // 4. TUNED ACOUSTIC TOMS (lt / mt / ht / 45 / 47 / 50)
     if (key === 'lt' || key === 'mt' || key === 'ht' || midi === 45 || midi === 47 || midi === 50) {
       const baseTomFreq = key === 'ht' || midi === 50 ? 165 : key === 'mt' || midi === 47 ? 125 : 92;
       const tomOsc = ctx.createOscillator();
@@ -5352,7 +4966,6 @@ export class StudioAudioEngine {
       return;
     }
 
-    // 5. METALLIC BRONZE HI-HATS & CYMBALS (h / hh / oh / cr / rd / 42 / 46 / 49 / 51)
     const isCrashOrRide = key === 'cr' || key === 'rd' || midi === 49 || midi === 51;
     const isOpenHat = key === 'oh' || midi === 46 || isCrashOrRide;
     const dur = isCrashOrRide ? 0.65 : isOpenHat ? 0.28 : 0.058;
@@ -5363,7 +4976,6 @@ export class StudioAudioEngine {
       buf = ctx.createBuffer(1, len, sr);
       const data = buf.getChannelData(0);
 
-      // Synthesize 6 inharmonic metallic cymbal modes + crisp air shimmer (eliminating flat white-noise hiss)
       const w1 = (2 * Math.PI * 3171) / sr;
       const w2 = (2 * Math.PI * 4483) / sr;
       const w3 = (2 * Math.PI * 5869) / sr;
@@ -5463,10 +5075,6 @@ export class StudioAudioEngine {
     return out;
   }
 
-  /**
-   * Computes the quantization delay in seconds until the next launch boundary
-   * (`"none"`, `"1/8"`, `"1/4"`, `"1/2"`, `"1/1"`, `"2/1"`, `"4/1"`).
-   */
   public computeQuantizeDelaySec(quantizeSpec?: string, tempoBpm: number = 120): number {
     const clean = (quantizeSpec || 'none').trim().toLowerCase();
     if (!this.isPlaying || !this.ctx || clean === 'none' || clean === 'off' || clean === '0') {
@@ -5490,10 +5098,6 @@ export class StudioAudioEngine {
     return boundarySec - remainder;
   }
 
-  /**
-   * Launches a single Session View clip (or virtual measure clip) on its track,
-   * looping the active set of running Session clips.
-   */
   public async launchClip(
     score: CompiledScore,
     clipId: string,
@@ -5514,7 +5118,6 @@ export class StudioAudioEngine {
     };
     await this.playScore(subScore);
 
-    // If the launched clip defines an Ableton Follow Action, resolve the next clip on the track
     if (clipDef?.followAction && score.clips && score.clips.length > 0) {
       const trackClips = score.clips.filter((c) => c.trackId === trackId);
       const resolution = FollowActionEngine.resolveNextClip(clipDef, trackClips);
@@ -5524,9 +5127,6 @@ export class StudioAudioEngine {
     }
   }
 
-  /**
-   * Launches an entire horizontal Scene row across all tracks in the scene.
-   */
   public async launchScene(
     score: CompiledScore,
     _sceneIndex: number,
@@ -5625,12 +5225,6 @@ export class StudioAudioEngine {
     });
   }
 
-  /**
-   * 1-Click Score Pre-Downloader & Offline Synth Prebaker (`⬇ Pre-Download`):
-   * 1. Pre-downloads and decodes all required SoundFont banks for `score` (2 banks at a time, 25s timeout).
-   * 2. Pre-renders 100% of the score's `ContinuousSynthEngine` voices and `.fx(...)` chains into memory
-   *    in non-blocking 10-voice batches so subsequent `playScore(score)` runs with zero runtime synthesis!
-   */
   public async predownloadAndCacheScore(
     score: CompiledScore,
     onProgress?: (progress: { percent: number; label: string; done: boolean }) => void
@@ -5749,8 +5343,6 @@ export class StudioAudioEngine {
     const scoreSig = this.computeScoreSignature(score);
     this.prebakedScoreSignature = scoreSig;
 
-    // Gate monolithic master mix buffer caching to <= 180s and <= 5000 events so 42-minute symphonies
-    // never allocate an 849 MiB monolithic AudioBuffer!
     const { totalSeconds: preDownloadSec } = this.calculateScoreDuration(score);
     const canCacheMonolithicMaster = preDownloadSec <= 180 && timeline.length <= 5000;
     if (
@@ -5844,6 +5436,8 @@ export class StudioAudioEngine {
     this.schedulerWarnedErrors.clear();
     this.spessaLiveTrackChannels.clear();
     this.spessaActiveNoteCounts.clear();
+    this.spessaChannelNoteGen.clear();
+    this.spessaChannelLastStartMs.clear();
     this.spessaAdapter?.resetTrackChannelAssignments();
     let spessaLiveActive = false;
     if (this.timelineHasOrchestralTracks) {
@@ -5876,7 +5470,10 @@ export class StudioAudioEngine {
             this.spessaAdapter.resetTrackChannelAssignments();
             for (let i = 0; i < this.scheduledTimeline.length; i++) {
               const it = this.scheduledTimeline[i];
-              if (it.enginePath !== 'orchestra' || it.bypassOrchestraCore) continue;
+              const isSpessaOrch =
+                it.enginePath === 'orchestra' ||
+                (it.enginePath === 'drum' && it.sfInstrument === 'timpani');
+              if (!isSpessaOrch) continue;
               const tId = it.event.trackId || 'orch';
               if (this.spessaLiveTrackChannels.has(tId)) continue;
               const prog = SpessaSynthAdapter.resolveGmProgramForInstrument(
@@ -5892,8 +5489,16 @@ export class StudioAudioEngine {
               );
               this.spessaAdapter.controlChange(ch, 10, initPan);
               this.spessaAdapter.controlChange(ch, 7, initVol);
+              this.spessaAdapter.controlChange(ch, 1, 0);
               this.spessaAdapter.controlChange(ch, 11, 127);
             }
+          }
+        }
+        if (ctx.state === 'suspended' || (ctx.state as string) === 'interrupted') {
+          try {
+            await ctx.resume();
+          } catch {
+            // Ignore resume error outside user gesture
           }
         }
       }
@@ -5909,7 +5514,6 @@ export class StudioAudioEngine {
         await this.initOrchestralWorklet(ctx);
         if (!this.isPlaying || this.playbackSessionId !== sessionId) return;
         if (this.orchestralWorkletReady && this.orchestralWorkletNode) {
-          // Pre-synthesize & transfer compact Int16 zones per-instrument, awaiting ZONE_READY BEFORE epoch [B3]
           await this.hydrateOrchestralWorkletTimeline(ctx, this.scheduledTimeline, sessionId);
           if (!this.isPlaying || this.playbackSessionId !== sessionId) return;
         }
@@ -5917,22 +5521,22 @@ export class StudioAudioEngine {
 
       if (hasRealTier2 && scoreTier !== 'spessasynth' && scoreTier !== 'procedural') {
         this.setAudioTierStatus('tier2_sfz');
-      } else if (
-        spessaLiveActive ||
-        (this.spessaAdapter?.isLiveBankReady() && scoreTier !== 'procedural')
-      ) {
+      } else if (spessaLiveActive && this.spessaAdapter?.isLiveBankReady() && scoreTier !== 'procedural') {
         this.setAudioTierStatus('tier1_sf3');
       } else {
         this.setAudioTierStatus('fallback_procedural');
       }
     }
 
-    // Skip legacy MP3 prewarmScoreSamples when ALL orchestral tracks route to SpessaSynth or AudioWorklet [Audio-Dropouts P1]
     let hasLegacySoundfontTrack =
       (!this.orchestralWorkletReady && !spessaLiveActive) || !this.timelineHasOrchestralTracks;
     if (!hasLegacySoundfontTrack) {
       for (let i = 0; i < this.scheduledTimeline.length; i++) {
         const it = this.scheduledTimeline[i];
+        const handledBySpessa =
+          spessaLiveActive &&
+          (it.enginePath === 'orchestra' || (it.enginePath === 'drum' && it.sfInstrument === 'timpani'));
+        if (handledBySpessa) continue;
         if (it.sfInstrument && (it.enginePath !== 'orchestra' || it.bypassOrchestraCore)) {
           hasLegacySoundfontTrack = true;
           break;
@@ -5956,8 +5560,6 @@ export class StudioAudioEngine {
     let rafDeltaCursor = 0;
     const rafDeltaTmp: number[] = [];
     let detectedRefreshRateHz = 60;
-    // Capture a clamped baseline hardware latency once per session so mid-stream Bluetooth A2DP
-    // outputLatency renegotiations never cause the visual playhead to snap backward and flicker.
     const sessionHwLatencySec = Math.min(
       0.18,
       Math.max(
@@ -5974,8 +5576,6 @@ export class StudioAudioEngine {
 
       if (lastRafTimeMs > 0) {
         const elapsedRafMs = frameTimeMs - lastRafTimeMs;
-        // Guard only against duplicate synthetic sub-millisecond calls (< 1.5ms);
-        // allow up to 500Hz native hardware VSync!
         if (elapsedRafMs < 1.5) {
           return;
         }
@@ -5991,8 +5591,6 @@ export class StudioAudioEngine {
         }
       }
       lastRafTimeMs = frameTimeMs;
-
-      playbackDiag.recordVisualFrame();
 
       if (this.startContextTime !== lastTrackedStartCtxTime) {
         lastTrackedStartCtxTime = this.startContextTime;
@@ -6043,12 +5641,8 @@ export class StudioAudioEngine {
       });
     };
 
-    // Reuse signature unless new SoundFont banks were decoded during prewarm
     const postWarmSig = this.computeScoreSignature(score);
 
-    // If the user explicitly pre-mastered this exact score via `predownloadAndCacheScore`,
-    // stream the cached master buffer directly. Otherwise use the non-blocking real-time
-    // lookahead scheduler + Web Worker voice bake pool so pressing Play starts immediately!
     if (
       !this.soundfontLoader.isTestEnvironment() &&
       this.cachedMasterMixBuffer &&
@@ -6124,38 +5718,7 @@ export class StudioAudioEngine {
       return;
     }
 
-    // Guard VoiceBakePool worker creation behind timelineHasContinuousSynth [MGC-12]
     const pool = this.timelineHasContinuousSynth ? this.getBakePool() : null;
-    playbackDiag.startSession(
-      this.scheduledTimeline.length,
-      this.tempoBpm,
-      score.meta?.title || 'Untitled',
-      ctx.currentTime + 0.05
-    );
-    const diagCap = Math.min(2000, this.scheduledTimeline.length);
-    const diagEvents = new Array(diagCap);
-    for (let di = 0; di < diagCap; di++) {
-      const it = this.scheduledTimeline[di];
-      diagEvents[di] = {
-        startSec: it.startSec,
-        durSec: it.durSec,
-        track: {
-          id: it.event.trackId || 'pno',
-          style: it.style,
-          patch: it.patch,
-        },
-        event: {
-          measure: (it.event as any).measureNumber || (it.event as any).measure || 1,
-          beat:
-            (it.event as any).beat ||
-            (it.event.startTime
-              ? Number((((it.event.startTime.numerator / it.event.startTime.denominator) % 1) * 4 + 1).toFixed(2))
-              : 1),
-          type: (it.event as any).type || 'note',
-        },
-      };
-    }
-    playbackDiag.recordTimelineCompilation(diagEvents, this.tempoBpm, beatsPerBar);
 
     if (this.timelineHasContinuousSynth) {
       if (pool) {
@@ -6187,7 +5750,6 @@ export class StudioAudioEngine {
 
     if (!this.isPlaying || this.playbackSessionId !== sessionId) return;
 
-    // Anchor AudioWorklet sample epoch AFTER zone hydration, prewarmScoreSamples & startupBakes [B4]
     const epochNow = ctx.currentTime;
     const baseStart = epochNow + 0.05;
     this.startContextTime = baseStart;
@@ -6215,7 +5777,6 @@ export class StudioAudioEngine {
       );
     }
 
-    // 0.45s (>= 400ms) schedule lookahead buffers Chrome/Windows GC pauses and timer jitter cleanly
     const DEFAULT_LOOKAHEAD_SEC = 0.45;
     let schedulerSubTick = 0;
     let nextWrapIndex = 0;
@@ -6234,8 +5795,6 @@ export class StudioAudioEngine {
         if (latenessSec <= 0.04) {
           this.triggerRealtimeVoice(audioCtx, item, absStartSec, 0);
         } else {
-          // If a main-thread GC or UI frame spike delayed the timer past item.startSec,
-          // recover both short drum/ratchet hits and sustained notes immediately instead of dropping them!
           const recoverOffset =
             item.style === 'grid' || item.gridKey || item.durSec <= 0.35 ? 0 : latenessSec;
           if (item.durSec - recoverOffset >= 0.02) {
@@ -6255,12 +5814,10 @@ export class StudioAudioEngine {
       const tickWallStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const now = this.ctx.currentTime;
       const elapsed = Math.max(0, now - this.startContextTime);
-      // Widen lookahead when the browser tab is hidden so 1s background timer throttling never drops notes
       const lookaheadSec =
         typeof document !== 'undefined' && document.hidden ? 1.5 : DEFAULT_LOOKAHEAD_SEC;
 
       schedulerSubTick++;
-      // Skip 40 Hz O(N) bake scans & worker pool entirely on 0-synth orchestral scores [MGC-12]
       if (this.timelineHasContinuousSynth) {
         const activePool = this.getBakePool();
         if (activePool) {
@@ -6342,7 +5899,6 @@ export class StudioAudioEngine {
           dispatchTimelineItem(this.ctx, item, this.startContextTime + item.startSec, latenessSec, now);
         }
 
-        // Sample-accurate loop-wrap lookahead: pre-schedule Loop 2+ downbeat events inside the SAME tick [B9]
         if (this.isLooping && elapsed + lookaheadSec >= this.scoreDurationSec) {
           const nextLoopStartCtx = this.startContextTime + musicalLoopSec;
           while (
@@ -6377,27 +5933,8 @@ export class StudioAudioEngine {
       const currentMeasure = Math.floor(currentWhole) + 1;
       const currentBeatInBar = (currentWhole - Math.floor(currentWhole)) * beatsPerBar + 1;
 
-      this.sampleHardwareSignalTelemetry(now, elapsed, currentMeasure, currentBeatInBar);
-
-      playbackDiag.recordSchedulerTick({
-        playheadSec: elapsed,
-        measure: currentMeasure,
-        beat: currentBeatInBar,
-        audioCtxState: String(this.ctx.state || 'running'),
-        audioCtxCurrentTime: now,
-        schedulerCpuMs: tickDurationMs,
-        activeVoices: this.activeVoices.size,
-        totalTimelineEvents: this.scheduledTimeline.length,
-        timelineCursor: this.nextScheduleIndex,
-        deferredVoicesAwaiting: this.voicesAwaitingBake.size,
-        pendingWorkerBakes: this.pendingBakes.size,
-        ringBufferStats: this.voiceRingBuffer.stats,
-      });
-
       if (elapsed >= this.scoreDurationSec) {
         if (this.isLooping) {
-          // Seamless gapless loop restart: preserve active reverb tails and shift startContextTime
-          // forward by the musical loop length, carrying forward nextWrapIndex without returning empty [B9]
           this.startContextTime += musicalLoopSec;
           this.nextScheduleIndex = nextWrapIndex;
           nextWrapIndex = 0;
@@ -6406,7 +5943,6 @@ export class StudioAudioEngine {
           nextMetronomeIdx = metronomeTicks.findIndex((t) => !t.isCountIn);
           if (nextMetronomeIdx < 0) nextMetronomeIdx = metronomeTicks.length;
 
-          // Immediately schedule any Loop 2+ events now inside the post-wrap lookahead window
           const postWrapElapsed = Math.max(0, now - this.startContextTime);
           while (
             this.nextScheduleIndex < this.scheduledTimeline.length &&
@@ -6429,7 +5965,6 @@ export class StudioAudioEngine {
       }
     };
 
-    // Run audio lookahead immediately and on a steady 25ms timer independent of UI rendering
     scheduleLookaheadSlice();
     this.schedulerIntervalId = window.setInterval(scheduleLookaheadSlice, 25);
 
@@ -6437,16 +5972,12 @@ export class StudioAudioEngine {
   }
 
   public stop(notify: boolean = true): void {
-    const wasPlaying = this.isPlaying;
     this.isPlaying = false;
     this.playbackSessionId++;
     this.pendingBakes.clear();
     this.pendingBakeKeys.clear();
     this.voicesAwaitingBake.clear();
     this.bakePool?.cancelPending();
-    if (wasPlaying) {
-      playbackDiag.stopSession(notify ? 'completed_or_user_stop' : 'restarting');
-    }
     if (this.schedulerIntervalId !== null) {
       window.clearInterval(this.schedulerIntervalId);
       this.schedulerIntervalId = null;
@@ -6490,11 +6021,6 @@ export class StudioAudioEngine {
     }
   }
 
-  /**
-   * Dispatches a single live Tier 1 SF3 note into SpessaSynth with dynamic 48+ track channel
-   * allocation, verified millisecond noteOn/noteOff timing parity, active pitch ref-counting,
-   * and smooth multi-step CC11/CC1 swell automation for `.niente`, `.cresc`, `.dim`, and `.expr`.
-   */
   public dispatchSpessaLiveNote(
     ctx: BaseAudioContext,
     item: ScheduledNoteEvent,
@@ -6531,8 +6057,29 @@ export class StudioAudioEngine {
       : 1.0;
     const rawVel = Number.isFinite(item.normalizedVelocity) ? item.normalizedVelocity! : 0.72;
     const vel = clampByte(rawVel * divGain * 127, 1, 127, 88);
-    const cc1Start = clampByte((item.startDynD ?? 0.6) * 127, 0, 127, 76);
-    const cc1End = clampByte((item.endDynD ?? item.startDynD ?? 0.6) * 127, 0, 127, cc1Start);
+
+    const instKey = (item.sfInstrument || item.patch || '').toLowerCase();
+    const isNonVibInstrument =
+      prog.isPercussion ||
+      instKey.includes('piano') ||
+      instKey.includes('grand') ||
+      instKey.includes('harp') ||
+      instKey.includes('celesta') ||
+      instKey.includes('glock') ||
+      instKey.includes('marimba') ||
+      instKey.includes('xylophone') ||
+      instKey.includes('vibraphone') ||
+      instKey.includes('timpani') ||
+      instKey.includes('pizz') ||
+      Boolean(item.event.physics?.pizz) ||
+      item.event.physics?.vibratoMode === 'non_vib' ||
+      item.event.physics?.vibrato === false;
+    const hasExplicitVib =
+      !isNonVibInstrument &&
+      (item.event.physics?.vibrato === true || item.event.physics?.vibratoMode === 'vib');
+    const cc1Value = hasExplicitVib
+      ? clampByte(18 + (item.dynamicsState?.vibrato ?? 0.45) * 20, 12, 36, 26)
+      : 0;
 
     const isNiente = Boolean(item.event.physics?.niente);
     const rawStartE = Number.isFinite(item.startExprE) ? item.startExprE! : 1.0;
@@ -6540,7 +6087,6 @@ export class StudioAudioEngine {
     let cc11Start = clampByte(rawStartE * 127, 0, 127, 127);
     let cc11End = clampByte(rawEndE * 127, 0, 127, cc11Start);
 
-    // Ensure non-niente notes start audible and .niente swells actually ramp across their duration
     if (!isNiente) {
       if (cc11Start <= 0) cc11Start = 127;
       if (cc11End <= 0) cc11End = cc11Start;
@@ -6551,7 +6097,6 @@ export class StudioAudioEngine {
       cc11Start = Math.max(cc11Start, 72);
       cc11End = 0;
     } else if (cc11Start === 0 && cc11End === 0) {
-      // Bare `.niente` without explicit direction defaults to gentle dal niente swell
       cc11End = 84;
     }
 
@@ -6567,15 +6112,32 @@ export class StudioAudioEngine {
     const durMs = Math.max(30, Math.round(safeDurSec * 1000));
     const offDelayMs = onDelayMs + durMs;
 
+    const scheduledStartAbsMs = Math.round(safeStart * 1000);
+    let noteGen = 0;
+    let isChordSibling = false;
     let noteOnFired = false;
+
     const triggerOn = () => {
       if ((!allowWhenStopped && !this.isPlaying) || this.playbackSessionId !== activeSession) return;
       noteOnFired = true;
+      const prevStartAbsMs = this.spessaChannelLastStartMs.get(ch!);
+      const prevGen = this.spessaChannelNoteGen.get(ch!) ?? 0;
+      if (prevStartAbsMs !== undefined && Math.abs(scheduledStartAbsMs - prevStartAbsMs) <= 8) {
+        noteGen = prevGen;
+        isChordSibling = true;
+      } else {
+        noteGen = prevGen + 1;
+        this.spessaChannelNoteGen.set(ch!, noteGen);
+        this.spessaChannelLastStartMs.set(ch!, scheduledStartAbsMs);
+      }
+
       this.spessaActiveNoteCounts.set(noteKey, (this.spessaActiveNoteCounts.get(noteKey) ?? 0) + 1);
-      spessa.controlChange(ch!, 7, cc7Vol);
-      spessa.controlChange(ch!, 10, cc10Pan);
-      spessa.controlChange(ch!, 1, cc1Start);
-      spessa.controlChange(ch!, 11, cc11Start);
+      if (!isChordSibling) {
+        spessa.controlChange(ch!, 7, cc7Vol);
+        spessa.controlChange(ch!, 10, cc10Pan);
+        spessa.controlChange(ch!, 1, cc1Value);
+        spessa.controlChange(ch!, 11, cc11Start);
+      }
       spessa.noteOn(ch!, midi, vel, { isNiente });
     };
 
@@ -6589,8 +6151,7 @@ export class StudioAudioEngine {
       this.spessaLiveTimers.add(onTimer);
     }
 
-    // Schedule smooth multi-step CC11 / CC1 ramps for .niente, .cresc, .dim, and .expr notes
-    const needsSwellRamp = Math.abs(cc11End - cc11Start) >= 4 || Math.abs(cc1End - cc1Start) >= 4;
+    const needsSwellRamp = Math.abs(cc11End - cc11Start) >= 4;
     if (needsSwellRamp && durMs >= 60) {
       const steps = Math.max(4, Math.min(12, Math.floor(durMs / 85)));
       const curveType: DynamicCurveType =
@@ -6609,17 +6170,12 @@ export class StudioAudioEngine {
           127,
           cc11End
         );
-        const stepCc1 = clampByte(cc1Start + (cc1End - cc1Start) * u, 0, 127, cc1End);
         const ccTimer = scheduleFn(() => {
           this.spessaLiveTimers.delete(ccTimer);
           if ((!allowWhenStopped && !this.isPlaying) || this.playbackSessionId !== activeSession) return;
-          if (!noteOnFired) return;
-          if (Math.abs(cc11End - cc11Start) >= 4) {
-            spessa.controlChange(ch!, 11, stepCc11);
-          }
-          if (Math.abs(cc1End - cc1Start) >= 4) {
-            spessa.controlChange(ch!, 1, stepCc1);
-          }
+          if (!noteOnFired || isChordSibling) return;
+          if (this.spessaChannelNoteGen.get(ch!) !== noteGen) return;
+          spessa.controlChange(ch!, 11, stepCc11);
         }, stepDelayMs);
         this.spessaLiveTimers.add(ccTimer);
       }
@@ -6642,11 +6198,6 @@ export class StudioAudioEngine {
     return { channel: ch, midi, onDelayMs, offDelayMs };
   }
 
-  /**
-   * Renders a single non-orchestral note into isolated note-sized stereo buffers so
-   * `renderScoreInChunks` can splice it seamlessly across quantum-aligned chunk boundaries
-   * without ever allocating full-song track stems.
-   */
   private renderNonOrchestralNoteBuffer(
     item: ScheduledNoteEvent,
     noteFrames: number,
@@ -6714,7 +6265,6 @@ export class StudioAudioEngine {
         ? 0.32
         : Math.max(0.85, profile.releaseSec);
 
-    // Deterministic per-note LCG so consecutive exportWavBlob() calls are bit-identical
     let rng = ((item.voiceSeed ?? 1) * 2654435761) | 1;
     const nextNoise = (): number => {
       rng = (Math.imul(rng, 1664525) + 1013904223) | 0;
@@ -6969,7 +6519,6 @@ export class StudioAudioEngine {
       return { bufL, bufR, vocodedPerNote };
     }
 
-    // Legacy acoustic/synth harmonic fallback (e.g. non-orchestral tracks or vocoded choir)
     const isSub = item.patch.includes('sub') || item.patch.includes('808') || item.freq < 110;
     const isSustaining = isSustainingOrchestralInstrument(item.sfInstrument, item.patch);
     const attackSec = Math.min(profile.attackSec, Math.max(0.01, item.durSec * 0.45));
@@ -7053,16 +6602,6 @@ export class StudioAudioEngine {
     return { bufL, bufR, vocodedPerNote };
   }
 
-  /**
-   * Unified quantum-aligned chunked streaming offline renderer shared by `exportWavBlob`,
-   * `renderScoreToChunkedWav`, and `renderScoreToStereoPcm`.
-   *
-   * - Chunk size is strictly aligned to 128-frame AudioWorklet quanta (~4s: 176,384 @ 44.1k / 192,000 @ 48k).
-   * - Orchestral tracks render through isolated `OrchestralEngineCore` (Tier 2 SFZ / Tier 3 procedural)
-   *   or chunked `SpessaSynthAdapter` + `ConcertHallStageProcessor` (Tier 1) -> **0 MiB track stems**
-   *   and **> 0.99 RT-vs-offline parity**.
-   * - Non-orchestral stems reuse chunk-sized buffers + persistent `fxStateStore` + 16 KiB circular ER ring.
-   */
   public async renderScoreInChunks(
     score: CompiledScore,
     options: ChunkedExportOptions,
@@ -7102,7 +6641,6 @@ export class StudioAudioEngine {
     const tempoBpm = Number(score.meta?.tempo) || 120;
     const seating = normalizeSeatingPreset(score.meta?.seating ?? this.seatingPreset);
 
-    // Partition timeline into orchestral core events vs non-orchestral stem events
     interface IndexedOrchEvent {
       startFrame: number;
       cmd: CoreNoteOnCommand;
@@ -7122,8 +6660,6 @@ export class StudioAudioEngine {
       const startFrame = Math.max(0, Math.floor(item.startSec * sampleRate));
       if (startFrame >= totalFrames) continue;
 
-      // Route style=standard tracks carrying non-hall Ableton FX or custom non-hall return sends
-      // through the Step 3B FX/Return stem pipeline (100% parity with RT & v5.7.0 [B7])
       if (item.enginePath === 'orchestra' && !item.bypassOrchestraCore) {
         const effTier =
           item.def?.soundfontTier && item.def.soundfontTier !== 'auto'
@@ -7155,19 +6691,25 @@ export class StudioAudioEngine {
             1,
             Math.min(127, Math.round((item.normalizedVelocity ?? 0.7) * divGain * 127))
           );
+          const offlineHasVib =
+            item.event.physics?.vibrato === true || item.event.physics?.vibratoMode === 'vib';
           spessaEvents.push({
             timeSec: item.startSec,
             channel: ch,
             type: 'controller',
             controller: 1,
-            value: Math.round((item.startDynD ?? 0.6) * 127),
+            value: offlineHasVib ? 24 : 0,
           });
+          const offlineIsNiente = Boolean(item.event.physics?.niente);
+          const offlineCc11 = offlineIsNiente
+            ? Math.max(12, Math.round((item.endExprE ?? 0.75) * 127))
+            : Math.max(24, Math.round((item.startExprE ?? 1.0) * 127));
           spessaEvents.push({
             timeSec: item.startSec,
             channel: ch,
             type: 'controller',
             controller: 11,
-            value: Math.round((item.startExprE ?? 1.0) * 127),
+            value: Math.min(127, offlineCc11),
           });
           spessaEvents.push({
             timeSec: item.startSec,
@@ -7223,7 +6765,6 @@ export class StudioAudioEngine {
       }
     }
 
-    // Isolated offline OrchestralEngineCore (Tier 2 SFZ / Tier 3 procedural) — identical DSP to RT Worklet!
     let offlineOrchCore: OrchestralEngineCore | null = null;
     if (orchEvents.length > 0) {
       offlineOrchCore = new OrchestralEngineCore({
@@ -7233,7 +6774,6 @@ export class StudioAudioEngine {
         enableTrueStereoIr: true,
         sampleCache: this.opfsSampleCache ?? undefined,
       });
-      // Pre-register ONLY the MIDI notes actually used in this score
       const notesByInst = new Map<string, Set<number>>();
       for (let i = 0; i < orchEvents.length; i++) {
         const c = orchEvents[i].cmd;
@@ -7250,7 +6790,6 @@ export class StudioAudioEngine {
       }
     }
 
-    // Lockstep 1-chunk-at-a-time Tier 1 SpessaSynth streaming processor (zero full-score buffering [Symphony P1-1])
     let spessaProcessor: SpessaSynthProcessor | null = null;
     let spessaHall: ConcertHallStageProcessor | null = null;
     let spessaL: Float32Array | null = null;
@@ -7311,7 +6850,6 @@ export class StudioAudioEngine {
       });
     }
 
-    // Reusable working chunk buffers (bounded O(chunkFrames))
     const masterL = new Float32Array(chunkFrames);
     const masterR = new Float32Array(chunkFrames);
     const hasNonOrch = nonOrchEvents.length > 0;
@@ -7358,7 +6896,6 @@ export class StudioAudioEngine {
     }
     const activeOverflowNotes: OverflowNote[] = [];
 
-    // Stateful 1st-order DC blocker (applied ONLY to nonOrchL/R — never double-blocking OrchestralEngineCore [Convolver #10])
     const R_DC = 0.998;
     let prevDcXL = 0;
     let prevDcYL = 0;
@@ -7383,7 +6920,6 @@ export class StudioAudioEngine {
       masterL.fill(0, 0, chunkLen);
       masterR.fill(0, 0, chunkLen);
 
-      // Step 3A: Orchestral 128-frame quantum inner loop (bit-identical to RT Worklet!)
       if (offlineOrchCore) {
         let qOffset = 0;
         while (qOffset < chunkLen) {
@@ -7405,7 +6941,6 @@ export class StudioAudioEngine {
         }
       }
 
-      // Step 3A-Tier1: Lockstep single-chunk SpessaSynth rendering (strict O(chunkFrames) RAM)
       if (spessaProcessor && spessaL && spessaR && spessaHall) {
         spessaL.fill(0, 0, chunkLen);
         spessaR.fill(0, 0, chunkLen);
@@ -7466,7 +7001,6 @@ export class StudioAudioEngine {
         }
       }
 
-      // Step 3B: Non-Orchestral Stems, Track FX (stateful fxStateStore), Returns, Legacy Diffuser & DC Blocker
       if (hasNonOrch && nonOrchL && nonOrchR) {
         nonOrchL.fill(0, 0, chunkLen);
         nonOrchR.fill(0, 0, chunkLen);
@@ -7479,7 +7013,6 @@ export class StudioAudioEngine {
           retStem.right.fill(0, 0, chunkLen);
         }
 
-        // Drain spillover notes from previous chunks
         let writeOv = 0;
         for (let oi = 0; oi < activeOverflowNotes.length; oi++) {
           const ov = activeOverflowNotes[oi];
@@ -7503,7 +7036,6 @@ export class StudioAudioEngine {
         }
         activeOverflowNotes.length = writeOv;
 
-        // Render new non-orchestral events starting inside [chunkStart, chunkEnd)
         while (
           nonOrchCursor < nonOrchEvents.length &&
           nonOrchEvents[nonOrchCursor].startFrame < chunkEnd
@@ -7593,7 +7125,6 @@ export class StudioAudioEngine {
           }
         }
 
-        // Track-level FX (with stateful fxStateStore) + Return Sends
         for (const [trackId, stem] of trackStems.entries()) {
           ContinuousSynthEngine.applyTrackBassMonoCrossover(stem.left, stem.right, sampleRate, 120);
           const rawTrackFx = AbletonAudioFxEngine.resolveActiveFxChain(stem.def, undefined);
@@ -7670,7 +7201,6 @@ export class StudioAudioEngine {
           }
         }
 
-        // Stateful 16 KiB circular ER Concertgebouw diffuser + DC blocker on non-orchestral stems ONLY
         legacyDiffuser!.processChunk(nonOrchL, nonOrchR, chunkLen);
         for (let i = 0; i < chunkLen; i++) {
           const l = Number.isFinite(nonOrchL[i]) ? nonOrchL[i] : 0;
@@ -7688,7 +7218,6 @@ export class StudioAudioEngine {
         }
       }
 
-      // Scrub any non-finite samples inline
       for (let i = 0; i < chunkLen; i++) {
         if (!Number.isFinite(masterL[i])) masterL[i] = 0;
         if (!Number.isFinite(masterR[i])) masterR[i] = 0;
@@ -7701,7 +7230,6 @@ export class StudioAudioEngine {
     }
     } finally {
       if (spessaProcessor) {
-        // Detach shared activeSpessaBank BEFORE destroy() so destroySoundBank() never wipes presets/samples [B6]
         try {
           spessaProcessor.soundBankManager.deleteSoundBank('offline_render', false);
         } catch {
@@ -7720,11 +7248,6 @@ export class StudioAudioEngine {
     };
   }
 
-  /**
-   * Streaming Int16 WAV exporter with `< 150 MiB` peak RAM ceiling even on 42-minute symphonies.
-   * Uses `two_pass` p98 normalization for scores <= 180s (preserving legacy determinism) and
-   * single-pass soft-knee `peak_limited` streaming for long symphonies > 180s.
-   */
   public async renderScoreToChunkedWav(
     score: CompiledScore,
     options: ChunkedExportOptions = {}
@@ -7740,9 +7263,6 @@ export class StudioAudioEngine {
     let peakLinear = 0.0;
     let peakWorkingRamBytes = 0;
 
-    // For bounded short/medium scores (<= 24 MiB stereo Float32, ~68s @ 44.1kHz),
-    // retain chunk-sized Float32 slices (each <= 0.7 MiB, strictly << 4 MiB ceiling)
-    // during Pass 1 so Pass 2 normalizes directly into Int16 without re-rendering DSP twice.
     const estimatedTotalFrames = Math.ceil(Math.max(2, totalSeconds + 3.4) * sampleRate);
     const MAX_TWO_PASS_BUFFER_BYTES = 24 * 1024 * 1024;
     const shouldBufferTwoPass =
@@ -7868,7 +7388,6 @@ export class StudioAudioEngine {
       if (options.onInt16Chunk) {
         await options.onInt16Chunk(outI16, chunkIdx, totalChunks);
       } else {
-        // Wrap each chunk immediately into a Blob so browsers can disk-page large WAVs [MGC-07]
         wavParts.push(new Blob([new Uint8Array(outI16.buffer, outI16.byteOffset, outI16.byteLength)]));
       }
 
@@ -7937,10 +7456,6 @@ export class StudioAudioEngine {
     };
   }
 
-  /**
-   * Synthesizes the multi-track score into stereo Float32 PCM buffers via the streaming
-   * `renderScoreInChunks` core (eliminating 12+ GiB full-length track/return/diffuser copies).
-   */
   public async renderScoreToStereoPcm(
     score: CompiledScore,
     options?: Pick<ChunkedExportOptions, 'sampleRate' | 'normalizationMode' | 'chunkFrames' | 'signal'>

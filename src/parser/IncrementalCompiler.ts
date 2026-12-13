@@ -47,7 +47,6 @@ export class IncrementalCompiler {
   public update(newSourceCode: string): AtomicEvent[] {
     const sanitized = this.documentParser.sanitizeLLMInput(newSourceCode);
 
-    // Route full Tenuto 5.0 documents, chords, Euclidean patterns, or multi-line scores to DocumentParser
     if (
       this.documentParser.isFullDocument(sanitized) ||
       sanitized.includes('\n') ||
@@ -96,7 +95,6 @@ export class IncrementalCompiler {
       .split(/\s+/)
       .filter((t) => Boolean(t) && t !== '<[' && t !== ']>' && t !== '|');
 
-    // Pre-validate all tokens first so partial syntax errors (e.g. trailing "f:" or "?unknown") throw before mutating cache
     const validationSerializer = new ASTSerializer();
     for (const token of tokens) {
       validationSerializer.parseToken(token);

@@ -266,9 +266,6 @@ export class AbletonSynthSuite {
     };
   }
 
-  /**
-   * Schedules a real-time WebAudio voice for Operator, Meld, Drift, Analog, Collision, Tension, Electric, Reese, or Riser.
-   */
   public static scheduleRealtimeVoice(
     ctx: BaseAudioContext,
     output: AudioNode,
@@ -316,7 +313,6 @@ export class AbletonSynthSuite {
     const tEnd = tSustain + params.releaseSec;
 
     if (params.engine === 'operator') {
-      // 4-Operator FM synthesis graph: Modulator C -> Modulator B -> Carrier A
       const carrierA = ctx.createOscillator();
       const modB = ctx.createOscillator();
       const modC = ctx.createOscillator();
@@ -332,7 +328,6 @@ export class AbletonSynthSuite {
       const modGainB = ctx.createGain();
       const modGainC = ctx.createGain();
 
-      // FM index scales with carrier frequency for consistent harmonic spectrum across octaves
       const indexBHz = freq * params.modIndices[0];
       const indexCHz = freq * params.modIndices[1];
 
@@ -342,7 +337,6 @@ export class AbletonSynthSuite {
       modGainC.gain.exponentialRampToValueAtTime(Math.max(1, indexCHz * 0.18), tSustain);
 
       if (params.algorithm >= 10) {
-        // Additive parallel organ mode
         const addGainB = ctx.createGain();
         const addGainC = ctx.createGain();
         addGainB.gain.value = 0.35;
@@ -368,7 +362,6 @@ export class AbletonSynthSuite {
       activeOscs.push(carrierA, modB, modC);
       activeGains.push(carrierGain);
     } else if (params.engine === 'collision' || params.engine === 'electric') {
-      // Modal Resonator / Tine Electric Piano partials
       const ratios =
         params.engine === 'collision'
           ? EULER_BERNOULLI_BAR_RATIOS
@@ -389,7 +382,6 @@ export class AbletonSynthSuite {
         const baseW = weights[m] * (m > 0 ? 0.6 + 0.6 * params.malletStiffness : 1.0);
         pGain.gain.setValueAtTime(baseW, t0);
         if (m >= 2) {
-          // Upper metallic tine / bar modes decay rapidly after initial strike
           pGain.gain.exponentialRampToValueAtTime(0.001, t0 + Math.min(durSec, 0.16));
         }
         osc.connect(pGain);
@@ -398,7 +390,6 @@ export class AbletonSynthSuite {
         activeGains.push(pGain);
       }
     } else if (params.engine === 'reese' || params.engine === 'reese_bass') {
-      // 3 wide-detuned sawtooth oscillators (±28 cents) + phase-locked sub-octave sine
       const detunes = [-28 * params.swarmSpread, 0, 28 * params.swarmSpread];
       for (const dt of detunes) {
         const osc = ctx.createOscillator();
@@ -431,7 +422,6 @@ export class AbletonSynthSuite {
       activeOscs.push(subOsc);
       activeGains.push(gSub);
     } else if (params.engine === 'riser') {
-      // Sweeps pitch upward by +12st while opening filter cutoff
       for (let v = 0; v < 3; v++) {
         const osc = ctx.createOscillator();
         osc.type = 'sawtooth';
@@ -449,7 +439,6 @@ export class AbletonSynthSuite {
         activeGains.push(g);
       }
     } else {
-      // Meld (Swarm), Drift, Analog, and Tension (Waveguide String)
       const numSwarm = params.engine === 'meld' ? 4 : 3;
       const maxSpreadCents =
         params.engine === 'meld'
@@ -556,10 +545,6 @@ export class AbletonSynthSuite {
     return cleanup;
   }
 
-  /**
-   * Synthesizes a single sample frame at time `t` (in seconds) for deterministic offline WAV export
-   * and unit test waveform verification.
-   */
   public static computeSampleAtTime(
     t: number,
     freq: number,
@@ -569,7 +554,6 @@ export class AbletonSynthSuite {
     const twoPiF = 2 * Math.PI * freq;
 
     if (params.engine === 'reese' || params.engine === 'reese_bass') {
-      // 3 wide-detuned sawtooth oscillators (±28 cents) + phase-locked sub-octave sine + saturating ladder drive
       const spreadRatio = Math.pow(2, (28 * Math.max(0.25, params.swarmSpread)) / 1200);
       const f1 = twoPiF / spreadRatio;
       const f2 = twoPiF;
@@ -602,7 +586,6 @@ export class AbletonSynthSuite {
       const sigD = Math.sin(twoPiF * rD * t) * iD * modDecay;
 
       if (params.algorithm === 11) {
-        // 4-Carrier Additive Organ
         return (
           0.45 * Math.sin(twoPiF * rA * t) +
           0.25 * Math.sin(twoPiF * rB * t) +
@@ -612,20 +595,17 @@ export class AbletonSynthSuite {
       }
 
       if (params.algorithm === 8) {
-        // Dual 2-Op pairs: (B -> A) + (D -> C)
         const pair1 = Math.sin(twoPiF * rA * t + iB * modDecay * Math.sin(twoPiF * rB * t));
         const pair2 = Math.sin(twoPiF * rC * t + sigD);
         return 0.55 * pair1 + 0.45 * pair2;
       }
 
-      // Cascade FM (Algorithms 1..7)
       const sigC = Math.sin(twoPiF * rC * t + sigD) * iC * modDecay;
       const sigB = Math.sin(twoPiF * rB * t + sigC) * iB * modDecay;
       return Math.sin(twoPiF * rA * t + sigB);
     }
 
     if (params.engine === 'collision') {
-      // Euler-Bernoulli modal mallet bar (1.0, 2.756, 5.404, 8.933)
       const m1 = Math.sin(twoPiF * EULER_BERNOULLI_BAR_RATIOS[0] * t) * Math.exp(-t * 3.5);
       const m2 =
         Math.sin(twoPiF * EULER_BERNOULLI_BAR_RATIOS[1] * t) *
@@ -642,7 +622,6 @@ export class AbletonSynthSuite {
     }
 
     if (params.engine === 'electric') {
-      // Rhodes / Wurlitzer Tine Bell (7.1x overtone) + warm pickup bark saturation
       const fund = Math.sin(twoPiF * t);
       const second = Math.sin(twoPiF * 2 * t) * 0.28 * Math.exp(-t * 4.5);
       const tineBell =
@@ -651,7 +630,6 @@ export class AbletonSynthSuite {
     }
 
     if (params.engine === 'tension') {
-      // Karplus-Strong / Bowed string harmonic series with stiffness dispersion
       let sum = 0;
       for (let h = 1; h <= 7; h++) {
         const stiffRatio = h * Math.sqrt(1 + 0.0004 * h * h);
@@ -663,7 +641,6 @@ export class AbletonSynthSuite {
     }
 
     if (params.engine === 'meld') {
-      // Bi-Timbral Swarm + Fifth/Octave Harmonic Cluster
       const detune = 1 + 0.0045 * params.swarmSpread;
       const oscA =
         0.5 * Math.sin(twoPiF * t) +
@@ -675,7 +652,6 @@ export class AbletonSynthSuite {
       return 0.6 * oscA + 0.4 * oscB;
     }
 
-    // 'drift' or 'analog': Analog oscillator with organic pitch drift + sub-oscillator + ladder warmth
     const slowDrift = 1 + Math.sin(2 * Math.PI * 1.7 * t) * 0.0022 * params.driftAmount;
     const fDrifted = twoPiF * slowDrift;
     const sawApprox =
@@ -687,9 +663,6 @@ export class AbletonSynthSuite {
     return Math.tanh((sawApprox * 0.45 + subSine) * 1.3);
   }
 
-  /**
-   * Renders a full note event into stereo Float32 PCM buffers (`left`, `right`) for WAV export.
-   */
   public static renderNoteToStereoBuffer(
     left: Float32Array,
     right: Float32Array,
@@ -764,7 +737,6 @@ export class AbletonSynthSuite {
       }
 
       const rawMono = AbletonSynthSuite.computeSampleAtTime(t, instFreq, params, durSec);
-      // Slight stereo chorus dispersion for Meld, Drift & Reese
       const stereoSpread =
         params.engine === 'meld' ||
         params.engine === 'drift' ||

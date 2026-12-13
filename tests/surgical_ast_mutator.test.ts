@@ -22,9 +22,7 @@ describe('TDB-702: Surgical Bi-Directional AST Code Mutator', () => {
     expect(mutator.transposePitch('[c4 e4 g4]:2.fx(reverb, @{mix: 0.4})', 2)).toBe(
       '[d4 f#4 a4]:2.fx(reverb, @{mix: 0.4})'
     );
-    // Dragging only E4 (MIDI 64) up 1 semitone inside [c4 e4 g4]:2 -> [c4 f4 g4]:2
     expect(mutator.transposePitch('[c4 e4 g4]:2', 1, false, 64)).toBe('[c4 f4 g4]:2');
-    // Resizing a sticky-duration token ('d') using its inherited fallbackDuration (1/8)
     expect(mutator.resizeDuration('d', 12.5, 100, { numerator: 1, denominator: 8 })).toBe('d:4');
   });
 
@@ -62,7 +60,6 @@ describe('TDB-702: Surgical Bi-Directional AST Code Mutator', () => {
     expect(measure1C4.sourceStartOffset).toBeDefined();
     expect(measure2C4.sourceStartOffset).toBeGreaterThan(measure1C4.sourceStartOffset!);
 
-    // Mutate ONLY the c4:4 in Measure 2 to c5:8
     const nextSource = mutator.replaceEventInSource(source, measure2C4, 'c5:8');
 
     expect(nextSource).toContain('%% User comment that must be preserved!');
@@ -128,7 +125,6 @@ describe('TDB-702: Surgical Bi-Directional AST Code Mutator', () => {
 }`;
 
     const compiled = parser.compile(source);
-    // Transpose Beat 1 (startWhole = 0) up by +5 semitones (C -> F)
     const nextSource = mutator.transposeBeatEventsInSource(
       source,
       compiled.events,
@@ -137,11 +133,9 @@ describe('TDB-702: Surgical Bi-Directional AST Code Mutator', () => {
       true
     );
 
-    // Beat 1 (startWhole = 0) notes & chords across pno, strings, and bass all shifted +5st (C -> F):
     expect(nextSource).toContain('pno: [f4 a4 c5]:2 d4:2 |');
     expect(nextSource).toContain('strings: f5:2 g4:2 |');
     expect(nextSource).toContain('bass: f2:2 g1:2 |');
-    // Drums on Beat 1 (k:2) and Beat 3 notes (d4:2, g4:2, g1:2) remain completely untouched:
     expect(nextSource).toContain('drums: k:2 s:2 |');
   });
 });

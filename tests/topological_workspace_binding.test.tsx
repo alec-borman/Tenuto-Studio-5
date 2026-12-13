@@ -4,7 +4,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import SplitWorkspace from '../src/components/SplitWorkspace';
 import '@testing-library/jest-dom';
 
-// Mock Canvas to mathematically trigger onMutation
 vi.mock('../src/components/WebGPUCanvas', () => ({
   default: ({ onMutation, events }: any) => (
     <button 
@@ -20,7 +19,6 @@ vi.mock('../src/components/WebGPUCanvas', () => ({
   )
 }));
 
-// Mock Monaco Editor for deterministic extraction
 vi.mock('@monaco-editor/react', () => ({
   default: ({ value, onChange, defaultLanguage }: any) => (
     <textarea
@@ -33,7 +31,6 @@ vi.mock('@monaco-editor/react', () => ({
   )
 }));
 
-// Isolate Workspace dependencies
 vi.mock('react-resizable-panels', () => ({
   Group: ({ children }: any) => <div>{children}</div>,
   Panel: ({ children }: any) => <div>{children}</div>,
@@ -42,7 +39,6 @@ vi.mock('react-resizable-panels', () => ({
 
 vi.mock('../src/components/Inspector', () => ({ default: () => <div>Inspector</div> }));
 vi.mock('../src/components/Mixer', () => ({ default: () => <div>Mixer</div> }));
-vi.mock('../src/components/AICopilot', () => ({ default: () => <div>AICopilot</div> }));
 vi.mock('../src/components/Transport', () => ({ default: () => <div>Transport</div> }));
 
 describe('TDB-703: Bi-Directional Projectional Editing', () => {
@@ -56,17 +52,12 @@ describe('TDB-703: Bi-Directional Projectional Editing', () => {
     const editor = screen.getByTestId('monaco-mock') as HTMLTextAreaElement;
     const dragButton = screen.getByTestId('mock-drag');
     
-    // Initial State validation
     expect(editor.value).toBe('pno: c4:4');
     
-    // Simulate graphical drag on Canvas (+1/8 duration delta pixel mapping)
     act(() => { fireEvent.click(dragButton); });
     
-    // The visual drag MUST reverse-compile into the exact rational string mutation
-    // 1/4 + 1/8 = 3/8
     expect(editor.value).toBe('pno: c4:3/8');
     
-    // Verify Undo/Redo is still active to confirm CommandManager binding
     fireEvent.keyDown(window, { key: 'z', ctrlKey: true, shiftKey: false });
     expect(editor.value).toBe('pno: c4:4');
   });

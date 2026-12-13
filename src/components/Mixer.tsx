@@ -128,7 +128,6 @@ export default function Mixer({
     return true;
   });
 
-  // Compute aggregate Master Peak & RMS from active tracks
   const masterPeakNorm = Math.min(
     1,
     astState.tracks.reduce((maxP, t) => Math.max(maxP, t.peakNorm ?? 0.55), 0.45)

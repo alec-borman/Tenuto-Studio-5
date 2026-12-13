@@ -17,25 +17,18 @@ describe('TDB-531: Debounced Commits & Optimistic UI', () => {
     
     const fader = screen.getByRole('slider');
     
-    // Simulate a continuous sweeping drag (e.g., moving the mouse fast)
     fireEvent.change(fader, { target: { value: '85' } });
     fireEvent.change(fader, { target: { value: '90' } });
     fireEvent.change(fader, { target: { value: '95' } });
     
-    // The fader visually reflects the optimistic state immediately
     expect(fader).toHaveValue('95');
     
-    // Architectural Constraint: 
-    // The compiler MUST NOT be flooded during the continuous visual sweep
     expect(mockOnUpdate).not.toHaveBeenCalled();
     
-    // The user physically releases the mouse (commit)
     fireEvent.mouseUp(fader);
     
-    // Exactly ONE atomic mutation is dispatched to the AST Command Manager
     expect(mockOnUpdate).toHaveBeenCalledTimes(1);
     
-    // Verify the payload contains the final resolved value
     const updatePayload = mockOnUpdate.mock.calls;
     expect(JSON.stringify(updatePayload)).toContain('95');
   });

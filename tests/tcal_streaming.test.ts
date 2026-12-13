@@ -2,7 +2,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { TCALManager } from '../src/audio/TCALManager';
 import { MicroSynth } from '../src/audio/MicroSynth';
 
-// Mock global fetch for deterministic offline testing
 global.fetch = vi.fn();
 
 describe('TDB-513: TCAL & JIT Streaming Architecture', () => {
@@ -28,16 +27,13 @@ describe('TDB-513: TCAL & JIT Streaming Architecture', () => {
   });
 
   it('Must fallback to the 10kb MicroSynth instantly if the sample buffer is pending', () => {
-    // Requesting Middle C (MIDI 60) before any buffer has been loaded
     const fallback = tcal.requestAudioBuffer('salamander_grand', 60); 
 
-    // Verify it mathematically guarantees playback by returning the synth
     expect(fallback).toBeInstanceOf(MicroSynth);
     expect((fallback as MicroSynth).frequency).toBeCloseTo(261.63, 1);
   });
 
   it('Must successfully resolve from cache if the buffer is fully loaded', () => {
-    // Manually inject a dummy buffer into the cache
     const dummyBuffer = new ArrayBuffer(128);
     tcal.cache.set('salamander_grand_60', dummyBuffer);
 

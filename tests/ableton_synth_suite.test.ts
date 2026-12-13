@@ -79,7 +79,6 @@ describe('TDB-720: Ableton Flagship Synthesizer Suite (Operator, Meld, Drift, An
       .filter((e) => e.measureNumber === 1)
       .sort((a, b) => a.pitch.midi - b.pitch.midi);
     expect(m1Notes).toHaveLength(5);
-    // Ab2->Ab2 (0), Eb3->Eb3 (0), C4->F4 (+5), G4->Ab4 (+1), C5->B4 (-1)
     expect(m1Notes.map((n) => n.physics?.mpe?.bend?.[4])).toEqual([0, 0, 5, 1, -1]);
 
     const dropScore = parser.compile(`

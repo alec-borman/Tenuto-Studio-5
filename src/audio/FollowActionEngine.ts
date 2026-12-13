@@ -8,24 +8,11 @@ export interface FollowActionResolution {
 }
 
 export class FollowActionEngine {
-  /**
-   * Deterministic pseudo-random generator in [0, 1) seeded by an integer index
-   * so probability and velocity ranges behave reproducibly in unit tests and exports.
-   */
   public static seededRandom(seed: number): number {
     const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
     return x - Math.floor(x);
   }
 
-  /**
-   * Resolves which Follow Action branch ('A' or 'B') fires and which target ClipDefinition
-   * on the same track should launch next (or `null` if the action is `'stop'`).
-   *
-   * @param currentClip The currently playing clip containing `followAction`.
-   * @param trackClips All clips belonging to the same track, ordered by sceneIndex.
-   * @param branchRoll0to100 Optional roll in [0, 100) for branch selection.
-   * @param targetRoll0to1 Optional roll in [0, 1) for `'any'` / `'other'` selection.
-   */
   public static resolveNextClip(
     currentClip: ClipDefinition,
     trackClips: ClipDefinition[],
@@ -93,20 +80,12 @@ export class FollowActionEngine {
     return { chosenBranch, action, targetClip: currentClip };
   }
 
-  /**
-   * Evaluates Ableton Live 12 note-level probability rules across a list of AtomicEvents:
-   * 1. `.pick_one` chord groups: Among simultaneous notes on the same track/voice marked `pickOne`,
-   *    selects exactly one note from the chord group.
-   * 2. `.chance(N%)`: Filters out notes whose probability roll exceeds `N`.
-   * 3. `.vel_range(low, high)`: Randomizes `physics.velocity` within `[low, high]`.
-   */
   public static evaluateNoteProbabilities(
     events: AtomicEvent[],
     customRng?: (seedIndex: number) => number
   ): AtomicEvent[] {
     const rng = customRng || FollowActionEngine.seededRandom;
 
-    // Pass 1: Group simultaneous `.pick_one` chord notes by (trackId, voiceId, startTime)
     const pickOneGroups = new Map<string, AtomicEvent[]>();
     const nonPickOneEvents: AtomicEvent[] = [];
 
@@ -137,14 +116,12 @@ export class FollowActionEngine {
       groupSeed++;
     }
 
-    // Restore chronological order by startTime
     afterPickOne.sort((a, b) => {
       const stA = a.startTime ? a.startTime.numerator / a.startTime.denominator : 0;
       const stB = b.startTime ? b.startTime.numerator / b.startTime.denominator : 0;
       return stA - stB;
     });
 
-    // Pass 2: Evaluate `.chance(N%)` and `.vel_range(low, high)`
     const finalEvents: AtomicEvent[] = [];
     for (let i = 0; i < afterPickOne.length; i++) {
       const ev = afterPickOne[i];

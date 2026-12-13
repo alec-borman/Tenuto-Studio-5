@@ -13,10 +13,6 @@ export interface RenderedContinuousVoicePcm extends PcmBufferStats {
   right: Float32Array;
 }
 
-/**
- * Scrubs any NaN/Infinity values, soft-limits extreme runaway spikes (> 4.0) so WebAudio
- * filters/compressors never blow up, and computes Peak + RMS + non-zero frame counts.
- */
 export function measureAndSanitizeStereoPcm(
   left: Float32Array,
   right: Float32Array
@@ -30,8 +26,6 @@ export function measureAndSanitizeStereoPcm(
   let nanCount = 0;
   let nonZeroFrames = 0;
 
-  // 1st-order DC blocker (R=0.998 => ~14 Hz cutoff at 44.1kHz):
-  // Eliminates wavefold / rectification / saturation DC offsets that rail speakers or compressors
   const R = 0.998;
   let prevXL = 0;
   let prevYL = 0;
@@ -82,10 +76,6 @@ export function measureAndSanitizeStereoPcm(
   return { peak, rms, nanCount, nonZeroFrames };
 }
 
-/**
- * Pure PCM renderer for a single `ContinuousSynthEngine` voice + its active FX chain.
- * Runs identically on the main thread and inside `voiceBakeWorker`.
- */
 export function renderContinuousVoicePcm(
   item: ContinuousVoiceNote,
   sampleRate: number,
@@ -113,8 +103,6 @@ export function renderContinuousVoicePcm(
   const chL = new Float32Array(totalFrames);
   const chR = new Float32Array(totalFrames);
 
-  // Pass totalFrames so ContinuousSynthEngine renders both the note body (0..durFrames)
-  // and the smooth release envelope tail (durFrames..totalFrames) without abrupt cutoffs.
   ContinuousSynthEngine.renderVoiceIntoTrackStem(
     chL,
     chR,

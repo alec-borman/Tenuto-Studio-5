@@ -15,10 +15,6 @@ export class DebouncedCodeMemory {
     this.debounceMs = Math.max(50, debounceMs);
   }
 
-  /**
-   * Loads the persisted `.ten` source code from localStorage, falling back to `fallbackCode`
-   * when storage is empty or unavailable.
-   */
   public load(fallbackCode: string = 'pno: c4:4'): string {
     try {
       if (typeof window === 'undefined' || !window.localStorage) {
@@ -34,10 +30,6 @@ export class DebouncedCodeMemory {
     return fallbackCode;
   }
 
-  /**
-   * Schedules a debounced write to localStorage after `debounceMs` of idle time.
-   * Resets the timer if called again before the window elapses.
-   */
   public scheduleSave(code: string, onSaved?: (savedCode: string) => void): void {
     this.pendingCode = code;
     if (this.timerId !== null) {
@@ -55,10 +47,6 @@ export class DebouncedCodeMemory {
     }, this.debounceMs);
   }
 
-  /**
-   * Immediately commits any pending debounced code to localStorage (used on `beforeunload`
-   * so refreshing the page mid-debounce never loses recent keystrokes).
-   */
   public flush(onSaved?: (savedCode: string) => void): boolean {
     if (this.timerId !== null) {
       clearTimeout(this.timerId);
@@ -74,9 +62,6 @@ export class DebouncedCodeMemory {
     return false;
   }
 
-  /**
-   * Cancels any pending timer without writing to storage (used on component unmount in tests).
-   */
   public cancelPending(): void {
     if (this.timerId !== null) {
       clearTimeout(this.timerId);
@@ -85,9 +70,6 @@ export class DebouncedCodeMemory {
     this.pendingCode = null;
   }
 
-  /**
-   * Clears both pending timers and the persisted localStorage entry.
-   */
   public clear(): void {
     this.cancelPending();
     try {

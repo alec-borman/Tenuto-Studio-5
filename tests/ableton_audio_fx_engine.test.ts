@@ -29,7 +29,6 @@ describe('TDB-722: Ableton Audio Effects DSP Engine & 20-Band Talking Vocoder', 
       const left = new Float32Array(frames);
       const right = new Float32Array(frames);
 
-      // Seed rich saw-like harmonic chord carrier
       for (let i = 0; i < frames; i++) {
         const t = i / sampleRate;
         const sig =
@@ -70,7 +69,6 @@ describe('TDB-722: Ableton Audio Effects DSP Engine & 20-Band Talking Vocoder', 
       const r = new Float32Array(frames);
       for (let i = 0; i < frames; i++) {
         const t = i / sampleRate;
-        // Rich multi-harmonic sawtooth carrier
         let s = 0;
         for (let h = 1; h <= 16; h++) {
           s += Math.sin(2 * Math.PI * 146.83 * h * t) / h;

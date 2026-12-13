@@ -283,13 +283,10 @@ export class Parser {
       }
     }
     
-    // In Sketch Mode, assignments can float at top-level. 
-    // We parse an assignment and wrap it in a pseudo-measure structurally if needed
     if (token.type === TokenType.IDENTIFIER && this.peek(1).type === TokenType.COLON) {
        return this.parseAssignment();
     }
     
-    // Legacy Sketch Mode: purely bare voices without track IDs `c4:4 d4:4`
     if (token.type === TokenType.IDENTIFIER || token.type === TokenType.LBRACKET || token.type === TokenType.LPAREN || (token.type === TokenType.BRACKET && token.value === '<[')) {
        const assignment = new Assignment();
        assignment.trackId = ""; // anonymous track
@@ -426,20 +423,9 @@ export class Parser {
       this.peek().value !== ']>' && 
       this.peek().type !== TokenType.RBRACE
     ) {
-      // Lookahead to break for a new Assignment (only if it's a bare Voice, not in a VoiceGroup)
       if (this.peek().type === TokenType.IDENTIFIER && this.peek(1).type === TokenType.COLON) {
-         // Is it a duration? A duration usually has INTEGER, or 'ms' (IDENTIFIER, but after a number usually?).
-         // If peek(2) is '<[' or an Event starting token, it might be an assignment.
-         // Actually, duration is often an INTEGER (`4`) after `:` or IDENTIFIER if it's just a raw number? No, INTEGER.
-         // But what if it's just PitchLit without duration, and then the next token is an Assignment?
-         // Example: `pno: c4 vln: d4`. `c4` inside `pno` voice. Next is `vln:`.
-         // If we are at `vln:`, peek() is IDENTIFIER, peek(1) is COLON. Wait, what if we are at `c4:`? peek() is `c4` (IDENTIFIER), peek(1) is COLON.
-         // Next after `c4:` is duration `4` (INTEGER). Next after `vln:` is `d4` (IDENTIFIER) or `<[`.
          const p2 = this.peek(2);
-         // If after COLON we see an INTEGER, it's definitely a duration.
-         // If after COLON we see a STRING or IDENTIFIER, it's likely an Assignment starting.
          if (p2.type === TokenType.IDENTIFIER || p2.type === TokenType.BRACKET || p2.type === TokenType.DOLLAR || p2.type === TokenType.LPAREN || p2.type === TokenType.LBRACKET) {
-             // It's a new assignment! Break out.
              break;
          }
       }
@@ -454,9 +440,6 @@ export class Parser {
     if (this.peek().type === TokenType.LPAREN) {
       this.advance(); // (
       if (this.peek(1).type === TokenType.RPAREN || this.peek(1).type === TokenType.IDENTIFIER && this.peek(2).type === TokenType.RPAREN && this.peek(3).type === TokenType.COLON) {
-        // Tuplet or Euclidean. If inside voice it's a tuplet, but if it's (IDENTIFIER): it's euclidean
-        // A single token inside could be Euclidean if identified as such, or a Voice that contains 1 element.
-        // Actually, just parse a Voice inside:
         const innerVoice = this.parseVoice();
         this.expect(TokenType.RPAREN);
         this.expect(TokenType.COLON);
@@ -478,7 +461,6 @@ export class Parser {
            ev = tup;
         }
       } else {
-        // Nested Tuplet
         const innerVoice = this.parseVoice();
         this.expect(TokenType.RPAREN);
         if (this.match(TokenType.COLON)) {
@@ -543,7 +525,6 @@ export class Parser {
          dur.raw += '/' + this.advance().value;
       }
       
-      // If the next token is a dot but NOT followed by an identifier (or if we just safely peek identifier)
       if (this.peek().type === TokenType.DOT && this.peek(1).type !== TokenType.IDENTIFIER) {
          this.advance(); // consume dot
          dur.raw += '.';
@@ -588,7 +569,6 @@ export class Parser {
           }
           ev.modifiers.push(mod);
         } else {
-          // If a dot manages to be here without an identifier, just break
           break;
         }
       }

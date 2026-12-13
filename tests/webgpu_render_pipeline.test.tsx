@@ -3,7 +3,6 @@ import { render } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import WebGPUCanvas from '../src/components/WebGPUCanvas';
 
-// Mock PIXI Application to test GPU instructions deterministically
 const mockClear = vi.fn().mockReturnThis();
 const mockAddChild = vi.fn();
 const mockAddChildAt = vi.fn();
@@ -46,7 +45,6 @@ describe('TDB-517: The Pixi.js Render Pipeline', () => {
   });
 
   it('Must clear the GPU stage and map AST events to physical Pixi.js Graphics instructions', async () => {
-    // Mock an AtomicEvent representing Middle C (MIDI 60) lasting 1/4 note
     const mockEvents = [
       { 
         pitch: { midi: 60, frequency: 261.63 }, 
@@ -57,10 +55,8 @@ describe('TDB-517: The Pixi.js Render Pipeline', () => {
 
     render(<WebGPUCanvas events={mockEvents} />);
 
-    // Defer to macro-task queue to allow PIXI async init to resolve
     await new Promise(resolve => setTimeout(resolve, 0));
 
-    // Mathematical verification of the graphics pipeline
     expect(mockRoundRect).toHaveBeenCalledWith(
       40,   // X: startTime 0 * 100 + pianoRollWidth
       670, // Y: (127 - 60) * 10
@@ -79,16 +75,13 @@ describe('TDB-702: WebGPU Canvas Grid & Piano Roll', () => {
   });
 
   it('MUST render the Cartesian grid and Piano Roll background geometry before events', async () => {
-    // Assuming standard PIXI mocks are in place tracking geometric calls
     render(<WebGPUCanvas events={[]} />);
     
     await new Promise(resolve => setTimeout(resolve, 0));
 
-    // Math validation: LineTo and MoveTo must be invoked to draw the grid
     expect(mockMoveTo).toHaveBeenCalled();
     expect(mockLineTo).toHaveBeenCalled();
     
-    // Validate Piano Roll width allocation (x: 0, width: 40)
     expect(mockRect).toHaveBeenCalledWith(0, expect.any(Number), 40, expect.any(Number));
   });
 });

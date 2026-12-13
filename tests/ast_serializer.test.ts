@@ -11,11 +11,9 @@ describe('TDB-506: Semantic AST Serializer & AtomicEvent IR', () => {
   it('serializes a standard token into an AtomicEvent', () => {
     const event = serializer.parseToken('c4:4.');
     
-    // Pitch data
     expect(event.pitch.midi).toBe(60);
     expect(event.pitch.frequency).toBeCloseTo(261.63, 1);
     
-    // Temporal data (dotted quarter = 3/8)
     expect(event.duration.numerator).toBe(3);
     expect(event.duration.denominator).toBe(8);
   });

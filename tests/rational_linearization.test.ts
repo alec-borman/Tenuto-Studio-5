@@ -27,9 +27,6 @@ describe('TDB-602: Rational-Time Linearization', () => {
   });
 
   it('handles denominators that are not factors of 1920 gracefully', () => {
-    // Simulate an exotic n‑tuplet by manually inserting a non‑standard duration.
-    // The linearization must still produce a reduced rational startTime,
-    // and the orchestrator should not crash.
     const source = `
       def pno "Piano" style=standard
       measure 1 {

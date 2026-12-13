@@ -3,7 +3,6 @@ import { applyTemperamentAndMasterTune, parseKeyRootSemitone } from './PitchEngi
 import { TemporalResult, parseChronometricLiteralToSeconds } from './TemporalEngine';
 import { AutomationLane, compileAutomationLanes } from '../audio/AutomationEngine';
 import { ContinuousSynthEngine } from '../audio/synths/ContinuousSynthEngine';
-import { playbackDiag } from '../audio/PlaybackDiagnostics';
 import {
   normalizeMuteType,
   normalizeOrchestralTier,
@@ -43,11 +42,6 @@ function midiToSharpNoteName(midi: number): string {
   return `${SEMITONE_SHARP_NAMES[degree]}${octave}`;
 }
 
-/**
- * Reflects a MIDI note across the Tonic–Dominant axis (R + 3.5 semitones)
- * so every interval maintains its exact gravitational pull toward the tonic
- * with inverted emotional polarity.
- */
 export function reflectMidiNegativeHarmony(midi: number, rootKey: string = 'C'): number {
   const { rootSemitone } = parseKeyRootSemitone(rootKey);
   const octaveTonic = Math.floor((midi - rootSemitone) / 12) * 12 + rootSemitone;
@@ -216,11 +210,6 @@ export class DocumentParser {
   private static readonly FUSED_TOKEN_REGEX =
     /^([a-gA-G][#b]*[0-9]*:[0-9.]+(?:\.(?:ppp|pp|p|mp|mf|fff|ff|f|sfz|rfz|fp|sfp|subp|sub_p|al_niente|dal_niente|niente|staccato|stacc|spiccato|spicc|tenuto|ten|marcato|marc|accent|legato|slur|pizzicato|pizz|arco|sul_ponticello|sul_pont|sul_tasto|tasto|flautando|col_legno_battuto|col_legno_tratto|col_legno|con_sordino|con_sord|sordino|senza_sordino|senza_sord|straight_mute|cup_mute|harmon_mute|stopped|gestopft|flutter_tongue|flutter|flz|harmonics|harmonic|flageolet|portamento|port|non_vib|senza_vib|nv|vibrato|vib|tremolo|trem|trill|tr|mordent|pedal|ped|fermata|crescendo|cresc|diminuendo|dim|decrescendo|decresc))+?)([a-gA-G][#b]*[0-9]+:[0-9.].*)$/;
 
-  /**
-   * Matches a genuine track assignment header (`trackId: ...`, `trackId:<[`, `trackId:{`, or
-   * `trackId:` at EOL) while rejecting note/rest/spacer duration tokens such as `e4:4`, `r:4`,
-   * `s:1.automate(...)`, or `k:8.ff` on wrapped continuation lines.
-   */
   private static readonly TRACK_HEADER_LINE_REGEX =
     /^[ \t]*([a-zA-Z0-9_]+)[ \t]*:(?:[ \t]+|(?=<\[|\{|$))/;
 
@@ -247,10 +236,6 @@ export class DocumentParser {
     };
   }
 
-  /**
-   * Folds wrapped multiline note continuations (e.g. `e4:4 f4:4 |`) and multiline `<[ ... ]>`
-   * or `repeat N { ... }` / `rev { ... }` blocks onto their owning track line.
-   */
   private foldMultilineTrackBody(body: string): string {
     const rawBodyLines = body.split(/\r?\n/);
     const normalizedBodyLines: string[] = [];
@@ -324,10 +309,6 @@ export class DocumentParser {
     return { numerator: num / div, denominator: den / div };
   }
 
-  /**
-   * Strips Markdown code fences (e.g. ```tenuto ... ```) and leading/trailing prose
-   * when a user copies code directly from Gemini, ChatGPT, or Claude.
-   */
   public sanitizeLLMInput(raw: string): string {
     const normalized = (raw || '').replace(/\r\n?/g, '\n');
     const trimmed = normalized.trim();
@@ -341,10 +322,6 @@ export class DocumentParser {
       .trim();
   }
 
-  /**
-   * Preserves original `\r\n` offsets for `attachSourceLocations` (Veto P-02) so
-   * `sourceStartOffset`/`sourceEndOffset` match Windows editor buffers byte-for-byte.
-   */
   private extractSpanSource(raw: string): string {
     const src = raw || '';
     const fenceMatch = src.match(
@@ -361,10 +338,6 @@ export class DocumentParser {
     return src;
   }
 
-  /**
-   * Folds indented continuation lines (e.g. wrapped `vol=`, `detune=`, `sends=`, `.fx(...)` lines)
-   * onto their parent `def`, `def_return`, `return`, or `group` declaration line.
-   */
   private foldMultilineDeclarations(cleanSource: string): string[] {
     const rawLines = cleanSource.replace(/\r\n?/g, '\n').split('\n');
     const folded: string[] = [];
@@ -561,7 +534,6 @@ export class DocumentParser {
       tokens.push(current.trim());
     }
 
-    // Merge standalone multiplier suffixes like "* 4" or "*4" onto the preceding token
     const merged: string[] = [];
     for (let i = 0; i < tokens.length; i++) {
       const tok = tokens[i];
@@ -575,7 +547,6 @@ export class DocumentParser {
       }
     }
 
-    // Normalize Couperin sustain-liaison brackets `<(` and `)>` so they tokenize cleanly even without spaces
     const liaisonExpanded: string[] = [];
     for (const rawTok of merged) {
       let rest = rawTok;
@@ -854,7 +825,6 @@ export class DocumentParser {
       const tokenFromMacro = tokenEntry.fromMacro;
       const tokenGroupId = this.nextSourceGroupId++;
       try {
-        // 0a. Plainchant / Unmetered Flow BarArticulator (`'`, `|`, `||`) -> zero temporal advance
         if (token === "'" || token === '|' || token === '||') {
           if (containerType === 'flow' && events.length > 0) {
             events[events.length - 1].barArticulator =
@@ -867,7 +837,6 @@ export class DocumentParser {
           continue;
         }
 
-        // 0b. Couperin Unmeasured Prelude Sustain-Liaison `<( ... )>`
         if (token === '<(') {
           activeLiaisonStartIdx = events.length;
           continue;
@@ -896,7 +865,6 @@ export class DocumentParser {
           continue;
         }
 
-        // 0c. Temporal Anchor Declaration `%anchor_id`
         if (/^%[a-zA-Z_][a-zA-Z0-9_]*$/.test(token)) {
           const anchorId = token.slice(1);
           const curW = cursorTime.numerator / Math.max(1, cursorTime.denominator);
@@ -918,10 +886,8 @@ export class DocumentParser {
           continue;
         }
 
-        // 0d. Temporal Anchor / Chronometric Jump `@4.25s`, `@+250ms`, `@impact`, `@impact+150ms`
         if (token.startsWith('@') && !token.startsWith('@{')) {
           const body = token.slice(1);
-          // Relative chronometric shift `@+250ms` or `@-100ms`
           if (body.startsWith('+') || body.startsWith('-')) {
             const relSec = parseChronometricLiteralToSeconds(body);
             if (relSec !== null) {
@@ -931,7 +897,6 @@ export class DocumentParser {
               continue;
             }
           }
-          // Absolute chronometric jump `@4.25s`
           const absSec = parseChronometricLiteralToSeconds(body);
           if (absSec !== null) {
             activeAnchorRef = null;
@@ -939,7 +904,6 @@ export class DocumentParser {
             cursorTime = wholeToRational(chronoCursorSec / secPerWhole);
             continue;
           }
-          // Named anchor reference `@anchor` or `@anchor+250ms` / `@anchor-120ms`
           const anchorRefMatch = body.match(/^([a-zA-Z_][a-zA-Z0-9_]*)(?:([+-]\d+(?:\.\d+)?(?:us|ms|s|m)))?$/);
           if (anchorRefMatch) {
             const refId = anchorRefMatch[1];
@@ -957,7 +921,6 @@ export class DocumentParser {
           }
         }
 
-        // 1. Euclidean syntax: (c2):3/8 or (k):3/8:16 or k(3,8):16
         const euclidParensMatch = token.match(/^\(([^()\s]+)\):(\d+)\/(\d+)(?::(\d+\.?))?((?:\.[a-zA-Z_].*)?)$/);
         const euclidCallMatch = token.match(/^([a-zA-Z0-9_#b]+)\((\d+)\s*,\s*(\d+)\)(?::(\d+\.?))?((?:\.[a-zA-Z_].*)?)$/);
 
@@ -1001,7 +964,6 @@ export class DocumentParser {
           continue;
         }
 
-        // 2. Tuplet syntax: (c4:8 d e):3/2 or (c4:8 d e):2/3
         const tupletMatch = token.match(/^\((.+)\):(\d+)\/(\d+)((?:\.[a-zA-Z_].*)?)$/);
         if (tupletMatch) {
           const innerStream = tupletMatch[1];
@@ -1049,7 +1011,6 @@ export class DocumentParser {
           continue;
         }
 
-        // 3. Chord syntax: [c4 e4 g4]:4.stacc or [c4 e4 g4]
         const chordMatch = token.match(/^\[([^\]]+)\](.*)$/);
         if (chordMatch) {
           const chordPitches = chordMatch[1].trim().split(/\s+/).filter(Boolean);
@@ -1264,7 +1225,6 @@ export class DocumentParser {
           continue;
         }
 
-        // 4. Standard atomic note / rest / spacer token
         const ev = serializer.parseToken(token, trackDef.style);
         ev.rawToken = token;
         ev.startTime = { ...cursorTime };
@@ -1291,10 +1251,8 @@ export class DocumentParser {
           ev.negativeHarmony = true;
         }
 
-        // Todd Barton Buchla Krell Cybernetic End-of-Cycle (EOC) Expansion (.krell(N))
         if (ev.physics?.krellEvents && ev.physics.krellEvents > 1 && !ev.pitch.isRest && !ev.pitch.isSpacer && !ev.duration.isGrace) {
           const kCount = ev.physics.krellEvents;
-          // Consonant modal/pentatonic S&H pitch offsets: high notes flash quickly (weight 1), low notes swell slowly (weight 3)
           const shOffsets = [0, 7, -5, 3, -2, 5, 10, -7, 0, 7, 2, -5];
           const weights: number[] = [];
           let weightSum = 0;
@@ -1347,11 +1305,9 @@ export class DocumentParser {
           continue;
         }
 
-        // Handle Parallel Harmonic Planing (.plane("m9" | "maj9" | "m7" | "sus4" | "quartal")) on a single root note
         if (ev.physics?.harmonicPlane && !ev.pitch.isRest && !ev.pitch.isSpacer) {
           const planeType = ev.physics.harmonicPlane.toLowerCase();
           const intervals = HARMONIC_PLANE_INTERVALS[planeType] || HARMONIC_PLANE_INTERVALS.m9;
-          // Parse raw pitch without scaleLock snapping so parallel planing root is exact
           const rawPitchCore = token.split(':')[0].split('.')[0].trim();
           if (!this.planeSerializer) this.planeSerializer = new ASTSerializer();
           this.planeSerializer.reset();
@@ -1486,12 +1442,6 @@ export class DocumentParser {
           }
         }
       } catch (err) {
-        playbackDiag.recordParserTokenError(
-          measureNumber,
-          trackDef.id,
-          token,
-          err instanceof Error ? err.message : String(err)
-        );
         if (!skipInvalidTokens) {
           throw err;
         }
@@ -1510,10 +1460,6 @@ export class DocumentParser {
     };
   }
 
-  /**
-   * When multiple consecutive notes in a voice carry .cresc or .dim (without explicit (start,end) overrides),
-   * smoothly interpolates their startVelocity and endVelocity across the entire phrase run.
-   */
   private applyPhraseSwellInterpolation(events: AtomicEvent[]): void {
     let i = 0;
     while (i < events.length) {
@@ -1631,7 +1577,6 @@ export class DocumentParser {
     const diagnostics: CompilerDiagnostic[] = [];
     const allEvents: AtomicEvent[] = [];
 
-    // If sketch mode (not wrapped in tenuto / measure / scene / clip / def), compile directly as a single track
     if (!this.isFullDocument(cleanSource)) {
       const trackMatch = cleanSource.match(/^([a-zA-Z0-9_]+):\s+([\s\S]*)$/);
       const trackId = trackMatch ? trackMatch[1] : 'pno';
@@ -1687,11 +1632,9 @@ export class DocumentParser {
       };
     }
 
-    // 1. Extract version
     const versionMatch = cleanSource.match(/\btenuto\s+"([^"]+)"/i);
     const version = versionMatch ? versionMatch[1] : '5.0';
 
-    // 2. Extract top-level meta @{ ... } (outside `measure { ... }` blocks)
     const extractTopLevelMetaBody = (src: string): string | null => {
       const mRegex = /\bmeasure\s+\d+(?:\s*-\s*\d+)?\s*\{/gi;
       const measureRanges: Array<[number, number]> = [];
@@ -1775,7 +1718,6 @@ export class DocumentParser {
       }
     }
 
-    // 3. Extract var declarations (e.g. var vox_vol = 95)
     const trackVolumes = new Map<string, number>();
     const varRegex = /\bvar\s+([a-zA-Z0-9_]+)_vol\s*=\s*(\d+)/g;
     let varMatch: RegExpExecArray | null;
@@ -1783,7 +1725,6 @@ export class DocumentParser {
       trackVolumes.set(varMatch[1], parseInt(varMatch[2], 10));
     }
 
-    // 4. Extract macro definitions: macro motif = { c4:8 d e } or $motif = { c4:8 d e }
     const macroRegex = /(?:macro\s+([a-zA-Z0-9_]+)(?:\([^)]*\))?|\$([a-zA-Z0-9_]+))\s*=?\s*\{([^}]*)\}/g;
     let macroMatch: RegExpExecArray | null;
     while ((macroMatch = macroRegex.exec(cleanSource)) !== null) {
@@ -1792,7 +1733,6 @@ export class DocumentParser {
       macros.set(name, tokens);
     }
 
-    // 5. Extract def and return / def_return statements line by line
     const lines = cleanSource.split('\n');
     const declarationLines = this.foldMultilineDeclarations(cleanSource);
     for (const rawLine of declarationLines) {
@@ -1966,7 +1906,6 @@ export class DocumentParser {
       }
     }
 
-    // 5b. Extract group definitions (both single-line tracks=[...] and block group { ... })
     for (const rawLine of declarationLines) {
       const line = rawLine.trim();
       const singleGroupMatch = line.match(
@@ -2042,7 +1981,6 @@ export class DocumentParser {
       });
     }
 
-    // 5c. Extract Groove Pool definitions: groove <id> "<Name>" @{ base: "1/16", quantize: 80, timing: 35, random: 10, velocity: 50 }
     const grooveRegex = /\bgroove\s+([a-zA-Z0-9_]+)\s*(?:"([^"]*)")?\s*@\{([^}]*)\}/gi;
     let grooveMatch: RegExpExecArray | null;
     while ((grooveMatch = grooveRegex.exec(cleanSource)) !== null) {
@@ -2069,8 +2007,6 @@ export class DocumentParser {
       denominator: capDen / capDiv,
     };
 
-    // 5d. Extract Arrangement Locators & Cue Landmarks:
-    // Either `locator "Drop" at measure 17` or `cue climax "Climax" at 45s` / `at measure 9` / `at @anchor`
     const cues: CueDefinition[] = [];
     for (const rawLine of lines) {
       const line = rawLine.trim();
@@ -2114,7 +2050,6 @@ export class DocumentParser {
     }
     if (cues.length > 0) meta.cues = cues;
 
-    // 6. Parse measure blocks and maintain per-track/voice sticky serializers across measures
     const tuningConfig = {
       system: meta.tuning || '12tet',
       temperament: meta.temperament,
@@ -2202,7 +2137,6 @@ export class DocumentParser {
         }
       }
 
-      // Join wrapped multi-line note continuations & multiline blocks onto owning track lines
       const normalizedMeasureBody = this.foldMultilineTrackBody(measureBody);
 
       for (let mNum = startNum; mNum <= endNum; mNum++) {
@@ -2331,8 +2265,6 @@ export class DocumentParser {
 
         let effectiveMeasureAdvance: { numerator: number; denominator: number };
         if (allocatedDuration !== null) {
-          // Case A: Spaced header (e.g. measure 21 -> measure 29, headerGapBars = 8)
-          // Never collapse to 1 bar; ignore fractional overfills (Veto P-10)
           effectiveMeasureAdvance =
             cmpFrac(maxVoiceDurationInMeasure, allocatedDuration) > 0 &&
             isExactMultiBarMacro &&
@@ -2341,7 +2273,6 @@ export class DocumentParser {
               ? maxVoiceDurationInMeasure
               : allocatedDuration;
         } else if (startNum === endNum && nextStartNum === null) {
-          // Case B: Final single-measure block (Veto P-10: range blocks use Case C uniformly)
           if (isExactMultiBarMacro) {
             effectiveMeasureAdvance = maxVoiceDurationInMeasure;
           } else if (hasCanonicalAnchorTrack) {
@@ -2350,7 +2281,6 @@ export class DocumentParser {
             effectiveMeasureAdvance = maxVoiceDurationInMeasure;
           }
         } else {
-          // Case C: Consecutive single-bar measure or range block
           if (isExactMultiBarMacro && !hasCanonicalAnchorTrack) {
             effectiveMeasureAdvance = maxVoiceDurationInMeasure;
           } else if (hasCanonicalAnchorTrack) {
@@ -2368,7 +2298,6 @@ export class DocumentParser {
       }
     }
 
-    // Reconcile measure-based locators & cues against exact measureStartWholeMap (Veto P-10)
     if (measureStartWholeMap.size > 0) {
       const secPerWholeBase = 240 / Math.max(20, meta.tempo || 120);
       for (const loc of locators) {
@@ -2384,7 +2313,6 @@ export class DocumentParser {
       }
     }
 
-    // 6b. Parse Non-Measure Containers (`flow`, `timeline`, `loop`, `box`)
     currentScoreTime = this.parseNonMeasureContainers(
       cleanSource,
       meta,
@@ -2398,7 +2326,6 @@ export class DocumentParser {
       anchorBoundEventsCollected
     );
 
-    // 6c. Topological DAG Resolution for Cross-Track `%anchor` / `@anchor` Dependencies
     this.resolveTemporalAnchorsDAG(
       meta,
       anchorDefsCollected,
@@ -2406,8 +2333,6 @@ export class DocumentParser {
       diagnostics
     );
 
-    // 7. Parse standalone Session/Arrangement `clip` blocks:
-    // clip <id> "<Name>" track=<trackId> scene=<N> bars=<B> follow=@{...} { ... }
     const clipHeaderRegex = /\bclip\s+([a-zA-Z0-9_]+)\s*(?:"([^"]*)")?\s*((?:@\{[^}]*\}|[^{])*)\{/gi;
     let clipMatch: RegExpExecArray | null;
     while ((clipMatch = clipHeaderRegex.exec(cleanSource)) !== null) {
@@ -2514,8 +2439,6 @@ export class DocumentParser {
       }
     }
 
-    // 8. Parse Session View `scene` blocks:
-    // scene 1 "Intro" @{ tempo: 120 } { lead: c4:4 e4:4 g4:2 | drums: k:4 s:4 k:4 s:4 }
     const sceneHeaderRegex = /\bscene\s+(\d+)\s*(?:"([^"]*)")?\s*(?:@\{([^}]*)\})?\s*\{/gi;
     let sceneMatch: RegExpExecArray | null;
     const hasExplicitMeasures = allEvents.length > 0;
@@ -2572,7 +2495,6 @@ export class DocumentParser {
         let rhs = assignMatch[2].trim();
         if (!rhs) continue;
 
-        // Extract optional inline follow action dictionary: @follow @{ bars: 4, actionA: "next", chanceA: 80 }
         let inlineFollow: FollowActionConfig | undefined;
         const followInlineMatch = rhs.match(/@follow\s*@\{([^}]*)\}/i);
         if (followInlineMatch) {
@@ -2672,8 +2594,6 @@ export class DocumentParser {
           maxSceneDuration = trackClipDuration;
         }
 
-        // If the document is written purely in Session `scene` blocks without `measure` blocks,
-        // also project scene events onto the linear playback timeline so Play works out of the box.
         if (!hasExplicitMeasures) {
           for (const ev of mergedClipEvents) {
             const timelineOffset = ev.startTime
@@ -2692,8 +2612,6 @@ export class DocumentParser {
       }
     }
 
-    // If a score contains only standalone `clip` blocks (and no `measure` or `scene` blocks),
-    // project the clips onto the main timeline so linear Play / Export WAV still works.
     if (allEvents.length === 0 && clips.length > 0) {
       for (const clip of clips) {
         for (const ev of clip.events) {
@@ -2705,7 +2623,6 @@ export class DocumentParser {
     scenes.sort((a, b) => a.index - b.index);
     locators.sort((a, b) => a.startWhole - b.startWhole);
 
-    // Veto P-05: attach exact CRLF source locations BEFORE merging ties
     this.attachSourceLocations(spanSource, allEvents);
     const mergedEvents = this.mergeTiedEvents(allEvents);
     const glideCandidates = mergedEvents.filter(
@@ -2729,16 +2646,9 @@ export class DocumentParser {
     };
   }
 
-  /**
-   * O(S + L + E) CRLF-exact source-span indexer (Vetoes P-02..P-06).
-   * Preserves exact raw `\r\n` character offsets, partitions lines per `(measure, trackId)` in one
-   * pass, lazily tokenizes each track slice once (splitting polyphonic `<[ ... ]>` / `{ ... }`
-   * delimiters and fused tokens), and binds events via binary search without cross-track leaks.
-   */
   private attachSourceLocations(rawSource: string, events: AtomicEvent[]): void {
     if (!rawSource || events.length === 0) return;
 
-    // Stage 1: Raw-offset line table (preserving exact CRLF byte offsets) + quote-aware comment strip
     const lines: string[] = [];
     const lineStarts: number[] = [];
     const strippedLines: string[] = [];
@@ -2846,7 +2756,6 @@ export class DocumentParser {
       arr.push(slice);
     };
 
-    // Stage 2: Single-pass balanced-brace measure & track partitioning
     const measureHeaderLineRegex = /^\s*measure\s+(\d+)(?:\s*-\s*(\d+))?\s*\{/i;
     const skipBlockStartRegex = /^\s*(?:meta\s*@\{|macro\b|groove\b|\$[a-zA-Z0-9_]+\s*=?\s*\{)/i;
     const trackAssignRegex = /^([ \t]*)([a-zA-Z0-9_]+)[ \t]*:(?:[ \t]+|(?=<\[|\{|$))/;
@@ -2966,7 +2875,6 @@ export class DocumentParser {
         continue;
       }
 
-      // Skip top-level `meta @{...}`, `macro ... {...}`, `groove ... @{...}` bodies (Veto P-06)
       if (skipBlockStartRegex.test(cleanLine)) {
         currentGlobalTrackId = null;
         globalPolyDepth = 0;
@@ -3042,7 +2950,6 @@ export class DocumentParser {
       }
     }
 
-    // Stage 3: Lazy per-(measure, track) token indexing & O(log k) binary-search attachment
     interface IndexedTokenSpan {
       token: string;
       lineIdx: number;
@@ -3201,7 +3108,6 @@ export class DocumentParser {
           }
 
           if (parenDepth === 0 && bracketDepth === 0 && dictDepth === 0) {
-            // Polyphonic container delimiters `<[`, `]>`, `|`, and non-`@` `{`/`}`
             if (ch === '<' && text[p + 1] === '[') {
               flushToken(p);
               polyStack++;
@@ -3350,7 +3256,6 @@ export class DocumentParser {
         ? ev.startTime.numerator / Math.max(1, ev.startTime.denominator)
         : 0;
 
-      // Fallback simultaneous chord span reuse when no explicit token group id exists
       const prevChord = lastChordSpan.get(cursorKey);
       if (
         prevChord &&
@@ -3373,7 +3278,6 @@ export class DocumentParser {
 
       const cursorPos = cursorPositions.get(cursorKey) ?? 0;
 
-      // Binary search for first entry in `indices` >= `cursorPos`
       let lo = 0;
       let hi = indices.length;
       while (lo < hi) {
@@ -3430,11 +3334,6 @@ export class DocumentParser {
     }
   }
 
-  /**
-   * Automatically links polyphonic chords (and single notes) carrying `.glide(ms)` to the
-   * immediately following chord/note on the same track & voice, generating per-voice MPE
-   * pitch-bend trajectories so every voice in a chord glides smoothly to its target voice.
-   */
   private applyPolyphonicChordGlides(events: AtomicEvent[]): void {
     const groupsByTrackVoice = new Map<
       string,
@@ -3478,7 +3377,6 @@ export class DocumentParser {
 
           const semitoneDelta = dstNote.pitch.midi - srcNote.pitch.midi;
           if (!srcNote.physics) srcNote.physics = {};
-          // Hold pitch steady for first 75% of the note, then glide smoothly to target pitch
           if (!srcNote.physics.mpe?.bend) {
             srcNote.physics.mpe = {
               ...(srcNote.physics.mpe || {}),
@@ -3491,10 +3389,6 @@ export class DocumentParser {
     }
   }
 
-  /**
-   * Merges forward-looking tied notes (`~`) of identical pitch on the same track & voice
-   * into a single continuous AtomicEvent so tied notes sustain seamlessly across beats and barlines.
-   */
   private mergeTiedEvents(events: AtomicEvent[]): AtomicEvent[] {
     const merged: AtomicEvent[] = [];
     const activeTies = new Map<string, AtomicEvent>();
@@ -3575,7 +3469,6 @@ export class DocumentParser {
             prevTied.durationChronoSec += ev.durationChronoSec;
           }
 
-          // Preserve continuation automations & CC without mutating shared entries or duplicating `.cc(...)`
           const mergedAutoParams = new Set<string>();
           if (ev.physics?.automations && ev.physics.automations.length > 0) {
             if (!prevTied.physics.automations) {
@@ -3644,7 +3537,6 @@ export class DocumentParser {
             }
           }
 
-          // Preserve continuation swells, expression curves, MPE & sustained orchestral flags
           if (ev.physics?.swell) {
             if (!prevTied.physics.swell) {
               prevTied.physics.swell = ev.physics.swell;
@@ -3804,7 +3696,6 @@ export class DocumentParser {
       const dictMatch = rawHeader.match(/@\{([^}]*)\}/);
       const headerDict: Record<string, any> = dictMatch ? this.parseDictionary(dictMatch[1]) : {};
 
-      // Also parse inline header attributes (e.g., `loop 5.3s repeats=4`, `box seed=77 until=@stop_cue`)
       const strippedInline = rawHeader
         .replace(/@\{[^}]*\}/g, ' ')
         .replace(/"[^"]*"/g, ' ')
@@ -3851,7 +3742,6 @@ export class DocumentParser {
       containerRegex.lastIndex = Math.max(0, cursor - 1);
       syntheticBlockIndex++;
 
-      // Resolve explicit `start:` in headerDict (`0s`, `12.5s`, or default to sequential `currentScoreTime`)
       let blockStartWhole = { ...currentScoreTime };
       let blockStartSec =
         (currentScoreTime.numerator / Math.max(1, currentScoreTime.denominator)) * secPerWhole;
@@ -3866,7 +3756,6 @@ export class DocumentParser {
         }
       }
 
-      // Normalize multiline track lines inside the container
       const normalizedBody = this.foldMultilineTrackBody(rawBody);
 
       const assignmentRegex =
@@ -3874,7 +3763,6 @@ export class DocumentParser {
       let assignMatch: RegExpExecArray | null;
       let maxBlockWholeSpan = { numerator: 0, denominator: 1 };
 
-      // Check optional flow tempo / rubato curve: `tempo: 72` or `tempo: [64, 88, 60]`
       let flowRefTempo = baseTempo;
       let rubatoCurve: number[] | null = null;
       if (kind === 'flow' && headerDict.tempo !== undefined) {
@@ -3977,7 +3865,6 @@ export class DocumentParser {
             }
           );
 
-          // Check if single `:open` drone with `.eoc_cycle(cycleMs, jitterPct)`
           const openEocEv = baseLoopEvents.find(
             (e) => e.duration?.isOpen && e.physics?.eocCycleMs && e.physics.eocCycleMs > 0
           );
@@ -4072,7 +3959,6 @@ export class DocumentParser {
             maxBlockWholeSpan = horizonFrac;
           }
         } else if (kind === 'box') {
-          // Lutosławski Controlled-Aleatoric Box: unroll cells deterministically up to `until: @cue` or `12s`
           let targetEndSec = blockStartSec + 12.0;
           if (headerDict.until !== undefined) {
             const untilStr = String(headerDict.until).trim();

@@ -15,7 +15,6 @@ declare function registerProcessor(name: string, processorCtor: unknown): void;
 
 export class TenutoProcessor extends AudioWorkletProcessor {
   public port: any;
-  // --- LOCKED LEGACY TDB-533 / TDB-603 STATE (100% PRESERVED VERBATIM) ---
   private sharedBuffer: SharedArrayBuffer | null = null;
   private floatView: Float32Array | null = null;
   private headerView: Uint32Array | null = null;
@@ -24,7 +23,6 @@ export class TenutoProcessor extends AudioWorkletProcessor {
   private readIndex: number = 0;
   private currentSample: number = 0;
 
-  // --- v5.7.2 ORCHESTRAL ENGINE STATE (DISTINCT PROTOCOL, ZERO ALLOC IN process()) ---
   private mode: 'legacy' | 'orchestra' = 'legacy';
   private orchestraCore: OrchestralEngineCore | null = null;
   private readonly monoFallbackR: Float32Array = new Float32Array(ENGINE_QUANTUM_FRAMES);
@@ -50,7 +48,6 @@ export class TenutoProcessor extends AudioWorkletProcessor {
       const data = event && event.data;
       if (!data) return;
 
-      // 1. LOCKED LEGACY PROTOCOL: INIT_BUFFER (TDB-533 & TDB-603 — 100% UNCHANGED)
       if (data.type === 'INIT_BUFFER') {
         this.mode = 'legacy';
         this.sharedBuffer = data.buffer;
@@ -70,7 +67,6 @@ export class TenutoProcessor extends AudioWorkletProcessor {
         return;
       }
 
-      // 2. DISTINCT v5.7.2 ORCHESTRA PROTOCOL
       if (data.type === ORCHESTRA_MSG_TYPES.INIT) {
         const gSampleRate =
           typeof (globalThis as any).sampleRate === 'number'
@@ -108,7 +104,6 @@ export class TenutoProcessor extends AudioWorkletProcessor {
           this.orchestraCore.registerManifest(data.manifest);
         }
         if (Array.isArray(data.zones) && data.instrumentId) {
-          // Pre-synthesized compact Int16 PCM zones transferred from main thread (0ms RT synth [B3])
           const zones = data.zones;
           for (let i = 0; i < zones.length; i++) {
             const z = zones[i];
@@ -178,7 +173,6 @@ export class TenutoProcessor extends AudioWorkletProcessor {
       }
 
       if (data.type === ORCHESTRA_MSG_TYPES.CMD && this.orchestraCore) {
-        // Primary zero-GC flat Float64Array command batch [MGC-02]
         if (data.flatCommands instanceof Float64Array || data.flatBuffer instanceof ArrayBuffer) {
           const flat =
             data.flatCommands instanceof Float64Array
@@ -198,7 +192,6 @@ export class TenutoProcessor extends AudioWorkletProcessor {
             data.vibCurve instanceof Float32Array ? data.vibCurve : null;
           this.orchestraCore.enqueueFlatCommandBatch(flat, count, epochOff, vibCurve);
         } else if (Array.isArray(data.commands)) {
-          // Structured command fallback (used by tests & low-rate control updates)
           const cmds = data.commands;
           for (let i = 0; i < cmds.length; i++) {
             const c = cmds[i];
@@ -259,7 +252,6 @@ export class TenutoProcessor extends AudioWorkletProcessor {
     const output = outputs[0];
     if (!output || !output[0]) return true;
 
-    // v5.7.4 Orchestral Mode: 100% zero-allocation 128-frame slicer [MGC-01, V7]
     if (this.mode === 'orchestra' && this.orchestraCore) {
       const outL = output[0];
       const numFrames = outL.length;
@@ -287,7 +279,6 @@ export class TenutoProcessor extends AudioWorkletProcessor {
       return true;
     }
 
-    // --- LOCKED LEGACY PATH (TDB-533 & TDB-603 — 100% VERBATIM UNCHANGED) ---
     if (!this.headerView || !this.floatView) return true;
 
     const rate = typeof sampleRate !== 'undefined' ? sampleRate : 48000;
@@ -296,7 +287,6 @@ export class TenutoProcessor extends AudioWorkletProcessor {
         ? Atomics.load(this.headerView, 0)
         : this.headerView[0];
 
-    // Legacy / direct frequency buffer mode (e.g. TDB-533 where Float32Array[0] = 440.0)
     if (rawHeader > 255 || !this.eventsView) {
       const frequency = this.floatView[0] > 0 ? this.floatView[0] : 440.0;
       const phaseIncrement = (2 * Math.PI * frequency) / rate;

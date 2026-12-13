@@ -8,7 +8,6 @@ export interface VowelFormantTarget {
   bandwidth1: number;
   bandwidth2: number;
   bandwidth3: number;
-  // Additive v5.7.2 SATB Singer's Formant Cluster (2.4-3.4 kHz)
   f4?: number;
   f5?: number;
   singersFormantHz?: number;
@@ -39,9 +38,6 @@ export interface DecomposedLyricPhonemes {
   codaDurationSec: number;
 }
 
-/**
- * Canonical Klatt vocal tract formant frequencies (F1, F2, F3 in Hz) for sung vowels.
- */
 export const VOWEL_FORMANT_TABLE: Record<string, VowelFormantTarget> = {
   IY: { vowelCode: 'IY', f1: 310, f2: 2400, f3: 3000, bandwidth1: 60, bandwidth2: 100, bandwidth3: 140 }, // "feel", "be"
   IH: { vowelCode: 'IH', f1: 420, f2: 1980, f3: 2600, bandwidth1: 65, bandwidth2: 100, bandwidth3: 140 }, // "it", "in"
@@ -55,9 +51,6 @@ export const VOWEL_FORMANT_TABLE: Record<string, VowelFormantTarget> = {
   ER: { vowelCode: 'ER', f1: 490, f2: 1380, f3: 1720, bandwidth1: 70, bandwidth2: 100, bandwidth3: 130 }, // "world", "her"
 };
 
-/**
- * Sundberg epilaryngeal Singer's Formant Cluster table across 2.4-3.4 kHz for SATB choral voices.
- */
 export const SATB_SINGERS_FORMANT_TABLE: Readonly<Record<SatbVoicePart, SatbSingersFormantSpec>> = {
   bass: {
     tractScale: 0.94,
@@ -109,10 +102,6 @@ function normalizeSatbPart(raw: string): SatbVoicePart {
   return 'tenor';
 }
 
-/**
- * Resolves vocal-tract-scaled Klatt vowel formants + dynamics-coupled SATB Singer's Formant Cluster.
- * Veto M-08: Single authoritative owner of soprano > G5 (784 Hz) Singer's Formant taper.
- */
 export function resolveSatbFormants(
   voicePart: SatbVoicePart | string,
   vowel: string,
@@ -128,7 +117,6 @@ export function resolveSatbFormants(
   const f2 = Math.round(base.f2 * part.tractScale);
   const f3 = Math.round(base.f3 * part.tractScale);
 
-  // Soprano jaw-opening F1 tracking + high-register Singer's Formant taper above G5 (784 Hz)
   let sopranoTaper = 1.0;
   if (normalizedPart === 'soprano' && f0Hz !== undefined && Number.isFinite(f0Hz)) {
     if (f0Hz > f1) {
@@ -177,7 +165,6 @@ export class PhonemeEngine {
       };
     }
 
-    // 1. Extract leading consonant cluster
     const match = clean.match(/^([^aeiouy]*?)([aeiouy]+)(.*)$/);
     const onsetStr = match ? match[1] : '';
     const vowelGraphemes = match ? match[2] : 'a';
@@ -203,12 +190,10 @@ export class PhonemeEngine {
     };
 
     const onset = classifyConsonant(onsetStr);
-    // Treat bare trailing orthographic 'h' on open vowels ("ah", "oh", "ooh", "eh", "uh") as silent length marker
     const effectiveCodaStr =
       codaStr === 'h' && /^(a+|e|o+|u)$/.test(vowelGraphemes) ? '' : codaStr;
     const coda = classifyConsonant(effectiveCodaStr);
 
-    // 2. Map English vowel/diphthong spelling + common words to primary & secondary Klatt formants
     let primaryVowel = VOWEL_FORMANT_TABLE.AA;
     let secondaryVowel: VowelFormantTarget | undefined;
 
@@ -224,7 +209,6 @@ export class PhonemeEngine {
       clean === 'i' ||
       (vowelGraphemes === 'i' && codaStr.endsWith('e'))
     ) {
-      // Diphthong /aɪ/ ("right", "night", "light"): AA -> IY
       primaryVowel = VOWEL_FORMANT_TABLE.AA;
       secondaryVowel = VOWEL_FORMANT_TABLE.IY;
     } else if (
@@ -233,7 +217,6 @@ export class PhonemeEngine {
       clean.includes('ow') ||
       clean.includes('ou')
     ) {
-      // Diphthong /aʊ/ ("out", "now"): AA -> UW
       primaryVowel = VOWEL_FORMANT_TABLE.AA;
       secondaryVowel = VOWEL_FORMANT_TABLE.UW;
     } else if (
@@ -243,7 +226,6 @@ export class PhonemeEngine {
       vowelGraphemes === 'oa' ||
       (vowelGraphemes === 'o' && codaStr.endsWith('e'))
     ) {
-      // Diphthong /oʊ/ ("go"): AO -> UW
       primaryVowel = VOWEL_FORMANT_TABLE.AO;
       secondaryVowel = VOWEL_FORMANT_TABLE.UW;
     } else if (
@@ -254,7 +236,6 @@ export class PhonemeEngine {
       vowelGraphemes === 'ai' ||
       (vowelGraphemes === 'a' && codaStr.endsWith('e'))
     ) {
-      // Diphthong /eɪ/ ("break"): EH -> IY
       primaryVowel = VOWEL_FORMANT_TABLE.EH;
       secondaryVowel = VOWEL_FORMANT_TABLE.IY;
     } else if (

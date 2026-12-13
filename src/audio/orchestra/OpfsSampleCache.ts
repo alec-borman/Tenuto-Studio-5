@@ -1,15 +1,3 @@
-/**
- * src/audio/orchestra/OpfsSampleCache.ts
- * Multi-tier compact Int16 PCM sample cache:
- *   L1 Bounded RAM LRU (default 48 MiB Int16 = 50% RAM cut vs Float32 [MGC-09])
- *   -> Tier 1: OPFS (Safari `createWritable` guard + `finally` probe cleanup [SE-05])
- *   -> Tier 2a: CacheStorage (`https://tenuto.local/sfz-pcm/` synthetic key [SE-05])
- *   -> Tier 2b: IndexedDB (getter try/catch + timeout/onblocked guard [SE-05, SE-07])
- *   -> Tier 3: Memory-LRU only (Electron file://, Safari private, jsdom/Node)
- *
- * Includes TS5P 32-byte binary codec, pre-skip trimmer, and off-thread Blob Worker
- * Float32 -> Int16 TPDF dither quantizer (`>>> 0` unsigned LCG [V-10]) with sync fallback.
- */
 
 import {
   CompactInt16Sample,
@@ -27,11 +15,9 @@ export interface OpfsSampleCacheConfig {
   maxMemoryBytes?: number;
   /** Default 512 MiB persistent disk cap. */
   maxDiskBytes?: number;
-  /** Enable Blob Web Worker for off-thread Float32->Int16 quantization (auto-falls back in jsdom/Node). */
   useWorker?: boolean;
   /** Optional override for testing tier fallback behavior. */
   preferredTier?: CacheTier;
-  /** Optional hook invoked when an entry is evicted from L1 RAM (prevents engine dual-pinning [MGC-09]). */
   onEvict?: (key: string) => void;
 }
 
@@ -55,10 +41,6 @@ export interface QuantizeOptions {
   loopStart?: number;
   /** Exclusive loop end frame index (-1 if none). */
   loopEnd?: number;
-  /**
-   * If true, `loopStart`/`loopEnd` are in pre-trim coordinates and will be shifted by `-skip`.
-   * Default `false` (post-trim coordinates per SfzRegion spec [V-09]).
-   */
   loopIndicesArePreTrim?: boolean;
   isProcedural?: boolean;
 }
@@ -73,9 +55,6 @@ const CACHE_SYNTHETIC_ORIGIN = 'https://tenuto.local/sfz-pcm/';
 const IDB_NAME = 'tenuto-sfz-pcm-db';
 const IDB_STORE = 'samples';
 
-/**
- * Safe headless / test environment detector (ZERO bare `process.env` [SE-02]).
- */
 export function isHeadlessTestEnv(): boolean {
   const hasNodeTestEnv =
     typeof process !== 'undefined' &&
@@ -131,9 +110,6 @@ export function buildSampleCacheKey(
   return `${sanitizeSegment(packVersion)}__${sanitizeSegment(instrumentId)}__${sanitizeSegment(regionId)}__${shortHash}`;
 }
 
-/**
- * Trims leading codec pre-skip frames from planar Float32 channels safely.
- */
 export function trimPreSkip(
   channelsFloat32: readonly Float32Array[],
   preSkipSamples: number
@@ -147,10 +123,6 @@ export function trimPreSkip(
   return channelsFloat32.map((ch) => ch.subarray(skip));
 }
 
-/**
- * Deterministic Float32 -> Int16 PCM quantizer with 1-LSB TPDF dither (`>>> 0` unsigned LCG [V-10])
- * and optional pre-skip trimming & loop bound clamping [V-09].
- */
 export function quantizeFloat32ToInt16Sync(
   channelsFloat32: readonly Float32Array[],
   sampleRate: number,
@@ -241,9 +213,6 @@ export function quantizeFloat32ToInt16Sync(
   };
 }
 
-/**
- * Serializes a `CompactInt16Sample` into the 32-byte header + planar Int16 `TS5P` binary wire format.
- */
 export function packCompactInt16Sample(sample: CompactInt16Sample): ArrayBuffer {
   const frameCount = sample.frameCount;
   const channels: 1 | 2 = sample.channels === 2 && sample.right ? 2 : 1;
@@ -275,9 +244,6 @@ export function packCompactInt16Sample(sample: CompactInt16Sample): ArrayBuffer 
   return buf;
 }
 
-/**
- * Deserializes and validates a `TS5P` binary buffer into a `CompactInt16Sample`.
- */
 export function unpackCompactInt16Sample(buffer: ArrayBuffer): CompactInt16Sample {
   if (!buffer || buffer.byteLength < TS5P_HEADER_BYTES) {
     throw new Error(`Invalid TS5P buffer: byteLength ${buffer?.byteLength ?? 0} < ${TS5P_HEADER_BYTES}.`);
@@ -322,7 +288,6 @@ export function unpackCompactInt16Sample(buffer: ArrayBuffer): CompactInt16Sampl
 
   const flags = view.getUint32(28, true);
 
-  // Copy into clean standalone Int16Arrays so callers can safely retain/evict independently
   const left = new Int16Array(frameCount);
   left.set(new Int16Array(buffer, TS5P_HEADER_BYTES, frameCount));
   let right: Int16Array | null = null;
@@ -520,7 +485,6 @@ class PcmQuantizeWorkerBridge {
       return quantizeFloat32ToInt16Sync(channelsFloat32, sampleRate, options);
     }
     try {
-      // Always copy inputs before transfer so caller AudioBuffer views are NEVER detached [V-10, MGC-17]
       const leftCopy = (channelsFloat32[0] ?? new Float32Array(0)).slice();
       const rightCopy = channelsFloat32.length >= 2 ? channelsFloat32[1].slice() : null;
       const id = this.nextId++;
@@ -620,7 +584,6 @@ async function probeOpfsDirectory(dirName: string): Promise<FileSystemDirectoryH
     try {
       const fh = await dir.getFileHandle(probeName, { create: true });
       created = true;
-      // CRITICAL SAFARI GUARD [SE-05]: Safari exposes getFileHandle on main thread, but createWritable is undefined
       if (typeof (fh as unknown as { createWritable?: unknown }).createWritable !== 'function') {
         return null;
       }
@@ -640,7 +603,6 @@ async function probeOpfsDirectory(dirName: string): Promise<FileSystemDirectoryH
 
 async function probeCacheStorage(cacheName: string): Promise<Cache | null> {
   try {
-    // Getter itself can throw SecurityError in Safari Private / sandboxed iframes [SE-05]
     const cs = (globalThis as unknown as { caches?: CacheStorage }).caches;
     if (!cs || typeof cs.open !== 'function') return null;
     const cache = await cs.open(cacheName);
@@ -697,18 +659,15 @@ export class OpfsSampleCache {
   private activeTier: CacheTier = 'memory-lru';
   private initialized = false;
 
-  // L1 Bounded RAM LRU (insertion order = least recently used first)
   private l1Ram = new Map<string, LruRamEntry>();
   private memoryBytes = 0;
 
-  // Persistent tier handles
   private opfsDir: FileSystemDirectoryHandle | null = null;
   private opfsMeta: OpfsMetaIndex = { packVersion: '', entries: {} };
   private cacheHandle: Cache | null = null;
   private idbHandle: IDBDatabase | null = null;
   private diskBytes = 0;
 
-  // Telemetry
   private hits = 0;
   private misses = 0;
   private evictions = 0;
@@ -768,7 +727,6 @@ export class OpfsSampleCache {
             this.activeTier = 'opfs';
             return this.activeTier;
           } catch {
-            // QuotaExceededError / SecurityError writing _meta.json -> fall through to next tier [P1-2]
             this.opfsDir = null;
             this.opfsMeta = { packVersion: this.packVersion, entries: {} };
             this.diskBytes = 0;
@@ -803,9 +761,6 @@ export class OpfsSampleCache {
     return this.activeTier;
   }
 
-  /**
-   * Synchronous L1 RAM lookup (zero async latency on audio scheduling path).
-   */
   public getSync(key: string, expectedSha256?: string): CompactInt16Sample | null {
     const entry = this.l1Ram.get(key);
     if (!entry) return null;
@@ -813,17 +768,12 @@ export class OpfsSampleCache {
       this.evictFromL1(key);
       return null;
     }
-    // Promote LRU
     this.l1Ram.delete(key);
     this.l1Ram.set(key, entry);
     this.hits++;
     return entry.sample;
   }
 
-  /**
-   * Async lookup: L1 RAM -> active persistent tier (OPFS / CacheStorage / IndexedDB),
-   * validating SHA-256 and evicting corrupted or mismatched entries.
-   */
   public async get(key: string, expectedSha256?: string): Promise<CompactInt16Sample | null> {
     if (!this.initialized) {
       await this.init();
@@ -855,10 +805,6 @@ export class OpfsSampleCache {
     return loaded.sample;
   }
 
-  /**
-   * Stores into L1 RAM LRU + write-through to active persistent tier.
-   * Downgrades cleanly to `memory-lru` on `QuotaExceededError` or `SecurityError` [SE-05].
-   */
   public async put(key: string, sample: CompactInt16Sample, sha256: string): Promise<void> {
     if (!this.initialized) {
       await this.init();
@@ -1001,12 +947,9 @@ export class OpfsSampleCache {
     }
   }
 
-  // --- Internal L1 LRU management ---
-
   private putIntoL1(key: string, sample: CompactInt16Sample, sha256: string): void {
     const byteLength = sample.byteLength;
     if (byteLength > this.maxMemoryBytes) {
-      // Reject oversized single entry from RAM cache rather than thrashing everything
       return;
     }
     if (this.l1Ram.has(key)) {
@@ -1055,8 +998,6 @@ export class OpfsSampleCache {
       this.idbHandle = null;
     }
   }
-
-  // --- OPFS Tier ---
 
   private async loadOrSweepOpfsMeta(): Promise<void> {
     if (!this.opfsDir) return;
@@ -1142,7 +1083,6 @@ export class OpfsSampleCache {
   private async writeToOpfs(key: string, binary: ArrayBuffer, sha256: string): Promise<void> {
     if (!this.opfsDir) return;
     const byteLength = binary.byteLength;
-    // Evict oldest disk entries if exceeding maxDiskBytes
     while (this.diskBytes + byteLength > this.maxDiskBytes) {
       let oldestKey: string | null = null;
       let oldestTs = Infinity;
@@ -1172,8 +1112,6 @@ export class OpfsSampleCache {
     this.diskBytes += byteLength;
     await this.saveOpfsMeta();
   }
-
-  // --- CacheStorage Tier ---
 
   private async sweepOldCacheStorageVersions(currentCacheName: string): Promise<void> {
     try {
@@ -1225,8 +1163,6 @@ export class OpfsSampleCache {
     await this.cacheHandle.put(url, resp);
     this.diskBytes += binary.byteLength;
   }
-
-  // --- IndexedDB Tier ---
 
   private async sweepOldIdbVersions(): Promise<void> {
     if (!this.idbHandle) return;
