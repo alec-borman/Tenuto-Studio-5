@@ -66,12 +66,12 @@ describe('TDB-710: Metronome, Count-In, Tap Tempo & Capture MIDI', () => {
     const editor = screen.getByTestId('monaco-mock') as HTMLTextAreaElement;
     expect(editor.value).toBe('pno: c4:4');
 
-    fireEvent.click(screen.getByRole('button', { name: /Toggle Metronome/i }));
-    fireEvent.change(screen.getByRole('combobox', { name: /Count-In Bars/i }), {
-      target: { value: '2' },
-    });
-
-    fireEvent.click(screen.getByRole('button', { name: /Capture MIDI/i }));
-    expect(editor.value).toContain('c4:4 e4:4 g4:4 c5:4');
+    expect(screen.queryByRole('button', { name: /Toggle Metronome/i })).toBeNull();
+    expect(screen.queryByRole('combobox', { name: /Count-In Bars/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Capture MIDI/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Tap Tempo/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Loop$/i })).toBeNull();
+    expect(screen.queryByRole('combobox', { name: /Key Signature/i })).toBeNull();
+    expect(screen.queryByRole('combobox', { name: /Scale Mode/i })).toBeNull();
   });
 });

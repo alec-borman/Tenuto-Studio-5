@@ -1862,21 +1862,6 @@ export default function SplitWorkspace() {
               📋 Paste .ten
             </button>
 
-            <button
-              type="button"
-              data-testid="stage-predownload-btn"
-              aria-label="Pre-Download Score Offline"
-              onClick={handlePredownloadScore}
-              className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-sky-500 text-black hover:bg-sky-400 cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
-              title="Pre-download SoundFont banks and pre-bake synth voices for offline playback"
-            >
-              {predownloadState.status === 'ready'
-                ? '✓ Cached'
-                : predownloadState.status === 'downloading'
-                  ? `⏳ ${predownloadState.percent ?? 0}%`
-                  : '⬇ Cache'}
-            </button>
-
             {isIphonePortrait && (
               <button
                 type="button"
