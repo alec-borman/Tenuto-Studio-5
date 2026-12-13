@@ -1,71 +1,18 @@
 # TENUTO STUDIO 5 (`v5.7.6`)
 
-Declarative code-to-music DAW, Three-Tier Hybrid Orchestral & Multi-Engine Synthesizer Workstation, and 60+ FPS scrolling score player built around the **Tenuto 5.0 / 6.0** DSL (`.ten`).
+Declarative code-to-music DAW and real-time score player powered by React, TypeScript, Vite, PixiJS, Monaco Editor, and **SpessaSynth** (Tier 1 MIT `.sf3`/`.sf2` orchestral synthesis + unified synth/FX engine).
 
-- **Live Web App:** [tenuto-studio-5-production.up.railway.app](https://tenuto-studio-5-production.up.railway.app/)
-- **Grammar & Prompt Guide:** [`TENUTO_GRAMMAR.md`](./TENUTO_GRAMMAR.md)
-- **Composition Manual & Blueprints:** [`Definitive Guide to Tenuto Composition.md`](./Definitive%20Guide%20to%20Tenuto%20Composition.md)
-- **Third-Party Licenses:** [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)
+## Key Features
+- **Declarative `.ten` Compiler**: Full lexer, parser, polyphonic voice/chord compiler, tempo maps, microtuning, and live bidirectional AST mutator (`TENUTO_GRAMMAR.md`).
+- **Tier 1 SF3 Orchestral Audio**: Auto-fetches and caches MIT `.sf3` SoundFonts in OPFS/CacheStorage/IndexedDB via `SpessaSynthAdapter` with 48+ MIDI channel allocation, live `AudioWorklet` playback, native `ConvolverNode` hall reverb, and offline WAV export.
+- **Unified Synth & FX Engine**: Subtractive, FM, Reese, pad, physical-modeling, modular prefix (`sc:*`, `plaits:*`, `stk:*`, `sp:*`), and drum-rack synthesis paired with 29 audio FX devices.
+- **Multi-View Studio**: Piano Roll (`WebGPUCanvas`), Guitar Tab & Chord Flow (`TabChordFlowView`), Arrangement Timeline, Session Clip Launcher, Mixer, Inspector, Device Chain, and Monaco Code Editor.
+- **Versioned Song Publishing**: Track and diff published scores in `published/`.
 
-## Overview
-
-In Tenuto Studio 5, `.ten` source code is the single source of truth:
-
-- **Bi-Directional Editing:** Editing code updates all four views (`Piano Roll`, `Tab / Chord Flow`, `Session View`, `Arrangement View`) and three docks (`Mixer`, `Devices`, `Inspector`), and visual edits surgically patch the exact character range in the Monaco editor without losing comments or formatting.
-- **Multi-Engine Audio:**
-  - **Three-Tier Hybrid Orchestra (`style=standard`):** Tier 1 SF2/SF3 playback via Apache-2.0 `SpessaSynth` (`MS Basic.sf3` / `GeneralUser GS v2.0.3` / user SoundFont uploads), Tier 2 SFZ-Subset Int16 multi-samples with OPFS/Cache/IDB caching, and Tier 3 zero-alloc acoustic DSP (5-mute bank, SATB Singer's Formant, harp sympathetic resonance, Concert Hall 4-tap ISM + ISO 9613-1 air absorption + True Stereo reverb).
-  - **Synthesizers & Waveguides:** Continuous analog/hybrid synths (`style=synth`), SuperCollider UGen graphs (`sc:*`), Eurorack Plaits/Rings/Clouds (`mi:*`), DaisySP & Stanford STK physical waveguides (`daisy:*`, `stk:*`), Soundpipe/Csound (`sp:*`), Vocal Simpler (`style=simpler`), and 128-pad Drum Rack (`style=grid`).
-  - **42+ Audio Effects:** Track, group, return, and per-note `.fx(...)` including OTT, phase disperser, frequency shifter, chord resonator, LR-4 crossover, Ghost VCA sidechain, 20-band talking vocoder, Signalsmith FDN/stretch/chorus, Airwindows, Dattorro plate, PaulStretch, ChowTape, and mastering outboard processors.
-- **Dual-Domain Time:** Metrical `measure N`, unmetered `flow` (Solesmes neumes, Couperin liaisons, rubato), chronometric `timeline` (`:350ms`, `:4.5s`, `%anchor`/`@anchor`), phasing `loop`, and seeded aleatory `box` + `cue`.
-- **Universal Export:** `.wav` (chunked streaming export), `.scd`, `.strudel`, `.musicxml`, and `.dsp`.
-
-## Installation & Desktop Packaging
-
-### macOS Desktop App (`.pkg`)
-
-```bash
-git clone https://github.com/alec-borman/Tenuto-Studio-5.git
-cd Tenuto-Studio-5
-npm install
-npm run electron:build:mac
-open release/"Tenuto Studio 5-5.7.6-arm64.pkg"
-```
-
-### Windows Desktop App (`.exe`)
-
-```bash
-git clone https://github.com/alec-borman/Tenuto-Studio-5.git
-cd Tenuto-Studio-5
-npm install
-npm run electron:build:win
-```
-
-### Local Development & Verification
-
-```bash
-npm install
-npm run dev           # Start dev server on http://localhost:3000
-npm run clean:bloat   # Purge unreferenced paste dumps / bloat artifacts
-npm run lint          # TypeScript check (tsc --noEmit)
-npx vitest run        # Run Vitest suite
-npm run build         # Build production bundle (see repomix.config.json for repo packing)
-```
-
-## Architecture
-
-- `src/parser/` — Lexer, `DocumentParser`, `ASTSerializer`, `IncrementalCompiler`, `PitchEngine`, `TemporalEngine`
-- `src/audio/` — `StudioAudioEngine`, `SoundfontLibrary`, `TenutoProcessor`, `AudioRingBuffer`, `VoiceBakePool`, `AutomationEngine`, `GrooveEngine`, `FollowActionEngine`, `SpatialAudioMatrix`, `PhonemeEngine`
-- `src/audio/orchestra/` — `SpessaSynthAdapter`, `OrchestralEngineCore`, `SfzSampleEngine`, `ConcertHallStage`, `OrchestralDynamicsDsp`, `PerformanceArticulationEngine`, `OpfsSampleCache`
-- `src/audio/synths/`, `src/audio/fx/`, `src/audio/scsynth/`, `src/audio/eurorack/`, `src/audio/daisy/`, `src/audio/soundpipe/`, `src/audio/dubstep/`, `src/audio/export/` — Native DSP engines and exporters
-- `src/components/` — `SplitWorkspace`, `Transport`, `CodeEditor`, `WebGPUCanvas`, `TabChordFlowView`, `SessionView`, `ArrangementView`, `Mixer`, `DeviceChainDock`, `Inspector`, `AutomationLaneEditor`, `PublishedSongsModal`
-- `src/mutator/` — `TopologicalMutator`, `MidiTransformAndGeneratorEngine`
-- `published/` — Versioned user compositions and revision diffs
-
-## Release Highlights (`v5.7.6`)
-
-- 48-track SoundFont channel allocation (`addNewChannel()` beyond 16, skipping GM drum channel 9 for melodic tracks), isolated `.niente` CC11 fades, safe GM CC1 vibrato modulation, and concert hall return bus routing through Tier 1 SF3/SF2 SoundFonts.
-- Real-time 60+ FPS virtualized Piano Roll & Tab/Chord Flow rendering, chunked streaming WAV export, and bounded Int16 SoundFont memory management.
-
-## License
-
-MIT — see [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) for bundled permissive library and sample attributions.
+## Commands
+- `npm run dev` — Start Vite dev server on port 3000.
+- `npm run build` — Build production bundle (including `spessasynth_processor.min.js`).
+- `npm run lint` — Run TypeScript typecheck (`tsc --noEmit`).
+- `npx vitest run` — Run offline test suite.
+- `npm run electron:build:mac` / `npm run electron:build:win` — Package desktop builds (`electron-builder.json`).
+- Repository packing rules are configured in `repomix.config.json`.
