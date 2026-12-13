@@ -1,5 +1,7 @@
 import React, { useMemo } from 'react';
-import { ClipDefinition, CompiledScore, TrackDefinition } from '../parser/DocumentParser';
+import { CompiledScore, ClipDefinition, TrackDefinition } from '../parser/DocumentParser';
+import { AtomicEvent } from '../parser/ASTSerializer';
+import { FollowActionEngine } from '../audio/FollowActionEngine';
 
 export interface SessionViewProps {
   score: CompiledScore | null;
@@ -16,11 +18,30 @@ export interface SessionViewProps {
   onTriggerFollowAction?: (clip: ClipDefinition, nextClip: ClipDefinition | null) => void;
 }
 
+interface NormalizedSceneRow {
+  index: number;
+  name: string;
+  tempo?: number;
+  time?: string;
+  clipsByTrack: Record<string, ClipDefinition>;
+}
+
+const TRACK_ACCENTS = [
+  '#3B82F6',
+  '#A855F7',
+  '#10B981',
+  '#F59E0B',
+  '#EC4899',
+  '#06B6D4',
+  '#8B5CF6',
+  '#EAB308',
+];
+
 export default function SessionView({
   score,
   activeClipsByTrack,
   selectedClipId,
-  quantizeLaunch = '1 Bar',
+  quantizeLaunch = '1/1',
   onQuantizeLaunchChange,
   onLaunchClip,
   onStopTrackClip,
@@ -28,112 +49,353 @@ export default function SessionView({
   onLaunchScene,
   onSelectClip,
   onCreateClipInSlot,
+  onTriggerFollowAction,
 }: SessionViewProps) {
-  const tracks: TrackDefinition[] = score?.defs ?? [];
-  const clips: ClipDefinition[] = score?.clips ?? [];
-  const scenes = useMemo(() => {
-    if (score?.scenes?.length) return score.scenes;
-    const maxIdx = clips.reduce((m, c) => Math.max(m, c.sceneIndex ?? 0), 3);
-    return Array.from({ length: maxIdx + 1 }, (_, i) => ({ index: i, name: `Scene ${i + 1}`, tempo: undefined }));
-  }, [score, clips]);
+  const tracks: TrackDefinition[] = useMemo(() => {
+    const defs = score?.defs?.filter((d) => !d.isReturn) || [];
+    if (defs.length > 0) return defs;
+    return [
+      {
+        id: 'pno',
+        name: 'PNO',
+        style: 'standard',
+        patch: 'salamander_grand',
+        volume: 100,
+        pan: 0,
+        fx: [],
+      },
+    ];
+  }, [score]);
+
+  const sceneRows: NormalizedSceneRow[] = useMemo(() => {
+    if (!score) return [];
+
+    if (score.scenes && score.scenes.length > 0) {
+      const clipsList = score.clips || [];
+      return score.scenes.map((sc) => {
+        const clipsByTrack: Record<string, ClipDefinition> = {};
+        for (const clip of clipsList) {
+          if (clip.sceneIndex === sc.index || sc.clipIds.includes(clip.id)) {
+            clipsByTrack[clip.trackId] = clip;
+          }
+        }
+        return {
+          index: sc.index,
+          name: sc.name || `Scene ${sc.index}`,
+          tempo: sc.tempo,
+          time: sc.time,
+          clipsByTrack,
+        };
+      });
+    }
+
+    const measureNums = Array.from(
+      new Set((score.events || []).map((e) => e.measureNumber || 1))
+    ).sort((a, b) => a - b);
+
+    const effectiveMeasures = measureNums.length > 0 ? measureNums.slice(0, 16) : [1];
+
+    return effectiveMeasures.map((mNum, idx) => {
+      const clipsByTrack: Record<string, ClipDefinition> = {};
+      for (const track of tracks) {
+        const trackEvents = (score.events || []).filter(
+          (e) => (e.trackId || 'pno') === track.id && (e.measureNumber || 1) === mNum
+        );
+        if (trackEvents.length > 0) {
+          const minWhole = Math.min(
+            ...trackEvents.map((e) =>
+              e.startTime ? e.startTime.numerator / e.startTime.denominator : 0
+            )
+          );
+          const normalizedEvents: AtomicEvent[] = trackEvents.map((ev) => {
+            const st = ev.startTime
+              ? ev.startTime.numerator / ev.startTime.denominator
+              : 0;
+            const relWhole = Math.max(0, st - minWhole);
+            return {
+              ...ev,
+              startTime: { numerator: Math.round(relWhole * 64), denominator: 64 },
+            };
+          });
+
+          clipsByTrack[track.id] = {
+            id: `virtual_m${mNum}_${track.id}`,
+            name: `M${mNum} ${track.id}`,
+            trackId: track.id,
+            sceneIndex: idx + 1,
+            bars: 1,
+            loop: true,
+            events: normalizedEvents,
+          };
+        }
+      }
+      return {
+        index: idx + 1,
+        name: `Measure ${mNum}`,
+        clipsByTrack,
+      };
+    });
+  }, [score, tracks]);
 
   return (
-    <div className="flex flex-col h-full bg-zinc-950 text-zinc-100 text-xs overflow-auto p-3 gap-3 select-none">
-      <div className="flex items-center justify-between">
-        <span className="font-semibold text-sky-400">Session Clip Matrix</span>
-        <div className="flex items-center gap-2">
-          <select
-            aria-label="Launch Quantization"
-            value={quantizeLaunch}
-            onChange={(e) => onQuantizeLaunchChange?.(e.target.value)}
-            className="bg-zinc-900 border border-zinc-700 rounded px-2 py-0.5"
-          >
-            <option value="None">None</option>
-            <option value="1/4">1/4</option>
-            <option value="1 Bar">1 Bar</option>
-            <option value="2 Bars">2 Bars</option>
-          </select>
-          <button
-            type="button"
-            onClick={onStopAllClips}
-            className="px-2 py-0.5 rounded bg-rose-700 hover:bg-rose-600 text-white font-medium"
-          >
-            Stop All
-          </button>
+    <div
+      data-testid="session-view-container"
+      className="w-full h-full flex flex-col bg-slate-950 text-slate-200 font-mono text-xs overflow-hidden select-none"
+    >
+      {/* Session View Header & Quantize Launch Bar */}
+      <div className="px-4 py-2 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-3">
+          <span className="font-semibold text-slate-200 uppercase tracking-wider text-[11px]">
+            Session Clip Matrix ({sceneRows.length} Scenes × {tracks.length} Tracks)
+          </span>
+          <span className="text-slate-600">|</span>
+          <div className="flex items-center gap-1.5">
+            <label htmlFor="session-quantize-select" className="text-[11px] text-slate-400">
+              Launch Quantize:
+            </label>
+            <select
+              id="session-quantize-select"
+              aria-label="Launch Quantization"
+              value={quantizeLaunch}
+              onChange={(e) => onQuantizeLaunchChange?.(e.target.value)}
+              className="bg-slate-950 border border-slate-700 text-emerald-400 text-[11px] rounded px-2 py-0.5 outline-none cursor-pointer"
+            >
+              <option value="none">None</option>
+              <option value="1/8">1/8</option>
+              <option value="1/4">1/4</option>
+              <option value="1/2">1/2</option>
+              <option value="1/1">1 Bar (1/1)</option>
+              <option value="2/1">2 Bars</option>
+              <option value="4/1">4 Bars</option>
+            </select>
+          </div>
         </div>
+
+        <button
+          type="button"
+          aria-label="Stop All Session Clips"
+          onClick={onStopAllClips}
+          className="px-3 py-1 rounded bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/50 text-rose-300 text-[11px] font-semibold transition-colors cursor-pointer"
+        >
+          ■ Stop All Clips
+        </button>
       </div>
 
-      <div className="overflow-x-auto">
-        <table className="border-collapse w-full">
+      {/* 2D Track-by-Scene Clip Matrix */}
+      <div className="flex-1 overflow-auto p-3">
+        <table className="w-full border-collapse table-fixed min-w-[640px]">
           <thead>
             <tr>
-              {tracks.map((t) => (
-                <th key={t.id} className="border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-left min-w-28">
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="truncate">{t.name || t.id}</span>
-                    <button
-                      type="button"
-                      onClick={() => onStopTrackClip(t.id)}
-                      className="px-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[10px]"
-                      title="Stop Track"
-                    >
-                      ■
-                    </button>
-                  </div>
-                </th>
-              ))}
-              <th className="border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-left w-28">Scenes</th>
+              {tracks.map((track, tIdx) => {
+                const color = TRACK_ACCENTS[tIdx % TRACK_ACCENTS.length];
+                return (
+                  <th
+                    key={track.id}
+                    className="p-1.5 text-left bg-slate-900 border border-slate-800 align-top"
+                  >
+                    <div
+                      className="h-1 w-full rounded-full mb-1.5"
+                      style={{ backgroundColor: color }}
+                    />
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="font-bold text-slate-100 truncate">{track.name}</span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-950 text-slate-400">
+                        {track.id}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-500 truncate mt-0.5">
+                      {track.style} • {track.patch}
+                    </div>
+                  </th>
+                );
+              })}
+
+              {/* Master Scene Column Header */}
+              <th className="w-44 p-1.5 text-left bg-slate-900/95 border border-slate-800 align-top">
+                <div className="h-1 w-full rounded-full mb-1.5 bg-emerald-500" />
+                <div className="font-bold text-emerald-400 uppercase tracking-wider text-[11px]">
+                  Master Scenes
+                </div>
+                <div className="text-[10px] text-slate-500 mt-0.5">Row Launchers</div>
+              </th>
             </tr>
           </thead>
+
           <tbody>
-            {scenes.map((scene, sIdx) => {
-              const sceneClips = clips.filter((c) => (c.sceneIndex ?? 0) === sIdx);
+            {sceneRows.map((scene) => {
+              const rowClips = Object.values(scene.clipsByTrack);
               return (
-                <tr key={sIdx}>
-                  {tracks.map((t) => {
-                    const clip = sceneClips.find((c) => c.trackId === t.id);
-                    const isActive = clip && activeClipsByTrack[t.id] === clip.id;
-                    const isSel = clip && selectedClipId === clip.id;
+                <tr key={scene.index} data-testid={`session-scene-row-${scene.index}`}>
+                  {tracks.map((track, tIdx) => {
+                    const clip = scene.clipsByTrack[track.id];
+                    const isActive = activeClipsByTrack[track.id] === clip?.id && Boolean(clip);
+                    const isSelected = selectedClipId === clip?.id && Boolean(clip);
+                    const accent = TRACK_ACCENTS[tIdx % TRACK_ACCENTS.length];
+
+                    if (!clip) {
+                      return (
+                        <td
+                          key={track.id}
+                          className="p-1 bg-slate-950/60 border border-slate-800/80 h-14 align-middle"
+                        >
+                          <div className="w-full h-full flex items-center justify-between px-2 rounded bg-slate-900/30 hover:bg-slate-900/70 transition-colors">
+                            <button
+                              type="button"
+                              aria-label={`Stop track ${track.id} in scene ${scene.index}`}
+                              onClick={() => onStopTrackClip(track.id)}
+                              className="text-slate-600 hover:text-slate-300 text-[11px] cursor-pointer"
+                              title="Stop Clip on Track"
+                            >
+                              ■
+                            </button>
+                            {onCreateClipInSlot && (
+                              <button
+                                type="button"
+                                aria-label={`Create clip on ${track.id} scene ${scene.index}`}
+                                onClick={() => onCreateClipInSlot(track.id, scene.index)}
+                                className="text-[10px] text-slate-500 hover:text-blue-400 font-semibold cursor-pointer"
+                              >
+                                + Clip
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      );
+                    }
+
                     return (
-                      <td key={t.id} className="border border-zinc-800/80 p-1">
-                        {clip ? (
-                          <button
-                            type="button"
-                            onClick={() => { onSelectClip?.(clip); onLaunchClip(clip); }}
-                            className={`w-full px-2 py-1.5 rounded text-left truncate font-medium ${
-                              isActive
-                                ? 'bg-emerald-600 text-white'
-                                : isSel
-                                  ? 'bg-sky-700 text-white'
-                                  : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200'
-                            }`}
-                          >
-                            ▶ {clip.name || clip.id}
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => onCreateClipInSlot?.(t.id, sIdx)}
-                            className="w-full py-1.5 rounded bg-zinc-900/50 hover:bg-zinc-800 text-zinc-600"
-                          >
-                            +
-                          </button>
-                        )}
+                      <td
+                        key={track.id}
+                        className="p-1 bg-slate-950 border border-slate-800 h-14 align-middle"
+                      >
+                        <div
+                          onClick={() => onSelectClip?.(clip)}
+                          className={`w-full h-full rounded px-2 py-1.5 flex items-center justify-between gap-2 cursor-pointer transition-all border ${
+                            isActive
+                              ? 'bg-emerald-950/60 border-emerald-400 shadow-[0_0_10px_rgba(16,185,129,0.25)]'
+                              : isSelected
+                                ? 'bg-slate-800 border-blue-400'
+                                : 'bg-slate-900 hover:bg-slate-800/80 border-slate-700/80'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <button
+                              type="button"
+                              aria-label={`Launch clip ${clip.id}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onLaunchClip(clip);
+                              }}
+                              className={`w-6 h-6 rounded flex items-center justify-center text-xs font-bold shrink-0 cursor-pointer transition-colors ${
+                                isActive
+                                  ? 'bg-emerald-500 text-slate-950'
+                                  : 'bg-slate-800 hover:bg-blue-600 text-white'
+                              }`}
+                              style={!isActive ? { borderLeft: `3px solid ${accent}` } : undefined}
+                              title={`Launch Clip: ${clip.name}`}
+                            >
+                              ▶
+                            </button>
+                            <div className="min-w-0">
+                              <div className="font-semibold text-slate-100 truncate text-[11px]">
+                                {clip.name}
+                              </div>
+                              <div className="text-[10px] text-slate-400 flex items-center gap-1.5">
+                                <span>{clip.bars}b</span>
+                                <span>•</span>
+                                <span>{clip.events.length} ev</span>
+                                {clip.followAction && (
+                                  <button
+                                    type="button"
+                                    aria-label={`Trigger follow action for ${clip.id}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      const trackClips = sceneRows
+                                        .map((r) => r.clipsByTrack[track.id])
+                                        .filter(Boolean) as ClipDefinition[];
+                                      const res = FollowActionEngine.resolveNextClip(clip, trackClips);
+                                      if (onTriggerFollowAction) {
+                                        onTriggerFollowAction(clip, res.targetClip);
+                                      } else if (res.targetClip) {
+                                        onLaunchClip(res.targetClip);
+                                      } else if (res.action === 'stop') {
+                                        onStopTrackClip(track.id);
+                                      }
+                                    }}
+                                    className="px-1 py-0.2 rounded bg-amber-500/20 hover:bg-amber-500/35 text-amber-300 font-semibold cursor-pointer"
+                                    title={`Follow Action (${clip.followAction.bars}b): ${clip.followAction.actionA} (${clip.followAction.chanceA}%) / ${clip.followAction.actionB} (${clip.followAction.chanceB}%)`}
+                                  >
+                                    → {clip.followAction.actionA} ({clip.followAction.chanceA}%)
+                                  </button>
+                                )}
+                                {clip.events.some(
+                                  (ev) => ev.physics?.chance !== undefined || ev.physics?.pickOne
+                                ) && (
+                                  <span
+                                    className="px-1 rounded bg-purple-500/20 text-purple-300 text-[9px]"
+                                    title="Contains Note Probability / Chance Groups"
+                                  >
+                                    🎲 %
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          {isActive && (
+                            <span className="text-[9px] uppercase font-bold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 shrink-0">
+                              Active
+                            </span>
+                          )}
+                        </div>
                       </td>
                     );
                   })}
-                  <td className="border border-zinc-800/80 p-1">
-                    <button
-                      type="button"
-                      onClick={() => onLaunchScene(sIdx, sceneClips, scene.tempo)}
-                      className="w-full px-2 py-1.5 rounded bg-indigo-700/80 hover:bg-indigo-600 text-white font-medium truncate"
-                    >
-                      ▶ {scene.name || `Scene ${sIdx + 1}`}
-                    </button>
+
+                  {/* Master Scene Launch Cell */}
+                  <td className="p-1 bg-slate-900/60 border border-slate-800 h-14 align-middle">
+                    <div className="w-full h-full flex items-center justify-between px-2.5 py-1.5 rounded bg-slate-900 border border-slate-800">
+                      <div className="min-w-0">
+                        <div className="font-bold text-emerald-300 truncate text-[11px]">
+                          {scene.index}. {scene.name}
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          {scene.tempo ? `${scene.tempo} BPM` : `${rowClips.length} Clips`}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label={`Launch scene ${scene.index}`}
+                        onClick={() => onLaunchScene(scene.index, rowClips, scene.tempo)}
+                        className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] cursor-pointer shrink-0 shadow-sm"
+                        title={`Launch Scene ${scene.index}: ${scene.name}`}
+                      >
+                        ▶ Scene
+                      </button>
+                    </div>
                   </td>
                 </tr>
               );
             })}
+
+            {/* Bottom Track Stop Row */}
+            <tr>
+              {tracks.map((track) => (
+                <td key={track.id} className="p-1.5 bg-slate-900 border border-slate-800">
+                  <button
+                    type="button"
+                    aria-label={`Stop track ${track.id}`}
+                    onClick={() => onStopTrackClip(track.id)}
+                    className="w-full py-1 rounded bg-slate-950 hover:bg-rose-950/50 border border-slate-800 hover:border-rose-500/40 text-slate-400 hover:text-rose-300 text-[10px] font-semibold uppercase tracking-wider transition-colors cursor-pointer"
+                  >
+                    ■ Stop {track.id}
+                  </button>
+                </td>
+              ))}
+              <td className="p-1.5 bg-slate-900 border border-slate-800 text-center">
+                <span className="text-[10px] text-slate-500 uppercase">Track Stop Bar</span>
+              </td>
+            </tr>
           </tbody>
         </table>
       </div>

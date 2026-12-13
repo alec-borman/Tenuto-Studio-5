@@ -106,7 +106,7 @@ function TransportInner({
           ? { label: 'Loading SF3...', className: 'text-amber-300' }
           : { label: 'Fallback: Procedural', className: 'text-slate-400' };
   const hasSecondTier = Boolean(
-    onMainViewChange || onToggleBottomDock || onToggleCodeVisible
+    onMainViewChange || onToggleBottomDock || onToggleCodeVisible || onKeyScaleChange
   );
 
   return (
@@ -189,8 +189,85 @@ function TransportInner({
             </button>
           )}
 
+          {onToggleLoop && (
+            <button
+              type="button"
+              onClick={onToggleLoop}
+              className={`${
+                isLooping
+                  ? 'bg-indigo-600/30 border-indigo-500 text-indigo-300'
+                  : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+              } border font-semibold py-1 px-2.5 rounded-md text-xs uppercase transition-colors cursor-pointer whitespace-nowrap shrink-0`}
+            >
+              Loop
+            </button>
+          )}
+
+          {onTapTempo && (
+            <button
+              type="button"
+              aria-label="Tap Tempo"
+              onClick={onTapTempo}
+              className="bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-300 font-semibold py-1 px-2 rounded-md text-xs uppercase transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="Tap repeatedly to set project BPM"
+            >
+              Tap
+            </button>
+          )}
+
+          {onToggleMetronome && (
+            <button
+              type="button"
+              aria-label="Toggle Metronome"
+              onClick={onToggleMetronome}
+              className={`${
+                isMetronomeEnabled
+                  ? 'bg-amber-500/25 border-amber-500 text-amber-300'
+                  : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+              } border font-semibold py-1 px-2 rounded-md text-xs uppercase transition-colors cursor-pointer whitespace-nowrap shrink-0`}
+              title="Toggle Metronome Click Track"
+            >
+              Click
+            </button>
+          )}
+
+          {onCountInBarsChange && (
+            <select
+              aria-label="Count-In Bars"
+              value={countInBars}
+              onChange={(e) => onCountInBarsChange(parseInt(e.target.value, 10))}
+              className="bg-slate-950 border border-slate-800 text-slate-300 text-xs rounded-md px-1.5 py-1 outline-none cursor-pointer whitespace-nowrap shrink-0"
+              title="Recording / Launch Count-In Bars"
+            >
+              <option value={0}>No Count-In</option>
+              <option value={1}>1 Bar In</option>
+              <option value={2}>2 Bars In</option>
+              <option value={4}>4 Bars In</option>
+            </select>
+          )}
+
+          {onCaptureMidi && (
+            <button
+              type="button"
+              aria-label="Capture MIDI"
+              onClick={onCaptureMidi}
+              className="bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/50 text-purple-300 font-semibold py-1 px-2.5 rounded-md text-xs uppercase transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="Retroactively capture notes into a new .ten measure"
+            >
+              Capture
+            </button>
+          )}
+
           {/* Compact Clock & Tempo Pill */}
           <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-md px-2.5 py-1 text-xs font-mono whitespace-nowrap shrink-0">
+            {!hasSecondTier && (
+              <>
+                <span className="text-slate-300 truncate max-w-[140px]" title={title}>
+                  {title}
+                </span>
+                <span className="text-slate-700">|</span>
+              </>
+            )}
             <span className="text-emerald-400 font-semibold whitespace-nowrap">{tempo} BPM</span>
             <span className="text-slate-400 whitespace-nowrap">{timeSignature}</span>
             <span className="text-slate-700">|</span>
@@ -237,6 +314,30 @@ function TransportInner({
                 {masterVolume}%
               </span>
             </div>
+          )}
+
+          {onPredownloadScore && (
+            <button
+              type="button"
+              data-testid="predownload-score-btn"
+              aria-label="Pre-Download Score Audio and Samples"
+              disabled={predownloadState?.status === 'downloading'}
+              onClick={onPredownloadScore}
+              className={`border text-xs font-semibold py-1 px-2.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                predownloadState?.status === 'ready'
+                  ? 'bg-teal-500/25 border-teal-400/60 text-teal-200'
+                  : predownloadState?.status === 'downloading'
+                    ? 'bg-amber-500/20 border-amber-400/50 text-amber-200 cursor-wait'
+                    : 'bg-sky-600/20 hover:bg-sky-600/30 border-sky-500/50 text-sky-200'
+              }`}
+              title="Pre-download all SoundFont samples and pre-bake all synth voices for offline / bad-internet playback"
+            >
+              {predownloadState?.status === 'downloading'
+                ? `⏳ ${predownloadState.label || `Caching ${predownloadState.percent ?? 0}%...`}`
+                : predownloadState?.status === 'ready'
+                  ? '✓ Cached Offline'
+                  : '⬇ Pre-Download'}
+            </button>
           )}
 
           {onExportWav && (
@@ -337,7 +438,7 @@ function TransportInner({
               : 'h-9 px-3 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar'
           } w-full bg-slate-950/90 border-t border-slate-800/80`}
         >
-          {/* Left: .ten Code Toggle */}
+          {/* Left: .ten Code Toggle, Active Score Title & Global Key/Scale Selectors */}
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             {onToggleCodeVisible && (
               <button
@@ -353,6 +454,48 @@ function TransportInner({
               >
                 {isCodeVisible !== false ? '◀ Hide .ten Code' : '▶ Show .ten Code'}
               </button>
+            )}
+
+            <div className="flex items-center gap-2 bg-slate-900 border border-slate-800 rounded px-2.5 py-0.5 text-[11px] font-mono whitespace-nowrap">
+              <span className="text-slate-400">Score:</span>
+              <span className="text-slate-200 font-semibold truncate max-w-[220px]" title={title}>
+                {title}
+              </span>
+            </div>
+
+            {onKeyScaleChange && (
+              <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded px-2 py-0.5 text-[11px] font-mono whitespace-nowrap">
+                <span className="text-slate-400">Key:</span>
+                <select
+                  aria-label="Key Signature"
+                  value={rootKey || 'C'}
+                  onChange={(e) => onKeyScaleChange(e.target.value, scaleName || 'chromatic')}
+                  className="bg-slate-950 border border-slate-700 text-amber-300 text-[11px] rounded px-1.5 py-0.2 outline-none cursor-pointer"
+                >
+                  {['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'].map((k) => (
+                    <option key={k} value={k}>
+                      {k}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Scale Mode"
+                  value={scaleName || 'chromatic'}
+                  onChange={(e) => onKeyScaleChange(rootKey || 'C', e.target.value)}
+                  className="bg-slate-950 border border-slate-700 text-cyan-300 text-[11px] rounded px-1.5 py-0.2 outline-none cursor-pointer"
+                >
+                  <option value="chromatic">Chromatic</option>
+                  <option value="major">Major</option>
+                  <option value="minor">Minor</option>
+                  <option value="harmonic_minor">Harmonic Minor</option>
+                  <option value="dorian">Dorian</option>
+                  <option value="phrygian">Phrygian</option>
+                  <option value="lydian">Lydian</option>
+                  <option value="mixolydian">Mixolydian</option>
+                  <option value="minor_pentatonic">Minor Pentatonic</option>
+                  <option value="blues">Blues</option>
+                </select>
+              </div>
             )}
           </div>
 

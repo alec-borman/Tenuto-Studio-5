@@ -1,168 +1,650 @@
+
 export interface PointQueryOptions {
   inclusiveEnd?: boolean;
   startEps?: number;
   endEps?: number;
 }
 
+const BLOCK_SHIFT = 6; // 64
+const BLOCK_SIZE = 1 << BLOCK_SHIFT;
+const BLOCK_MASK = BLOCK_SIZE - 1;
+
+const SUPER_BLOCK_SHIFT = 12; // 4096
+const SUPER_BLOCK_SIZE = 1 << SUPER_BLOCK_SHIFT;
+const SUPER_BLOCK_MASK = SUPER_BLOCK_SIZE - 1;
+
 export class IntervalTimeIndex<T> {
   private readonly items: T[];
   private readonly starts: Float64Array;
   private readonly ends: Float64Array;
   private readonly prefixMaxEnd: Float64Array;
+  private readonly blockMaxEnd: Float64Array;
+  private readonly superBlockMaxEnd: Float64Array;
+
   public readonly length: number;
   public readonly maxEnd: number;
 
-  constructor(source: readonly T[], getStart: (item: T) => number, getEnd: (item: T) => number) {
-    const decorated = source.map((item) => {
-      const s = getStart(item);
-      const e = Math.max(s, getEnd(item));
-      return { item, s: Number.isFinite(s) ? s : 0, e: Number.isFinite(e) ? e : 0 };
-    });
-    decorated.sort((a, b) => a.s - b.s || a.e - b.e);
-    const n = decorated.length;
+  private static readonly EMPTY_INSTANCE = new IntervalTimeIndex<unknown>(
+    [],
+    () => 0,
+    () => 0
+  );
+
+  constructor(
+    source: readonly T[],
+    getStart: (item: T) => number,
+    getEnd: (item: T) => number
+  ) {
+    const n = source.length;
     this.length = n;
-    this.items = new Array(n);
-    this.starts = new Float64Array(n);
-    this.ends = new Float64Array(n);
-    this.prefixMaxEnd = new Float64Array(n);
-    let maxE = 0;
-    for (let i = 0; i < n; i++) {
-      this.items[i] = decorated[i].item;
-      this.starts[i] = decorated[i].s;
-      this.ends[i] = decorated[i].e;
-      if (decorated[i].e > maxE) maxE = decorated[i].e;
-      this.prefixMaxEnd[i] = maxE;
+
+    if (n === 0) {
+      this.items = [];
+      this.starts = new Float64Array(0);
+      this.ends = new Float64Array(0);
+      this.prefixMaxEnd = new Float64Array(0);
+      this.blockMaxEnd = new Float64Array(0);
+      this.superBlockMaxEnd = new Float64Array(0);
+      this.maxEnd = 0;
+      return;
     }
-    this.maxEnd = maxE;
+
+    const rawStarts = new Float64Array(n);
+    const rawEnds = new Float64Array(n);
+    const order = new Array<number>(n);
+
+    for (let i = 0; i < n; i++) {
+      const item = source[i];
+      const sRaw = getStart(item);
+      const eRaw = getEnd(item);
+      const s = Number.isFinite(sRaw) ? sRaw : 0;
+      const e = Number.isFinite(eRaw) && eRaw >= s ? eRaw : s;
+      rawStarts[i] = s;
+      rawEnds[i] = e;
+      order[i] = i;
+    }
+
+    order.sort((a, b) => rawStarts[a] - rawStarts[b] || rawEnds[a] - rawEnds[b] || a - b);
+
+    const items = new Array<T>(n);
+    const starts = new Float64Array(n);
+    const ends = new Float64Array(n);
+    const prefixMaxEnd = new Float64Array(n);
+
+    const numBlocks = (n + BLOCK_MASK) >>> BLOCK_SHIFT;
+    const blockMaxEnd = new Float64Array(numBlocks);
+    blockMaxEnd.fill(-Infinity);
+
+    const numSuperBlocks = (n + SUPER_BLOCK_MASK) >>> SUPER_BLOCK_SHIFT;
+    const superBlockMaxEnd = new Float64Array(numSuperBlocks);
+    superBlockMaxEnd.fill(-Infinity);
+
+    let runningMax = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const srcIdx = order[i];
+      const s = rawStarts[srcIdx];
+      const e = rawEnds[srcIdx];
+      items[i] = source[srcIdx];
+      starts[i] = s;
+      ends[i] = e;
+
+      if (e > runningMax) runningMax = e;
+      prefixMaxEnd[i] = runningMax;
+
+      const b = i >>> BLOCK_SHIFT;
+      if (e > blockMaxEnd[b]) blockMaxEnd[b] = e;
+
+      const sb = i >>> SUPER_BLOCK_SHIFT;
+      if (e > superBlockMaxEnd[sb]) superBlockMaxEnd[sb] = e;
+    }
+
+    this.items = items;
+    this.starts = starts;
+    this.ends = ends;
+    this.prefixMaxEnd = prefixMaxEnd;
+    this.blockMaxEnd = blockMaxEnd;
+    this.superBlockMaxEnd = superBlockMaxEnd;
+    this.maxEnd = runningMax;
   }
 
-  public static fromEvents<E extends { startTime?: { numerator: number; denominator: number }; duration?: { numerator: number; denominator: number } }>(
-    events: readonly E[]
-  ): IntervalTimeIndex<{ event: E; startWhole: number; endWhole: number }> {
-    const wrapped = events.map((event) => {
-      const st = event.startTime ? event.startTime.numerator / Math.max(1, event.startTime.denominator) : 0;
-      const dur = event.duration ? event.duration.numerator / Math.max(1, event.duration.denominator) : 0.25;
-      return { event, startWhole: st, endWhole: st + dur };
-    });
-    return new IntervalTimeIndex(wrapped, (w) => w.startWhole, (w) => w.endWhole);
+  public static empty<T>(): IntervalTimeIndex<T> {
+    return IntervalTimeIndex.EMPTY_INSTANCE as unknown as IntervalTimeIndex<T>;
   }
 
-  public getSortedItems(): readonly T[] { return this.items; }
+  public getSortedItems(): readonly T[] {
+    return this.items;
+  }
 
   private upperBoundStart(target: number): number {
-    let lo = 0, hi = this.length;
+    const starts = this.starts;
+    let lo = 0;
+    let hi = this.length;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
-      if (this.starts[mid] <= target) lo = mid + 1;
-      else hi = mid;
+      if (starts[mid] <= target) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
     }
     return lo;
   }
 
-  public queryRangeInto(minStart: number, maxEnd: number, out: T[]): T[] {
-    out.length = 0;
-    if (this.length === 0 || maxEnd < this.starts[0] || minStart > this.maxEnd) return out;
-    const upper = this.upperBoundStart(maxEnd);
-    for (let i = upper - 1; i >= 0; i--) {
-      if (this.prefixMaxEnd[i] < minStart) break;
-      if (this.ends[i] >= minStart) out.push(this.items[i]);
+  private lowerBoundPrefixMaxEnd(threshold: number, limit: number, inclusiveEnd: boolean): number {
+    const pMax = this.prefixMaxEnd;
+    let lo = 0;
+    let hi = limit;
+    if (inclusiveEnd) {
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (pMax[mid] < threshold) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+    } else {
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (pMax[mid] <= threshold) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
     }
-    out.reverse();
-    return out;
+    return lo;
   }
 
-  public queryRange(minStart: number, maxEnd: number, out: T[] = []): T[] {
-    return this.queryRangeInto(minStart, maxEnd, out);
-  }
-
-  public forEachInRange(minStart: number, maxEnd: number, visitor: (item: T) => void): void {
-    for (const item of this.queryRange(minStart, maxEnd)) visitor(item);
-  }
-
-  public queryPointInto(t: number, out: T[], opts?: PointQueryOptions): T[] {
-    const sEps = opts?.startEps ?? 0;
-    const eEps = opts?.endEps ?? 0;
-    const inc = opts?.inclusiveEnd !== false;
+  public queryRangeInto(minStart: number, maxEnd: number, out: T[]): number {
     out.length = 0;
-    if (this.length === 0) return out;
-    const upper = this.upperBoundStart(t + sEps);
-    for (let i = upper - 1; i >= 0; i--) {
-      if (this.prefixMaxEnd[i] < t - eEps) break;
-      const e = this.ends[i];
-      if (inc ? e >= t - eEps : e > t - eEps) out.push(this.items[i]);
+    if (
+      this.length === 0 ||
+      Number.isNaN(minStart) ||
+      Number.isNaN(maxEnd) ||
+      maxEnd < minStart
+    ) {
+      return 0;
     }
-    out.reverse();
-    return out;
+
+    const hi = this.upperBoundStart(maxEnd);
+    if (hi === 0 || this.prefixMaxEnd[hi - 1] < minStart) {
+      return 0;
+    }
+
+    const minIdx = this.lowerBoundPrefixMaxEnd(minStart, hi, true);
+    const items = this.items;
+    const ends = this.ends;
+    let count = 0;
+
+    if (hi - minIdx <= BLOCK_SIZE) {
+      for (let i = minIdx; i < hi; i++) {
+        if (ends[i] >= minStart) {
+          out.push(items[i]);
+          count++;
+        }
+      }
+      return count;
+    }
+
+    const blockMax = this.blockMaxEnd;
+    const superMax = this.superBlockMaxEnd;
+    let i = minIdx;
+    while (i < hi) {
+      if (
+        (i & SUPER_BLOCK_MASK) === 0 &&
+        i + SUPER_BLOCK_SIZE <= hi &&
+        superMax[i >>> SUPER_BLOCK_SHIFT] < minStart
+      ) {
+        i += SUPER_BLOCK_SIZE;
+        continue;
+      }
+      if (
+        (i & BLOCK_MASK) === 0 &&
+        i + BLOCK_SIZE <= hi &&
+        blockMax[i >>> BLOCK_SHIFT] < minStart
+      ) {
+        i += BLOCK_SIZE;
+        continue;
+      }
+      if (ends[i] >= minStart) {
+        out.push(items[i]);
+        count++;
+      }
+      i++;
+    }
+
+    return count;
   }
 
-  public queryPoint(t: number, opts?: PointQueryOptions, out: T[] = []): T[] {
-    return this.queryPointInto(t, out, opts);
+  public queryRange(minStart: number, maxEnd: number, out?: T[]): T[] {
+    const target = out ?? [];
+    this.queryRangeInto(minStart, maxEnd, target);
+    return target;
   }
 
-  public forEachAtPoint(t: number, visitor: (item: T) => void, opts?: PointQueryOptions): void {
-    for (const item of this.queryPoint(t, opts)) visitor(item);
+  public forEachInRange(minStart: number, maxEnd: number, visitor: (item: T) => void): number {
+    if (
+      this.length === 0 ||
+      Number.isNaN(minStart) ||
+      Number.isNaN(maxEnd) ||
+      maxEnd < minStart
+    ) {
+      return 0;
+    }
+
+    const hi = this.upperBoundStart(maxEnd);
+    if (hi === 0 || this.prefixMaxEnd[hi - 1] < minStart) {
+      return 0;
+    }
+
+    const minIdx = this.lowerBoundPrefixMaxEnd(minStart, hi, true);
+    const items = this.items;
+    const ends = this.ends;
+    let count = 0;
+
+    if (hi - minIdx <= BLOCK_SIZE) {
+      for (let i = minIdx; i < hi; i++) {
+        if (ends[i] >= minStart) {
+          visitor(items[i]);
+          count++;
+        }
+      }
+      return count;
+    }
+
+    const blockMax = this.blockMaxEnd;
+    const superMax = this.superBlockMaxEnd;
+    let i = minIdx;
+    while (i < hi) {
+      if (
+        (i & SUPER_BLOCK_MASK) === 0 &&
+        i + SUPER_BLOCK_SIZE <= hi &&
+        superMax[i >>> SUPER_BLOCK_SHIFT] < minStart
+      ) {
+        i += SUPER_BLOCK_SIZE;
+        continue;
+      }
+      if (
+        (i & BLOCK_MASK) === 0 &&
+        i + BLOCK_SIZE <= hi &&
+        blockMax[i >>> BLOCK_SHIFT] < minStart
+      ) {
+        i += BLOCK_SIZE;
+        continue;
+      }
+      if (ends[i] >= minStart) {
+        visitor(items[i]);
+        count++;
+      }
+      i++;
+    }
+
+    return count;
+  }
+
+  public queryPointInto(t: number, out: T[], opts?: PointQueryOptions): number {
+    out.length = 0;
+    if (this.length === 0 || Number.isNaN(t)) {
+      return 0;
+    }
+
+    const inclusiveEnd = opts?.inclusiveEnd !== false;
+    const startLimit = t + (opts?.startEps ?? 0);
+    const endThreshold = t + (opts?.endEps ?? 0);
+
+    const hi = this.upperBoundStart(startLimit);
+    if (hi === 0) return 0;
+
+    const pMaxHi = this.prefixMaxEnd[hi - 1];
+    if (inclusiveEnd ? pMaxHi < endThreshold : pMaxHi <= endThreshold) {
+      return 0;
+    }
+
+    const minIdx = this.lowerBoundPrefixMaxEnd(endThreshold, hi, inclusiveEnd);
+    const items = this.items;
+    const ends = this.ends;
+    let count = 0;
+
+    if (hi - minIdx <= BLOCK_SIZE) {
+      if (inclusiveEnd) {
+        for (let i = minIdx; i < hi; i++) {
+          if (ends[i] >= endThreshold) {
+            out.push(items[i]);
+            count++;
+          }
+        }
+      } else {
+        for (let i = minIdx; i < hi; i++) {
+          if (ends[i] > endThreshold) {
+            out.push(items[i]);
+            count++;
+          }
+        }
+      }
+      return count;
+    }
+
+    const blockMax = this.blockMaxEnd;
+    const superMax = this.superBlockMaxEnd;
+    let i = minIdx;
+    if (inclusiveEnd) {
+      while (i < hi) {
+        if (
+          (i & SUPER_BLOCK_MASK) === 0 &&
+          i + SUPER_BLOCK_SIZE <= hi &&
+          superMax[i >>> SUPER_BLOCK_SHIFT] < endThreshold
+        ) {
+          i += SUPER_BLOCK_SIZE;
+          continue;
+        }
+        if (
+          (i & BLOCK_MASK) === 0 &&
+          i + BLOCK_SIZE <= hi &&
+          blockMax[i >>> BLOCK_SHIFT] < endThreshold
+        ) {
+          i += BLOCK_SIZE;
+          continue;
+        }
+        if (ends[i] >= endThreshold) {
+          out.push(items[i]);
+          count++;
+        }
+        i++;
+      }
+    } else {
+      while (i < hi) {
+        if (
+          (i & SUPER_BLOCK_MASK) === 0 &&
+          i + SUPER_BLOCK_SIZE <= hi &&
+          superMax[i >>> SUPER_BLOCK_SHIFT] <= endThreshold
+        ) {
+          i += SUPER_BLOCK_SIZE;
+          continue;
+        }
+        if (
+          (i & BLOCK_MASK) === 0 &&
+          i + BLOCK_SIZE <= hi &&
+          blockMax[i >>> BLOCK_SHIFT] <= endThreshold
+        ) {
+          i += BLOCK_SIZE;
+          continue;
+        }
+        if (ends[i] > endThreshold) {
+          out.push(items[i]);
+          count++;
+        }
+        i++;
+      }
+    }
+
+    return count;
+  }
+
+  public queryPoint(t: number, opts?: PointQueryOptions, out?: T[]): T[] {
+    const target = out ?? [];
+    this.queryPointInto(t, target, opts);
+    return target;
+  }
+
+  /** Zero-allocation callback point overlap query. Returns match count. */
+  public forEachAtPoint(
+    t: number,
+    visitor: (item: T) => void,
+    opts?: PointQueryOptions
+  ): number {
+    if (this.length === 0 || Number.isNaN(t)) {
+      return 0;
+    }
+
+    const inclusiveEnd = opts?.inclusiveEnd !== false;
+    const startLimit = t + (opts?.startEps ?? 0);
+    const endThreshold = t + (opts?.endEps ?? 0);
+
+    const hi = this.upperBoundStart(startLimit);
+    if (hi === 0) return 0;
+
+    const pMaxHi = this.prefixMaxEnd[hi - 1];
+    if (inclusiveEnd ? pMaxHi < endThreshold : pMaxHi <= endThreshold) {
+      return 0;
+    }
+
+    const minIdx = this.lowerBoundPrefixMaxEnd(endThreshold, hi, inclusiveEnd);
+    const items = this.items;
+    const ends = this.ends;
+    let count = 0;
+
+    if (hi - minIdx <= BLOCK_SIZE) {
+      if (inclusiveEnd) {
+        for (let i = minIdx; i < hi; i++) {
+          if (ends[i] >= endThreshold) {
+            visitor(items[i]);
+            count++;
+          }
+        }
+      } else {
+        for (let i = minIdx; i < hi; i++) {
+          if (ends[i] > endThreshold) {
+            visitor(items[i]);
+            count++;
+          }
+        }
+      }
+      return count;
+    }
+
+    const blockMax = this.blockMaxEnd;
+    const superMax = this.superBlockMaxEnd;
+    let i = minIdx;
+    if (inclusiveEnd) {
+      while (i < hi) {
+        if (
+          (i & SUPER_BLOCK_MASK) === 0 &&
+          i + SUPER_BLOCK_SIZE <= hi &&
+          superMax[i >>> SUPER_BLOCK_SHIFT] < endThreshold
+        ) {
+          i += SUPER_BLOCK_SIZE;
+          continue;
+        }
+        if (
+          (i & BLOCK_MASK) === 0 &&
+          i + BLOCK_SIZE <= hi &&
+          blockMax[i >>> BLOCK_SHIFT] < endThreshold
+        ) {
+          i += BLOCK_SIZE;
+          continue;
+        }
+        if (ends[i] >= endThreshold) {
+          visitor(items[i]);
+          count++;
+        }
+        i++;
+      }
+    } else {
+      while (i < hi) {
+        if (
+          (i & SUPER_BLOCK_MASK) === 0 &&
+          i + SUPER_BLOCK_SIZE <= hi &&
+          superMax[i >>> SUPER_BLOCK_SHIFT] <= endThreshold
+        ) {
+          i += SUPER_BLOCK_SIZE;
+          continue;
+        }
+        if (
+          (i & BLOCK_MASK) === 0 &&
+          i + BLOCK_SIZE <= hi &&
+          blockMax[i >>> BLOCK_SHIFT] <= endThreshold
+        ) {
+          i += BLOCK_SIZE;
+          continue;
+        }
+        if (ends[i] > endThreshold) {
+          visitor(items[i]);
+          count++;
+        }
+        i++;
+      }
+    }
+
+    return count;
   }
 }
 
 export interface PlayheadSnapshot {
-  quarterBeat: number;
   isPlaying: boolean;
-  seconds: number;
-  tempoBpm: number;
-  refreshRateHz: number;
+  /** Quarter beats (4 = 1 whole note in 4/4) */
+  quarterBeat: number;
+  /** Whole notes (`quarterBeat * 0.25`) */
+  wholeNote: number;
   totalQuarterBeats: number;
+  /** Audio timeline position in seconds */
+  seconds: number;
   totalDurationSec: number;
-  measureIndex: number;
-  beatIndex: number;
+  tempoBpm: number;
+  /** Hysteresis-stabilized VSync display refresh rate (Hz) */
+  refreshRateHz: number;
+  /** 1-based measure number: `Math.floor(quarterBeat / 4) + 1` */
+  measureNumber: number;
+  beatInMeasure: number;
+  /** Monotonically incremented on explicit seek / stop / playState flip */
+  generation: number;
+  /** Monotonic publish counter */
+  seq: number;
 }
 
 export interface PlayheadPublishInput {
-  quarterBeat: number;
-  isPlaying: boolean;
-  seconds?: number;
-  tempoBpm?: number;
-  refreshRateHz?: number;
+  isPlaying?: boolean;
+  quarterBeat?: number;
+  /** Compatibility alias for `quarterBeat` */
+  currentQuarterBeat?: number;
   totalQuarterBeats?: number;
+  seconds?: number;
+  /** Compatibility alias for `seconds` */
+  currentTimeSec?: number;
   totalDurationSec?: number;
+  tempoBpm?: number;
+  /** Compatibility alias for `tempoBpm` */
+  currentTempoBpm?: number;
+  refreshRateHz?: number;
+  /** Compatibility alias for `refreshRateHz` */
+  currentRefreshRateHz?: number;
+  forceNotify?: boolean;
 }
 
 export type PlayheadListener = (snapshot: Readonly<PlayheadSnapshot>) => void;
 
 export class PlayheadBus {
-  private snap: PlayheadSnapshot = {
-    quarterBeat: 0, isPlaying: false, seconds: 0, tempoBpm: 120,
-    refreshRateHz: 60, totalQuarterBeats: 0, totalDurationSec: 0,
-    measureIndex: 0, beatIndex: 0,
+  private readonly state: PlayheadSnapshot = {
+    isPlaying: false,
+    quarterBeat: 0,
+    wholeNote: 0,
+    totalQuarterBeats: 4,
+    seconds: 0,
+    totalDurationSec: 0,
+    tempoBpm: 120,
+    refreshRateHz: 60,
+    measureNumber: 1,
+    beatInMeasure: 1,
+    generation: 0,
+    seq: 0,
   };
-  private frameListeners = new Set<PlayheadListener>();
-  private beatListeners = new Set<PlayheadListener>();
-  private measureListeners = new Set<PlayheadListener>();
-  private metaListeners = new Set<PlayheadListener>();
 
-  public getSnapshot(): Readonly<PlayheadSnapshot> { return this.snap; }
+  private readonly frameListeners = new Set<PlayheadListener>();
+  private readonly beatListeners = new Set<PlayheadListener>();
+  private readonly measureListeners = new Set<PlayheadListener>();
+  private readonly transportMetaListeners = new Set<PlayheadListener>();
 
-  private add(set: Set<PlayheadListener>, fn: PlayheadListener, immediate: boolean): () => void {
-    set.add(fn);
-    if (immediate) fn(this.snap);
-    return () => { set.delete(fn); };
-  }
+  private pendingHzCandidate: number | null = null;
+  private pendingHzStreak = 0;
 
-  public subscribe(listener: PlayheadListener, emitImmediate = false): () => void {
-    return this.add(this.frameListeners, listener, emitImmediate);
-  }
-  public subscribeFrame(listener: PlayheadListener, emitImmediate = false): () => void {
-    return this.add(this.frameListeners, listener, emitImmediate);
-  }
-  public subscribeBeat(listener: PlayheadListener, emitImmediate = false): () => void {
-    return this.add(this.beatListeners, listener, emitImmediate);
-  }
-  public subscribeMeasure(listener: PlayheadListener, emitImmediate = false): () => void {
-    return this.add(this.measureListeners, listener, emitImmediate);
-  }
-  public subscribeTransportMeta(listener: PlayheadListener, emitImmediate = false): () => void {
-    return this.add(this.metaListeners, listener, emitImmediate);
+  public getSnapshot(): Readonly<PlayheadSnapshot> {
+    return this.state;
   }
 
+  public get listenerCount(): number {
+    return (
+      this.frameListeners.size +
+      this.beatListeners.size +
+      this.measureListeners.size +
+      this.transportMetaListeners.size
+    );
+  }
+
+  /** Alias for `subscribeFrame` (60–240 Hz VSync imperative cursors). */
+  public subscribe(listener: PlayheadListener, emitImmediate: boolean = false): () => void {
+    return this.subscribeFrame(listener, emitImmediate);
+  }
+
+  public subscribeFrame(listener: PlayheadListener, emitImmediate: boolean = false): () => void {
+    this.frameListeners.add(listener);
+    if (emitImmediate) {
+      try {
+        listener(this.state);
+      } catch {
+        // Isolate subscriber errors
+      }
+    }
+    return () => {
+      this.frameListeners.delete(listener);
+    };
+  }
+
+  public subscribeBeat(listener: PlayheadListener, emitImmediate: boolean = false): () => void {
+    this.beatListeners.add(listener);
+    if (emitImmediate) {
+      try {
+        listener(this.state);
+      } catch {
+        // Isolate subscriber errors
+      }
+    }
+    return () => {
+      this.beatListeners.delete(listener);
+    };
+  }
+
+  public subscribeMeasure(listener: PlayheadListener, emitImmediate: boolean = false): () => void {
+    this.measureListeners.add(listener);
+    if (emitImmediate) {
+      try {
+        listener(this.state);
+      } catch {
+        // Isolate subscriber errors
+      }
+    }
+    return () => {
+      this.measureListeners.delete(listener);
+    };
+  }
+
+  public subscribeTransportMeta(
+    listener: PlayheadListener,
+    emitImmediate: boolean = false
+  ): () => void {
+    this.transportMetaListeners.add(listener);
+    if (emitImmediate) {
+      try {
+        listener(this.state);
+      } catch {
+        // Isolate subscriber errors
+      }
+    }
+    return () => {
+      this.transportMetaListeners.delete(listener);
+    };
+  }
+
+  /** Zero-alloc positional fast path for 60–240 Hz ticks. */
+  public publish(
+    quarterBeat: number,
+    isPlaying: boolean,
+    seconds?: number,
+    tempoBpm?: number,
+    refreshRateHz?: number,
+    totalQuarterBeats?: number,
+    totalDurationSec?: number
+  ): void;
+  public publish(input: PlayheadPublishInput): void;
   public publish(
     first: number | PlayheadPublishInput,
     isPlayingArg?: boolean,
@@ -172,49 +654,189 @@ export class PlayheadBus {
     totalQuarterBeatsArg?: number,
     totalDurationSecArg?: number
   ): void {
-    const prev = this.snap;
-    const inp: PlayheadPublishInput = typeof first === 'number'
-      ? {
-          quarterBeat: first,
-          isPlaying: Boolean(isPlayingArg),
-          seconds: secondsArg,
-          tempoBpm: tempoBpmArg,
-          refreshRateHz: refreshRateHzArg,
-          totalQuarterBeats: totalQuarterBeatsArg,
-          totalDurationSec: totalDurationSecArg,
+    const s = this.state;
+    const prevPlaying = s.isPlaying;
+    const prevMeasure = s.measureNumber;
+    const prevBeat = s.beatInMeasure;
+    const prevTempo = s.tempoBpm;
+    const prevHz = s.refreshRateHz;
+
+    let forced = false;
+    let nextHz: number | undefined;
+
+    if (typeof first === 'number') {
+      const qb = first > 0 && Number.isFinite(first) ? first : 0;
+      s.quarterBeat = qb;
+      s.wholeNote = qb * 0.25;
+      s.measureNumber = Math.floor(qb / 4) + 1;
+      s.beatInMeasure = Math.floor(qb % 4) + 1;
+      s.isPlaying = Boolean(isPlayingArg);
+      if (secondsArg !== undefined && Number.isFinite(secondsArg)) {
+        s.seconds = secondsArg > 0 ? secondsArg : 0;
+      }
+      if (tempoBpmArg !== undefined && tempoBpmArg > 0 && Number.isFinite(tempoBpmArg)) {
+        s.tempoBpm = tempoBpmArg;
+      }
+      if (
+        totalQuarterBeatsArg !== undefined &&
+        totalQuarterBeatsArg > 0 &&
+        Number.isFinite(totalQuarterBeatsArg)
+      ) {
+        s.totalQuarterBeats = totalQuarterBeatsArg;
+      }
+      if (
+        totalDurationSecArg !== undefined &&
+        totalDurationSecArg >= 0 &&
+        Number.isFinite(totalDurationSecArg)
+      ) {
+        s.totalDurationSec = totalDurationSecArg;
+      }
+      nextHz = refreshRateHzArg;
+    } else if (first) {
+      if (first.isPlaying !== undefined) {
+        s.isPlaying = first.isPlaying;
+      }
+      const qbIn = first.quarterBeat ?? first.currentQuarterBeat;
+      if (qbIn !== undefined && Number.isFinite(qbIn)) {
+        const qb = qbIn > 0 ? qbIn : 0;
+        s.quarterBeat = qb;
+        s.wholeNote = qb * 0.25;
+        s.measureNumber = Math.floor(qb / 4) + 1;
+        s.beatInMeasure = Math.floor(qb % 4) + 1;
+      }
+      if (
+        first.totalQuarterBeats !== undefined &&
+        first.totalQuarterBeats > 0 &&
+        Number.isFinite(first.totalQuarterBeats)
+      ) {
+        s.totalQuarterBeats = first.totalQuarterBeats;
+      }
+      const secIn = first.seconds ?? first.currentTimeSec;
+      if (secIn !== undefined && Number.isFinite(secIn)) {
+        s.seconds = secIn > 0 ? secIn : 0;
+      }
+      if (
+        first.totalDurationSec !== undefined &&
+        first.totalDurationSec >= 0 &&
+        Number.isFinite(first.totalDurationSec)
+      ) {
+        s.totalDurationSec = first.totalDurationSec;
+      }
+      const tempoIn = first.tempoBpm ?? first.currentTempoBpm;
+      if (tempoIn !== undefined && tempoIn > 0 && Number.isFinite(tempoIn)) {
+        s.tempoBpm = tempoIn;
+      }
+      nextHz = first.refreshRateHz ?? first.currentRefreshRateHz;
+      forced = Boolean(first.forceNotify);
+    }
+
+    if (nextHz !== undefined && nextHz > 0 && Number.isFinite(nextHz)) {
+      if (!s.isPlaying || forced) {
+        s.refreshRateHz = nextHz;
+        this.pendingHzCandidate = null;
+        this.pendingHzStreak = 0;
+      } else if (nextHz !== s.refreshRateHz) {
+        if (this.pendingHzCandidate === nextHz) {
+          this.pendingHzStreak++;
+          if (this.pendingHzStreak >= 2) {
+            s.refreshRateHz = nextHz;
+            this.pendingHzCandidate = null;
+            this.pendingHzStreak = 0;
+          }
+        } else {
+          this.pendingHzCandidate = nextHz;
+          this.pendingHzStreak = 1;
         }
-      : first;
+      } else {
+        this.pendingHzCandidate = null;
+        this.pendingHzStreak = 0;
+      }
+    }
 
-    const qb = Math.max(0, Number.isFinite(inp.quarterBeat) ? inp.quarterBeat : 0);
-    const next: PlayheadSnapshot = {
-      quarterBeat: qb,
-      isPlaying: Boolean(inp.isPlaying),
-      seconds: inp.seconds ?? prev.seconds,
-      tempoBpm: inp.tempoBpm ?? prev.tempoBpm,
-      refreshRateHz: inp.refreshRateHz ?? prev.refreshRateHz,
-      totalQuarterBeats: inp.totalQuarterBeats ?? prev.totalQuarterBeats,
-      totalDurationSec: inp.totalDurationSec ?? prev.totalDurationSec,
-      measureIndex: Math.floor(qb / 4),
-      beatIndex: Math.floor(qb),
-    };
-    this.snap = next;
-    for (const fn of this.frameListeners) fn(next);
-    if (next.beatIndex !== prev.beatIndex || next.isPlaying !== prev.isPlaying) {
-      for (const fn of this.beatListeners) fn(next);
+    s.seq++;
+    const playStateChanged = s.isPlaying !== prevPlaying;
+    if (forced || playStateChanged) {
+      s.generation++;
     }
-    if (next.measureIndex !== prev.measureIndex || next.isPlaying !== prev.isPlaying) {
-      for (const fn of this.measureListeners) fn(next);
+
+    if (this.frameListeners.size > 0) {
+      for (const fn of this.frameListeners) {
+        try {
+          fn(s);
+        } catch {
+          // Isolate subscriber errors
+        }
+      }
     }
-    if (next.isPlaying !== prev.isPlaying || next.tempoBpm !== prev.tempoBpm || next.refreshRateHz !== prev.refreshRateHz) {
-      for (const fn of this.metaListeners) fn(next);
+
+    if (
+      this.beatListeners.size > 0 &&
+      (forced || playStateChanged || s.measureNumber !== prevMeasure || s.beatInMeasure !== prevBeat)
+    ) {
+      for (const fn of this.beatListeners) {
+        try {
+          fn(s);
+        } catch {
+          // Isolate subscriber errors
+        }
+      }
+    }
+
+    if (
+      this.measureListeners.size > 0 &&
+      (forced || playStateChanged || s.measureNumber !== prevMeasure)
+    ) {
+      for (const fn of this.measureListeners) {
+        try {
+          fn(s);
+        } catch {
+          // Isolate subscriber errors
+        }
+      }
+    }
+
+    if (
+      this.transportMetaListeners.size > 0 &&
+      (forced || playStateChanged || s.tempoBpm !== prevTempo || s.refreshRateHz !== prevHz)
+    ) {
+      for (const fn of this.transportMetaListeners) {
+        try {
+          fn(s);
+        } catch {
+          // Isolate subscriber errors
+        }
+      }
     }
   }
 
-  public seek(quarterBeat: number, seconds = 0): void {
-    this.publish({ quarterBeat, seconds, isPlaying: this.snap.isPlaying });
+  public seek(quarterBeat: number, seconds: number = 0): void {
+    this.publish({
+      quarterBeat: Math.max(0, quarterBeat),
+      seconds: Math.max(0, seconds),
+      forceNotify: true,
+    });
   }
 
-  public reset(baseTempoBpm = 120): void {
-    this.publish({ quarterBeat: 0, seconds: 0, isPlaying: false, tempoBpm: baseTempoBpm });
+  public reset(baseTempoBpm?: number): void {
+    if (baseTempoBpm && baseTempoBpm > 0) {
+      this.publish({
+        isPlaying: false,
+        quarterBeat: 0,
+        seconds: 0,
+        tempoBpm: baseTempoBpm,
+        forceNotify: true,
+      });
+    } else {
+      this.publish({
+        isPlaying: false,
+        quarterBeat: 0,
+        seconds: 0,
+        forceNotify: true,
+      });
+    }
   }
 }
+
+export { PlayheadBus as PlayheadStore };
+
+export const globalPlayheadBus = new PlayheadBus();

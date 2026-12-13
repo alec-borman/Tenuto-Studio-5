@@ -571,7 +571,7 @@ describe('TDB-603 & TDB-604: Syntax-Highlighted Code Editor, Scrolling Player & 
     );
   });
 
-  it('omits the Pre-Download button from simplified Transport while keeping predownloadAndCacheScore functional', async () => {
+  it('renders the 1-click Pre-Download button (predownload-score-btn) and pre-caches all score synth buffers via predownloadAndCacheScore', async () => {
     const parser = new DocumentParser();
     const engine = new StudioAudioEngine();
     const score = parser.compile(`
@@ -584,16 +584,30 @@ describe('TDB-603 & TDB-604: Syntax-Highlighted Code Editor, Scrolling Player & 
       }
     `);
 
-    render(
+    const onPredownload = vi.fn();
+    const { rerender } = render(
       <Transport
         isPlaying={false}
         onTogglePlay={() => {}}
-        onPredownloadScore={vi.fn()}
+        onPredownloadScore={onPredownload}
         predownloadState={{ status: 'idle' }}
       />
     );
 
-    expect(screen.queryByTestId('predownload-score-btn')).toBeNull();
+    const btn = screen.getByTestId('predownload-score-btn');
+    expect(btn).toHaveTextContent('⬇ Pre-Download');
+    fireEvent.click(btn);
+    expect(onPredownload).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <Transport
+        isPlaying={false}
+        onTogglePlay={() => {}}
+        onPredownloadScore={onPredownload}
+        predownloadState={{ status: 'ready', percent: 100, label: 'Cached Offline' }}
+      />
+    );
+    expect(screen.getByTestId('predownload-score-btn')).toHaveTextContent('✓ Cached Offline');
 
     const stats = await engine.predownloadAndCacheScore(score);
     expect(stats.synthVoicesBaked).toBeGreaterThanOrEqual(0);
