@@ -45,7 +45,7 @@ describe('Studio Workspace, Transport, Mixer & Tab/Chord Flow UI', () => {
     expect(screen.getAllByText(/Piano Roll/i).length).toBeGreaterThan(0);
 
     fireEvent.click(screen.getByRole('button', { name: /Switch to Tab \/ Chord Flow View/i }));
-    expect(screen.getByText(/Tab & Chord Flow/i)).toBeTruthy();
+    expect(screen.getByText(/TAB & VOICE-LEADING CHORD FLOW/i)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /Switch to Arrangement View/i }));
     expect(screen.getByText(/Arrangement \(/i)).toBeTruthy();

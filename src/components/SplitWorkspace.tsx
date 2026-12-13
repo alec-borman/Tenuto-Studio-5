@@ -6,6 +6,7 @@ import CodeEditor from './CodeEditor';
 import Transport, { BottomDockTab, MainStudioView } from './Transport';
 import SessionView from './SessionView';
 import ArrangementView from './ArrangementView';
+import PublishedSongsModal from './PublishedSongsModal';
 import DeviceChainDock, {
   DeviceSeatingToggleValue,
   DeviceSoundFontTierChoice,
@@ -37,23 +38,26 @@ import {
   type SeatingPreset,
 } from '../audio/orchestra/types';
 import { PRESET_SCORES } from '../presets/presetScores';
+import { PUBLISHED_SONGS } from '../published/publishedSongs';
 
 export const IPHONE_15_PRO_STORAGE_KEY = 'tenuto_iphone_15_pro_portrait_v1';
 export const IPHONE_15_PRO_VIEWPORT = { width: 393, height: 852, nativeWidth: 1179, nativeHeight: 2556 } as const;
 
-const DEFAULT_SCORE = PRESET_SCORES[0]?.code ?? '';
+const DEFAULT_SCORE = PUBLISHED_SONGS[0]?.code || PRESET_SCORES[0]?.code || '';
 
 export default function SplitWorkspace() {
   const [sourceCode, setSourceCode] = useState<string>(DEFAULT_SCORE);
+  const [isSaved, setIsSaved] = useState<boolean>(true);
   const [compiledScore, setCompiledScore] = useState<CompiledScore | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLooping, setIsLooping] = useState(false);
-  const [masterVolume, setMasterVolume] = useState(85);
+  const [masterVolume, setMasterVolume] = useState(80);
   const [activeMainView, setActiveMainView] = useState<MainStudioView>('piano_roll');
-  const [activeBottomDock, setActiveBottomDock] = useState<BottomDockTab>('mixer');
+  const [activeBottomDock, setActiveBottomDock] = useState<BottomDockTab>(null);
   const [isCodeVisible, setIsCodeVisible] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isIphonePortrait, setIsIphonePortrait] = useState(false);
+  const [isPublishedModalOpen, setIsPublishedModalOpen] = useState(false);
   const [activeSelection, setActiveSelection] = useState<SelectionData | null>(null);
   const [deviceTrackId, setDeviceTrackId] = useState<string | null>(null);
   const [mutedTracks, setMutedTracks] = useState<string[]>([]);
@@ -77,7 +81,7 @@ export default function SplitWorkspace() {
   const mutator = useMemo(() => new TopologicalMutator(), []);
   const commandManager = useMemo(() => new CommandManager(), []);
   const playheadBus = useMemo(() => new PlayheadBus(), []);
-  const debouncer = useMemo(() => new DebouncedCodeMemory(undefined, 120), []);
+  const debouncer = useMemo(() => new DebouncedCodeMemory(undefined, 150), []);
   const { snappedHz: refreshRateHz } = useDisplayRefreshRate();
 
   const sourceCodeRef = useRef(sourceCode);
@@ -103,7 +107,9 @@ export default function SplitWorkspace() {
   }, [compiler, studioAudio]);
 
   useEffect(() => {
-    compileAndApply(sourceCode);
+    const initial = debouncer.load(DEFAULT_SCORE);
+    setSourceCode(initial);
+    compileAndApply(initial);
   }, []);
 
   useEffect(() => {
@@ -124,7 +130,11 @@ export default function SplitWorkspace() {
 
   const handleCodeEdit = useCallback((nextCode: string) => {
     setSourceCode(nextCode);
-    debouncer.scheduleSave(nextCode, (saved) => compileAndApply(saved));
+    setIsSaved(false);
+    debouncer.scheduleSave(nextCode, (saved) => {
+      compileAndApply(saved);
+      setIsSaved(true);
+    });
   }, [debouncer, compileAndApply]);
 
   const commitCode = useCallback((nextCode: string) => {
@@ -133,9 +143,34 @@ export default function SplitWorkspace() {
     const apply = (c: string) => {
       setSourceCode(c);
       compileAndApply(c);
+      debouncer.scheduleSave(c, () => setIsSaved(true));
     };
     commandManager.execute(new ASTCommand(nextCode, prev, apply, apply));
-  }, [commandManager, compileAndApply]);
+  }, [commandManager, compileAndApply, debouncer]);
+
+  const handleResetMemory = useCallback(() => {
+    studioAudio.stop();
+    setIsPlaying(false);
+    debouncer.clear();
+    setSourceCode(DEFAULT_SCORE);
+    compileAndApply(DEFAULT_SCORE);
+    setIsSaved(true);
+  }, [studioAudio, debouncer, compileAndApply]);
+
+  const handlePasteCode = useCallback(async () => {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+        const text = await navigator.clipboard.readText();
+        if (text && text.trim().length > 0) {
+          studioAudio.stop();
+          setIsPlaying(false);
+          commitCode(text);
+        }
+      }
+    } catch {
+      // Clipboard permission unavailable in sandboxed iframe; ignore gracefully
+    }
+  }, [studioAudio, commitCode]);
 
   const handleTogglePlay = useCallback(async () => {
     if (isPlaying) {
@@ -172,7 +207,8 @@ export default function SplitWorkspace() {
     setIsPlaying(false);
     setSourceCode(code);
     compileAndApply(code);
-  }, [studioAudio, compileAndApply]);
+    debouncer.scheduleSave(code, () => setIsSaved(true));
+  }, [studioAudio, compileAndApply, debouncer]);
 
   const handleExportWav = useCallback(async () => {
     const score = compileAndApply(sourceCodeRef.current);
@@ -257,8 +293,12 @@ export default function SplitWorkspace() {
       const buf = await file.arrayBuffer();
       const info = await studioAudio.loadUserSoundFontBuffer(buf, file.name);
       setLoadedSoundBank({
-        id: info.id, name: info.name, format: info.format,
-        byteLength: info.byteLength, presetCount: info.presets.length, source: info.source,
+        id: info.id,
+        name: info.name,
+        format: info.format,
+        byteLength: info.byteLength,
+        presetCount: info.presets.length,
+        source: info.source,
       });
       setSoundFontTier('spessasynth');
       studioAudio.setOrchestralTier('spessasynth');
@@ -285,9 +325,13 @@ export default function SplitWorkspace() {
         armed: armedTracks.includes(d.id),
       })),
       groups: (score?.groups || []).map((g) => ({
-        id: g.id, name: g.name, trackIds: g.trackIds || [],
-        volume: studioAudio.getGroupVolume(g.id), fx: g.fx || [],
-        muted: mutedGroups.includes(g.id), soloed: soloedGroups.includes(g.id),
+        id: g.id,
+        name: g.name,
+        trackIds: g.trackIds || [],
+        volume: studioAudio.getGroupVolume(g.id),
+        fx: g.fx || [],
+        muted: mutedGroups.includes(g.id),
+        soloed: soloedGroups.includes(g.id),
       })),
       meta: {
         sidechain: score?.meta?.sidechain ?? null,
@@ -300,8 +344,12 @@ export default function SplitWorkspace() {
 
   return (
     <div
-      className={`flex flex-col bg-slate-950 text-slate-100 overflow-hidden ${
-        isIphonePortrait ? 'w-[393px] h-[852px] mx-auto my-2 rounded-3xl border-4 border-slate-700' : 'w-screen h-screen'
+      className={`flex flex-col bg-[#060913] text-slate-100 overflow-hidden ${
+        isIphonePortrait
+          ? 'w-[393px] h-[852px] mx-auto my-2 rounded-3xl border-4 border-slate-700'
+          : isFullscreen
+            ? 'tenuto-fullscreen-active'
+            : 'w-screen h-screen'
       }`}
     >
       <Transport
@@ -320,6 +368,7 @@ export default function SplitWorkspace() {
         masterVolume={masterVolume}
         onMasterVolumeChange={handleMasterVolumeChange}
         onSelectPreset={handleSelectPreset}
+        onOpenPublishedSongs={() => setIsPublishedModalOpen(true)}
         onExportWav={handleExportWav}
         activeMainView={activeMainView}
         onMainViewChange={setActiveMainView}
@@ -337,7 +386,7 @@ export default function SplitWorkspace() {
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {isCodeVisible && !isFullscreen && (
-          <div className="w-[38%] min-w-[260px] max-w-[680px] border-r border-slate-800 flex flex-col min-h-0">
+          <div className="w-[49%] min-w-[280px] max-w-[960px] border-r border-slate-800/90 flex flex-col min-h-0 bg-[#060913]">
             <CodeEditor
               code={sourceCode}
               onChange={handleCodeEdit}
@@ -345,15 +394,19 @@ export default function SplitWorkspace() {
               playheadBus={playheadBus}
               isVisible={isCodeVisible}
               isPlaying={isPlaying}
+              isSaved={isSaved}
+              onPasteCode={handlePasteCode}
+              onResetMemory={handleResetMemory}
             />
           </div>
         )}
 
-        <div className="flex-1 flex flex-col min-w-0 min-h-0">
+        <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#070b15]">
           <div className="flex-1 min-h-0 overflow-hidden">
             {activeMainView === 'piano_roll' && (
               <WebGPUCanvas
                 events={events}
+                trackDefs={compiledScore?.defs}
                 playheadBeat={currentBeat}
                 isPlaying={isPlaying}
                 playheadBus={playheadBus}
@@ -372,9 +425,12 @@ export default function SplitWorkspace() {
               <TabChordFlowView
                 score={compiledScore}
                 events={events}
+                playheadBeat={currentBeat}
                 playheadBus={playheadBus}
                 isPlaying={isPlaying}
                 rootKey={compiledScore?.meta?.key}
+                onToggleIphonePortrait={() => setIsIphonePortrait((v) => !v)}
+                onToggleFullscreen={() => setIsFullscreen((v) => !v)}
               />
             )}
             {activeMainView === 'arrangement' && (
@@ -419,7 +475,7 @@ export default function SplitWorkspace() {
           </div>
 
           {activeBottomDock && !isFullscreen && (
-            <div className="h-52 border-t border-slate-800 shrink-0 overflow-hidden">
+            <div className="h-52 border-t border-slate-800 shrink-0 overflow-hidden bg-[#080d1a]">
               {activeBottomDock === 'mixer' && (
                 <Mixer
                   astState={astState}
@@ -472,6 +528,12 @@ export default function SplitWorkspace() {
           )}
         </div>
       </div>
+
+      <PublishedSongsModal
+        isOpen={isPublishedModalOpen}
+        onClose={() => setIsPublishedModalOpen(false)}
+        onLoadIntoEditor={(code) => handleSelectPreset(code)}
+      />
     </div>
   );
 }
