@@ -1,3 +1,4 @@
+
 import {
   type BasicSoundBank,
   type MIDIController,
@@ -5,12 +6,7 @@ import {
   SpessaSynthProcessor,
 } from 'spessasynth_core';
 import type { WorkletSynthesizer } from 'spessasynth_lib';
-
-export function isHeadlessTestEnv(): boolean {
-  const g = globalThis as { process?: { env?: Record<string, string | undefined> }; navigator?: { userAgent?: string } };
-  if (g.process?.env && (g.process.env.VITEST || g.process.env.NODE_ENV === 'test')) return true;
-  return typeof g.navigator?.userAgent === 'string' && /jsdom|happy-dom/i.test(g.navigator.userAgent);
-}
+import { isHeadlessTestEnv } from './OpfsSampleCache';
 
 export type BuiltinSoundBankId = 'ms_basic' | 'generaluser_gs';
 export type SoundBankSourceKind = 'builtin' | 'url' | 'file' | 'buffer';
@@ -37,39 +33,145 @@ export const MIN_REMOTE_SF3_BYTES = 1_000_000;
 
 export const BUILTIN_SOUNDBANKS: Record<BuiltinSoundBankId, SoundBankDescriptor> = {
   ms_basic: {
-    id: 'ms_basic', name: 'MS Basic (MuseScore Orchestral GM)', version: '4.4.4', format: 'sf3',
-    license: 'MIT', approxBytes: 51_500_000, isDefault: true, urls: TIER1_SF3_MIRRORS,
+    id: 'ms_basic',
+    name: 'MS Basic (MuseScore Orchestral GM)',
+    version: '4.4.4',
+    format: 'sf3',
+    license: 'MIT',
+    approxBytes: 51_500_000,
+    isDefault: true,
+    urls: TIER1_SF3_MIRRORS,
   },
   generaluser_gs: {
-    id: 'generaluser_gs', name: 'GeneralUser GS', version: '2.0.3', format: 'sf2',
-    license: 'GeneralUser GS License v2.0 (Permissive)', approxBytes: 31_400_000,
-    urls: ['https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2'],
+    id: 'generaluser_gs',
+    name: 'GeneralUser GS',
+    version: '2.0.3',
+    format: 'sf2',
+    license: 'GeneralUser GS License v2.0 (Permissive)',
+    approxBytes: 31_400_000,
+    urls: [
+      'https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2',
+    ],
   },
 };
 
 export const GM_PROGRAM_BY_INSTRUMENT: Readonly<Record<string, number>> = {
-  acoustic_grand_piano: 0, bright_acoustic_piano: 1, electric_grand_piano: 2, honkytonk_piano: 3,
-  electric_piano_1: 4, electric_piano_2: 5, harpsichord: 6, clavinet: 7, celesta: 8, glockenspiel: 9,
-  music_box: 10, vibraphone: 11, marimba: 12, xylophone: 13, tubular_bells: 14, dulcimer: 15,
-  drawbar_organ: 16, percussive_organ: 17, rock_organ: 18, church_organ: 19, reed_organ: 20,
-  accordion: 21, harmonica: 22, tango_accordion: 23, acoustic_guitar_nylon: 24, acoustic_guitar_steel: 25,
-  electric_guitar_jazz: 26, electric_guitar_clean: 27, electric_guitar_muted: 28, overdriven_guitar: 29,
-  distortion_guitar: 30, guitar_harmonics: 31, acoustic_bass: 32, electric_bass_finger: 33,
-  electric_bass_pick: 34, fretless_bass: 35, slap_bass_1: 36, slap_bass_2: 37, synth_bass_1: 38,
-  synth_bass_2: 39, violin: 40, viola: 41, cello: 42, contrabass: 43, tremolo_strings: 44,
-  pizzicato_strings: 45, orchestral_harp: 46, timpani: 47, string_ensemble_1: 48, string_ensemble_2: 49,
-  synth_strings_1: 50, synth_strings_2: 51, choir_aahs: 52, voice_oohs: 53, synth_choir: 54,
-  orchestra_hit: 55, trumpet: 56, trombone: 57, tuba: 58, muted_trumpet: 59, french_horn: 60,
-  brass_section: 61, synth_brass_1: 62, synth_brass_2: 63, soprano_sax: 64, alto_sax: 65,
-  tenor_sax: 66, baritone_sax: 67, oboe: 68, english_horn: 69, bassoon: 70, clarinet: 71,
-  piccolo: 72, flute: 73, recorder: 74, pan_flute: 75, blown_bottle: 76, shakuhachi: 77,
-  whistle: 78, ocarina: 79, lead_1_square: 80, lead_2_sawtooth: 81, lead_3_calliope: 82,
-  lead_4_chiff: 83, lead_5_charang: 84, lead_6_voice: 85, lead_7_fifths: 86, lead_8_bass_lead: 87,
-  pad_1_new_age: 88, pad_2_warm: 89, pad_3_polysynth: 90, pad_4_choir: 91, pad_5_bowed: 92,
-  pad_6_metallic: 93, pad_7_halo: 94, pad_8_sweep: 95, sitar: 104, banjo: 105, shamisen: 106,
-  koto: 107, kalimba: 108, bagpipe: 109, fiddle: 110, shanai: 111, steel_drums: 114,
-  taiko_drum: 116, melodic_tom: 117, salamander_grand: 0, grand_piano: 0, piano: 0,
-  double_bass: 43, harp: 46, strings: 48, choir: 52, voice: 52, horn: 60,
+  acoustic_grand_piano: 0,
+  bright_acoustic_piano: 1,
+  electric_grand_piano: 2,
+  honkytonk_piano: 3,
+  electric_piano_1: 4,
+  electric_piano_2: 5,
+  harpsichord: 6,
+  clavinet: 7,
+  celesta: 8,
+  glockenspiel: 9,
+  music_box: 10,
+  vibraphone: 11,
+  marimba: 12,
+  xylophone: 13,
+  tubular_bells: 14,
+  dulcimer: 15,
+  drawbar_organ: 16,
+  percussive_organ: 17,
+  rock_organ: 18,
+  church_organ: 19,
+  reed_organ: 20,
+  accordion: 21,
+  harmonica: 22,
+  tango_accordion: 23,
+  acoustic_guitar_nylon: 24,
+  acoustic_guitar_steel: 25,
+  electric_guitar_jazz: 26,
+  electric_guitar_clean: 27,
+  electric_guitar_muted: 28,
+  overdriven_guitar: 29,
+  distortion_guitar: 30,
+  guitar_harmonics: 31,
+  acoustic_bass: 32,
+  electric_bass_finger: 33,
+  electric_bass_pick: 34,
+  fretless_bass: 35,
+  slap_bass_1: 36,
+  slap_bass_2: 37,
+  synth_bass_1: 38,
+  synth_bass_2: 39,
+  violin: 40,
+  viola: 41,
+  cello: 42,
+  contrabass: 43,
+  tremolo_strings: 44,
+  pizzicato_strings: 45,
+  orchestral_harp: 46,
+  timpani: 47,
+  string_ensemble_1: 48,
+  string_ensemble_2: 49,
+  synth_strings_1: 50,
+  synth_strings_2: 51,
+  choir_aahs: 52,
+  voice_oohs: 53,
+  synth_choir: 54,
+  orchestra_hit: 55,
+  trumpet: 56,
+  trombone: 57,
+  tuba: 58,
+  muted_trumpet: 59,
+  french_horn: 60,
+  brass_section: 61,
+  synth_brass_1: 62,
+  synth_brass_2: 63,
+  soprano_sax: 64,
+  alto_sax: 65,
+  tenor_sax: 66,
+  baritone_sax: 67,
+  oboe: 68,
+  english_horn: 69,
+  bassoon: 70,
+  clarinet: 71,
+  piccolo: 72,
+  flute: 73,
+  recorder: 74,
+  pan_flute: 75,
+  blown_bottle: 76,
+  shakuhachi: 77,
+  whistle: 78,
+  ocarina: 79,
+  lead_1_square: 80,
+  lead_2_sawtooth: 81,
+  lead_3_calliope: 82,
+  lead_4_chiff: 83,
+  lead_5_charang: 84,
+  lead_6_voice: 85,
+  lead_7_fifths: 86,
+  lead_8_bass_lead: 87,
+  pad_1_new_age: 88,
+  pad_2_warm: 89,
+  pad_3_polysynth: 90,
+  pad_4_choir: 91,
+  pad_5_bowed: 92,
+  pad_6_metallic: 93,
+  pad_7_halo: 94,
+  pad_8_sweep: 95,
+  sitar: 104,
+  banjo: 105,
+  shamisen: 106,
+  koto: 107,
+  kalimba: 108,
+  bagpipe: 109,
+  fiddle: 110,
+  shanai: 111,
+  steel_drums: 114,
+  taiko_drum: 116,
+  melodic_tom: 117,
+  salamander_grand: 0,
+  grand_piano: 0,
+  piano: 0,
+  double_bass: 43,
+  harp: 46,
+  strings: 48,
+  choir: 52,
+  voice: 52,
+  horn: 60,
 };
 
 export interface SoundBankValidationResult {
@@ -108,10 +210,15 @@ export interface SpessaAdapterOptions {
   workletModuleUrl?: string;
   dryOnly?: boolean;
   initialVoicesCap?: number;
+  /** Maximum decoded PCM bytes kept by spessasynth_core (default 48 MiB). */
   decodedSampleBudgetBytes?: number;
   workletSynthFactory?: (
     ctx: BaseAudioContext,
-    config: { eventsEnabled: boolean; convolverMode: boolean; decodedSampleBudget: number }
+    config: {
+      eventsEnabled: boolean;
+      convolverMode: boolean;
+      decodedSampleBudget: number;
+    }
   ) => WorkletSynthesizer;
 }
 
@@ -142,15 +249,20 @@ export interface SpessaRenderChunk {
   channelStems?: Map<number, { left: Float32Array; right: Float32Array }>;
 }
 
-export const MAX_SOUNDBANK_BYTES_DEFAULT = 512 * 1024 * 1024;
-const MAX_VAULT_MEMORY_BYTES = 64 * 1024 * 1024;
-const MAX_PENDING_WORKLET_RAW_BYTES = 256 * 1024 * 1024;
-const MAX_MONOLITHIC_OFFLINE_BYTES = 128 * 1024 * 1024;
+export const MAX_SOUNDBANK_BYTES_DEFAULT = 512 * 1024 * 1024; // 512 MiB safety cap
+const MAX_VAULT_MEMORY_BYTES = 64 * 1024 * 1024;              // 64 MiB Tier-4 cap [MGC-10]
+const MAX_PENDING_WORKLET_RAW_BYTES = 256 * 1024 * 1024;      // 256 MiB pre-attach worklet handoff cap
+const MAX_MONOLITHIC_OFFLINE_BYTES = 128 * 1024 * 1024;       // Guard monolithic splitChannels OOM [MGC-10]
 const DEFAULT_DECODED_BUDGET_BYTES = 48 * 1024 * 1024;
 const DEFAULT_VOICE_CAP = 350;
 
-const clampInt = (v: number, min: number, max: number, fb: number): number =>
-  Number.isFinite(v) ? Math.max(min, Math.min(max, Math.round(v))) : fb;
+function clampFiniteInt(value: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(value)) return fallback;
+  const rounded = Math.round(value);
+  if (rounded < min) return min;
+  if (rounded > max) return max;
+  return rounded;
+}
 
 export function validateSoundBankBuffer(
   buffer: ArrayBuffer | Uint8Array,
@@ -159,32 +271,85 @@ export function validateSoundBankBuffer(
 ): SoundBankValidationResult {
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
   const byteLength = bytes.byteLength;
-  if (byteLength < 24) return { valid: false, format: 'unknown', byteLength, error: 'SoundFont file is too small (< 24 bytes).' };
-  if (byteLength > maxBytes) return { valid: false, format: 'unknown', byteLength, error: `SoundFont exceeds max size (${maxBytes} bytes).` };
-  if (bytes[0] !== 0x52 || bytes[1] !== 0x49 || bytes[2] !== 0x46 || bytes[3] !== 0x46 ||
-      bytes[8] !== 0x73 || bytes[9] !== 0x66 || bytes[10] !== 0x62 || bytes[11] !== 0x6b) {
-    return { valid: false, format: 'unknown', byteLength, error: 'Invalid RIFF/sfbk header: expected .sf2 or .sf3 SoundFont file.' };
+
+  if (byteLength < 24) {
+    return {
+      valid: false,
+      format: 'unknown',
+      byteLength,
+      error: 'SoundFont file is too small (< 24 bytes).',
+    };
   }
+  if (byteLength > maxBytes) {
+    return {
+      valid: false,
+      format: 'unknown',
+      byteLength,
+      error: `SoundFont exceeds maximum allowed size (${maxBytes} bytes).`,
+    };
+  }
+
+  const isRiff =
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46;
+  const isSfbk =
+    bytes[8] === 0x73 && bytes[9] === 0x66 && bytes[10] === 0x62 && bytes[11] === 0x6b;
+  if (!isRiff || !isSfbk) {
+    return {
+      valid: false,
+      format: 'unknown',
+      byteLength,
+      error: 'Invalid RIFF/sfbk header: expected .sf2 or .sf3 SoundFont file.',
+    };
+  }
+
   const view = new DataView(bytes.buffer, bytes.byteOffset, byteLength);
   const riffChunkSize = view.getUint32(4, true);
   if (riffChunkSize === 0 || riffChunkSize + 8 > byteLength + 16) {
-    return { valid: false, format: 'unknown', byteLength, riffChunkSize, error: `Truncated RIFF chunk size (${riffChunkSize} vs ${byteLength}).` };
+    return {
+      valid: false,
+      format: 'unknown',
+      byteLength,
+      riffChunkSize,
+      error: `Truncated or corrupt RIFF chunk size (${riffChunkSize} vs ${byteLength} bytes).`,
+    };
   }
-  let format: 'sf2' | 'sf3' = filenameHint && /\.sf3$/i.test(filenameHint.trim()) ? 'sf3' : 'sf2';
+
+  let format: 'sf2' | 'sf3' =
+    filenameHint && /\.sf3$/i.test(filenameHint.trim()) ? 'sf3' : 'sf2';
+  const scanLimit = Math.min(byteLength - 8, 65536);
   if (format === 'sf2') {
-    const lim = Math.min(byteLength - 8, 65536);
-    for (let i = 12; i < lim; i++) {
-      if (bytes[i] === 0x69 && bytes[i + 1] === 0x66 && bytes[i + 2] === 0x69 && bytes[i + 3] === 0x6c && i + 10 <= byteLength && view.getUint16(i + 8, true) >= 3) {
-        format = 'sf3';
-        break;
+    for (let i = 12; i < scanLimit; i++) {
+      if (
+        bytes[i] === 0x69 &&
+        bytes[i + 1] === 0x66 &&
+        bytes[i + 2] === 0x69 &&
+        bytes[i + 3] === 0x6c &&
+        i + 10 <= byteLength
+      ) {
+        const major = view.getUint16(i + 8, true);
+        if (major >= 3) {
+          format = 'sf3';
+          break;
+        }
       }
-      if (bytes[i] === 0x4f && bytes[i + 1] === 0x67 && bytes[i + 2] === 0x67 && bytes[i + 3] === 0x53) {
+      if (
+        bytes[i] === 0x4f &&
+        bytes[i + 1] === 0x67 &&
+        bytes[i + 2] === 0x67 &&
+        bytes[i + 3] === 0x53
+      ) {
         format = 'sf3';
         break;
       }
     }
   }
-  return { valid: true, format, byteLength, riffChunkSize };
+
+  return {
+    valid: true,
+    format,
+    byteLength,
+    riffChunkSize,
+  };
 }
 
 class SoundBankVault {
@@ -193,30 +358,48 @@ class SoundBankVault {
   private static readonly CACHE_ORIGIN = 'https://tenuto.local/soundbanks/';
   private static readonly IDB_NAME = 'tenuto-sf2-idb-v1';
   private static readonly IDB_STORE = 'banks';
-  private memory = new Map<string, ArrayBuffer>();
+
+  private memoryFallback = new Map<string, ArrayBuffer>();
   private memoryBytes = 0;
 
   private async openOpfsDir(): Promise<FileSystemDirectoryHandle | null> {
     try {
-      if (typeof navigator === 'undefined' || !navigator.storage?.getDirectory) return null;
-      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(SoundBankVault.OPFS_DIR, { create: true });
-      const probe = '__tenuto_sf_probe__';
+      if (
+        typeof navigator === 'undefined' ||
+        !navigator.storage ||
+        typeof navigator.storage.getDirectory !== 'function'
+      ) {
+        return null;
+      }
+      const root = await navigator.storage.getDirectory();
+      const dir = await root.getDirectoryHandle(SoundBankVault.OPFS_DIR, { create: true });
+      const probeName = '__tenuto_sf_probe__';
       let created = false;
       try {
-        const fh = await dir.getFileHandle(probe, { create: true });
+        const fh = await dir.getFileHandle(probeName, { create: true });
         created = true;
-        return typeof (fh as unknown as { createWritable?: unknown }).createWritable === 'function' ? dir : null;
+        if (typeof (fh as unknown as { createWritable?: unknown }).createWritable !== 'function') {
+          return null;
+        }
+        return dir;
       } finally {
-        if (created) await dir.removeEntry(probe).catch(() => {});
+        if (created) {
+          await dir.removeEntry(probeName).catch(() => {});
+        }
       }
-    } catch { return null; }
+    } catch {
+      return null;
+    }
   }
 
   private async openCache(): Promise<Cache | null> {
     try {
       const cs = (globalThis as unknown as { caches?: CacheStorage }).caches;
-      return cs && typeof cs.open === 'function' ? await cs.open(SoundBankVault.CACHE_NAME) : null;
-    } catch { return null; }
+      if (!cs || typeof cs.open !== 'function') return null;
+      return await cs.open(SoundBankVault.CACHE_NAME);
+    } catch {
+      return null;
+    }
   }
 
   private async openIdb(timeoutMs = 1500): Promise<IDBDatabase | null> {
@@ -224,51 +407,86 @@ class SoundBankVault {
       const idb = (globalThis as unknown as { indexedDB?: IDBFactory }).indexedDB;
       if (!idb || typeof idb.open !== 'function') return null;
       return await new Promise<IDBDatabase | null>((resolve) => {
-        let doneFlag = false;
-        const done = (db: IDBDatabase | null) => { if (!doneFlag) { doneFlag = true; clearTimeout(t); resolve(db); } };
-        const t = setTimeout(() => done(null), timeoutMs);
+        let settled = false;
+        const done = (db: IDBDatabase | null) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(db);
+        };
+        const timer = setTimeout(() => done(null), timeoutMs);
         const req = idb.open(SoundBankVault.IDB_NAME, 1);
         req.onupgradeneeded = () => {
-          if (!req.result.objectStoreNames.contains(SoundBankVault.IDB_STORE)) req.result.createObjectStore(SoundBankVault.IDB_STORE);
+          const db = req.result;
+          if (!db.objectStoreNames.contains(SoundBankVault.IDB_STORE)) {
+            db.createObjectStore(SoundBankVault.IDB_STORE);
+          }
         };
         req.onsuccess = () => done(req.result);
-        req.onerror = req.onblocked = () => done(null);
+        req.onerror = () => done(null);
+        req.onblocked = () => done(null);
       });
-    } catch { return null; }
+    } catch {
+      return null;
+    }
   }
 
   public async get(id: string): Promise<ArrayBuffer | null> {
     const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '_');
+
     const dir = await this.openOpfsDir();
     if (dir) {
-      try { return await (await (await dir.getFileHandle(`${safeId}.sfbin`)).getFile()).arrayBuffer(); } catch {}
+      try {
+        const fh = await dir.getFileHandle(`${safeId}.sfbin`);
+        const file = await fh.getFile();
+        return await file.arrayBuffer();
+      } catch {
+        // Fall through
+      }
     }
+
     const cache = await this.openCache();
     if (cache) {
       try {
-        const r = await cache.match(`${SoundBankVault.CACHE_ORIGIN}${encodeURIComponent(safeId)}`);
-        if (r?.ok) return await r.arrayBuffer();
-      } catch {}
+        const resp = await cache.match(`${SoundBankVault.CACHE_ORIGIN}${encodeURIComponent(safeId)}`);
+        if (resp && resp.ok) {
+          return await resp.arrayBuffer();
+        }
+      } catch {
+        // Fall through
+      }
     }
+
     const db = await this.openIdb();
     if (db) {
       try {
-        const res = await new Promise<ArrayBuffer | null>((resolve) => {
+        const result = await new Promise<ArrayBuffer | null>((resolve) => {
           const tx = db.transaction(SoundBankVault.IDB_STORE, 'readonly');
           const req = tx.objectStore(SoundBankVault.IDB_STORE).get(safeId);
-          req.onsuccess = () => resolve(req.result instanceof ArrayBuffer ? req.result : null);
-          req.onerror = tx.onerror = tx.onabort = () => resolve(null);
+          req.onsuccess = () =>
+            resolve(req.result instanceof ArrayBuffer ? req.result : null);
+          req.onerror = () => resolve(null);
+          tx.onerror = () => resolve(null);
+          tx.onabort = () => resolve(null);
         });
         db.close();
-        if (res) return res;
-      } catch { try { db.close(); } catch {} }
+        if (result) return result;
+      } catch {
+        try {
+          db.close();
+        } catch {
+          // Ignore
+        }
+      }
     }
-    const mem = this.memory.get(safeId);
+
+    const mem = this.memoryFallback.get(safeId);
     return mem ? mem.slice(0) : null;
   }
 
   public async put(id: string, buffer: ArrayBuffer): Promise<void> {
     const safeId = id.replace(/[^a-zA-Z0-9_-]/g, '_');
+
     const dir = await this.openOpfsDir();
     if (dir) {
       try {
@@ -276,16 +494,25 @@ class SoundBankVault {
         const w = await fh.createWritable();
         await w.write(buffer);
         await w.close();
-        return;
-      } catch {}
+        return; // Never duplicate in Tier-4 RAM if persistent tier succeeded [MGC-10]
+      } catch {
+        // Fall through
+      }
     }
+
     const cache = await this.openCache();
     if (cache) {
       try {
-        await cache.put(`${SoundBankVault.CACHE_ORIGIN}${encodeURIComponent(safeId)}`, new Response(buffer, { headers: { 'Content-Type': 'application/octet-stream' } }));
+        await cache.put(
+          `${SoundBankVault.CACHE_ORIGIN}${encodeURIComponent(safeId)}`,
+          new Response(buffer, { headers: { 'Content-Type': 'application/octet-stream' } })
+        );
         return;
-      } catch {}
+      } catch {
+        // Fall through
+      }
     }
+
     const db = await this.openIdb();
     if (db) {
       try {
@@ -293,75 +520,139 @@ class SoundBankVault {
           const tx = db.transaction(SoundBankVault.IDB_STORE, 'readwrite');
           tx.objectStore(SoundBankVault.IDB_STORE).put(buffer, safeId);
           tx.oncomplete = () => resolve();
-          tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('IDB error'));
+          tx.onerror = () =>
+            reject(
+              tx.error ??
+                (typeof DOMException !== 'undefined'
+                  ? new DOMException('IDB transaction error', 'QuotaExceededError')
+                  : Object.assign(new Error('IDB transaction error'), { name: 'QuotaExceededError' }))
+            );
+          tx.onabort = () =>
+            reject(
+              tx.error ??
+                (typeof DOMException !== 'undefined'
+                  ? new DOMException('IDB transaction aborted', 'AbortError')
+                  : Object.assign(new Error('IDB transaction aborted'), { name: 'AbortError' }))
+            );
         });
         db.close();
         return;
-      } catch { try { db.close(); } catch {} }
+      } catch {
+        try {
+          db.close();
+        } catch {
+          // Ignore
+        }
+      }
     }
+
     if (buffer.byteLength > MAX_VAULT_MEMORY_BYTES) return;
-    if (this.memory.has(safeId)) {
-      this.memoryBytes = Math.max(0, this.memoryBytes - this.memory.get(safeId)!.byteLength);
-      this.memory.delete(safeId);
+    if (this.memoryFallback.has(safeId)) {
+      this.memoryBytes = Math.max(0, this.memoryBytes - this.memoryFallback.get(safeId)!.byteLength);
+      this.memoryFallback.delete(safeId);
     }
-    while (this.memoryBytes + buffer.byteLength > MAX_VAULT_MEMORY_BYTES && this.memory.size > 0) {
-      const oldest = this.memory.keys().next().value;
+    while (this.memoryBytes + buffer.byteLength > MAX_VAULT_MEMORY_BYTES && this.memoryFallback.size > 0) {
+      const oldest = this.memoryFallback.keys().next().value;
       if (!oldest) break;
-      this.memoryBytes = Math.max(0, this.memoryBytes - this.memory.get(oldest)!.byteLength);
-      this.memory.delete(oldest);
+      const buf = this.memoryFallback.get(oldest)!;
+      this.memoryFallback.delete(oldest);
+      this.memoryBytes = Math.max(0, this.memoryBytes - buf.byteLength);
     }
-    this.memory.set(safeId, buffer.slice(0));
+    this.memoryFallback.set(safeId, buffer.slice(0));
     this.memoryBytes += buffer.byteLength;
   }
 
   public clearMemory(): void {
-    this.memory.clear();
+    this.memoryFallback.clear();
     this.memoryBytes = 0;
   }
 }
 
-const EV_PRIO: Record<SpessaMidiEvent['type'], number> = {
-  programChange: 0, controller: 1, pitchBend: 2, noteOff: 3, allNotesOff: 4, noteOn: 5,
-};
+interface SortedScheduledEvent {
+  frame: number;
+  order: number;
+  event: SpessaMidiEvent;
+}
 
-function dispatchMidiEvent(proc: SpessaSynthProcessor, ev: SpessaMidiEvent, dryOnly: boolean): void {
-  const ch = clampInt(ev.channel, 0, 255, 0);
-  while (proc.midiChannels.length <= ch) proc.createMIDIChannel();
-  if (ev.type === 'programChange') {
-    const isDrum = ev.bank === 128 || ch === 9;
-    if (isDrum && ch !== 9) proc.midiChannels[ch]?.setDrums?.(true);
-    proc.controllerChange(ch, 0 as MIDIController, isDrum ? 0 : clampInt(ev.bank ?? 0, 0, 127, 0));
-    proc.controllerChange(ch, 32 as MIDIController, 0);
-    proc.programChange(ch, clampInt(ev.program, 0, 127, 0));
-    if (dryOnly) {
-      proc.controllerChange(ch, 91 as MIDIController, 0);
-      proc.controllerChange(ch, 93 as MIDIController, 0);
-    }
-  } else if (ev.type === 'noteOn') {
-    proc.noteOn(ch, clampInt(ev.midi, 0, 127, 60), clampInt(ev.velocity, 1, 127, 80));
-  } else if (ev.type === 'noteOff') {
-    proc.noteOff(ch, clampInt(ev.midi, 0, 127, 60));
-  } else if (ev.type === 'controller') {
-    const cc = clampInt(ev.controller, 0, 127, 0);
-    proc.controllerChange(ch, cc as MIDIController, dryOnly && (cc === 91 || cc === 93) ? 0 : clampInt(ev.value, 0, 127, 0));
-  } else if (ev.type === 'pitchBend') {
-    proc.pitchWheel(ch, ((clampInt(ev.msb, 0, 127, 64) & 0x7f) << 7) | (clampInt(ev.lsb, 0, 127, 0) & 0x7f));
-  } else {
-    proc.controllerChange(ch, 123 as MIDIController, 0);
+function eventOrderPriority(ev: SpessaMidiEvent): number {
+  switch (ev.type) {
+    case 'programChange':
+      return 0;
+    case 'controller':
+      return 1;
+    case 'pitchBend':
+      return 2;
+    case 'noteOff':
+      return 3;
+    case 'allNotesOff':
+      return 4;
+    case 'noteOn':
+      return 5;
   }
 }
 
-const KEYWORD_PROGRAMS: ReadonlyArray<[RegExp, number]> = [
-  [/piccolo|^picc/, 72], [/flute|^fl/, 73], [/english_horn|cor_anglais/, 69], [/oboe|^ob/, 68],
-  [/clarinet|^cl|^bcl/, 71], [/bassoon|^bsn|^cbsn|fagott/, 70], [/horn|^hn/, 60],
-  [/muted_trumpet/, 59], [/trumpet|^tpt/, 56], [/trombone|^tbn/, 57], [/tuba|^tba/, 58],
-  [/timpani|^timp/, 47], [/celesta/, 8], [/glock/, 9], [/vibraphone|vibes/, 11], [/marimba/, 12],
-  [/xylophone/, 13], [/tubular|chime|bell/, 14], [/harp|^hp/, 46], [/pizz/, 45], [/tremolo/, 44],
-  [/violin|^vln/, 40], [/viola|^vla/, 41], [/cello|^vc/, 42], [/contrabass|double_bass|^cb/, 43],
-  [/string/, 48], [/choir|soprano|alto|tenor|vox|voice/, 52], [/organ/, 19], [/piano|grand/, 0],
-];
-
-const PERC_RE = /^(drums|drum_kit|percussion|perc|bd|sd)$|^perc|drum_kit|percussion|cymbal|snare|bass_drum|tam_tam|gong|triangle|tambourine|woodblock|castanet|crash/;
+function dispatchMidiEvent(
+  processor: SpessaSynthProcessor,
+  ev: SpessaMidiEvent,
+  dryOnly: boolean
+): void {
+  const ch = clampFiniteInt(ev.channel, 0, 255, 0);
+  while (processor.midiChannels.length <= ch) {
+    processor.createMIDIChannel();
+  }
+  switch (ev.type) {
+    case 'programChange': {
+      const isDrum = ev.bank === 128 || ch === 9;
+      if (isDrum) {
+        if (ch !== 9) {
+          processor.midiChannels[ch]?.setDrums?.(true);
+        }
+        processor.controllerChange(ch, 0 as MIDIController, 0);
+        processor.controllerChange(ch, 32 as MIDIController, 0);
+      } else {
+        const bnk = ev.bank !== undefined ? clampFiniteInt(ev.bank, 0, 127, 0) : 0;
+        processor.controllerChange(ch, 0 as MIDIController, bnk);
+        processor.controllerChange(ch, 32 as MIDIController, 0);
+      }
+      processor.programChange(ch, clampFiniteInt(ev.program, 0, 127, 0));
+      if (dryOnly) {
+        processor.controllerChange(ch, 91 as MIDIController, 0);
+        processor.controllerChange(ch, 93 as MIDIController, 0);
+      }
+      break;
+    }
+    case 'noteOn': {
+      processor.noteOn(
+        ch,
+        clampFiniteInt(ev.midi, 0, 127, 60),
+        clampFiniteInt(ev.velocity, 1, 127, 80)
+      );
+      break;
+    }
+    case 'noteOff': {
+      processor.noteOff(ch, clampFiniteInt(ev.midi, 0, 127, 60));
+      break;
+    }
+    case 'controller': {
+      const cc = clampFiniteInt(ev.controller, 0, 127, 0);
+      const val =
+        dryOnly && (cc === 91 || cc === 93) ? 0 : clampFiniteInt(ev.value, 0, 127, 0);
+      processor.controllerChange(ch, cc as MIDIController, val);
+      break;
+    }
+    case 'pitchBend': {
+      const lsb = clampFiniteInt(ev.lsb, 0, 127, 0);
+      const msb = clampFiniteInt(ev.msb, 0, 127, 64);
+      const value14 = ((msb & 0x7f) << 7) | (lsb & 0x7f);
+      processor.pitchWheel(ch, value14);
+      break;
+    }
+    case 'allNotesOff': {
+      processor.controllerChange(ch, 123 as MIDIController, 0);
+      break;
+    }
+  }
+}
 
 export class SpessaSynthAdapter {
   private readonly options: {
@@ -376,10 +667,12 @@ export class SpessaSynthAdapter {
   };
   private mode: SpessaAdapterMode = 'uninitialized';
   private sampleRate: number;
+
   private coreProcessor: SpessaSynthProcessor | null = null;
   private activeSoundBank: BasicSoundBank | null = null;
   private pendingWorkletRawBuffer: ArrayBuffer | null = null;
   private activeBankInfo: LoadedSoundBankInfo | null = null;
+
   private audioCtx: BaseAudioContext | null = null;
   private workletSynth: WorkletSynthesizer | null = null;
   private workletBankLoaded = false;
@@ -407,105 +700,253 @@ export class SpessaSynthAdapter {
       enableWorklet: options.enableWorklet !== false,
       workletModuleUrl: options.workletModuleUrl,
       dryOnly: options.dryOnly !== false,
-      initialVoicesCap: clampInt(options.initialVoicesCap ?? DEFAULT_VOICE_CAP, 32, 512, DEFAULT_VOICE_CAP),
+      initialVoicesCap: clampFiniteInt(options.initialVoicesCap ?? DEFAULT_VOICE_CAP, 32, 512, DEFAULT_VOICE_CAP),
       decodedSampleBudgetBytes: options.decodedSampleBudgetBytes ?? DEFAULT_DECODED_BUDGET_BYTES,
       workletSynthFactory: options.workletSynthFactory,
     };
   }
 
   public static isWorkletSupported(ctx?: BaseAudioContext | null): boolean {
-    if (isHeadlessTestEnv() || !ctx) return false;
-    return typeof (ctx as AudioContext).audioWorklet?.addModule === 'function' && typeof AudioWorkletNode !== 'undefined';
+    if (isHeadlessTestEnv()) return false;
+    if (!ctx) return false;
+    const worklet = (ctx as AudioContext).audioWorklet;
+    if (!worklet || typeof worklet.addModule !== 'function') return false;
+    if (typeof AudioWorkletNode === 'undefined') return false;
+    return true;
   }
 
-  public static resolveGmProgramForInstrument(sfInstrument: string): { program: number; bank: number; isPercussion: boolean } {
+  public static resolveGmProgramForInstrument(sfInstrument: string): {
+    program: number;
+    bank: number;
+    isPercussion: boolean;
+  } {
     const clean = (sfInstrument || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
-    if (PERC_RE.test(clean)) return { program: 0, bank: 128, isPercussion: true };
-    if (GM_PROGRAM_BY_INSTRUMENT[clean] !== undefined) return { program: GM_PROGRAM_BY_INSTRUMENT[clean], bank: 0, isPercussion: false };
-    const stripped = clean.replace(/(_?(?:section|solo|divisi|ens|ensemble|part)?_?\d+)$/, '');
-    if (GM_PROGRAM_BY_INSTRUMENT[stripped] !== undefined) return { program: GM_PROGRAM_BY_INSTRUMENT[stripped], bank: 0, isPercussion: false };
-    for (const [re, program] of KEYWORD_PROGRAMS) {
-      if (re.test(clean)) return { program, bank: 0, isPercussion: false };
+    if (
+      clean === 'drums' ||
+      clean === 'drum_kit' ||
+      clean === 'percussion' ||
+      clean === 'perc' ||
+      clean === 'bd' ||
+      clean === 'sd' ||
+      clean.startsWith('perc') ||
+      clean.includes('drum_kit') ||
+      clean.includes('percussion') ||
+      clean.includes('cymbal') ||
+      clean.includes('snare') ||
+      clean.includes('bass_drum') ||
+      clean.includes('tam_tam') ||
+      clean.includes('gong') ||
+      clean.includes('triangle') ||
+      clean.includes('tambourine') ||
+      clean.includes('woodblock') ||
+      clean.includes('castanet') ||
+      clean.includes('crash')
+    ) {
+      return { program: 0, bank: 128, isPercussion: true };
     }
+    if (GM_PROGRAM_BY_INSTRUMENT[clean] !== undefined) {
+      return { program: GM_PROGRAM_BY_INSTRUMENT[clean], bank: 0, isPercussion: false };
+    }
+    const stripped = clean.replace(/(_?(?:section|solo|divisi|ens|ensemble|part)?_?\d+)$/, '');
+    if (GM_PROGRAM_BY_INSTRUMENT[stripped] !== undefined) {
+      return { program: GM_PROGRAM_BY_INSTRUMENT[stripped], bank: 0, isPercussion: false };
+    }
+    if (clean.includes('piccolo') || clean.startsWith('picc')) return { program: 72, bank: 0, isPercussion: false };
+    if (clean.includes('flute') || clean.startsWith('fl')) return { program: 73, bank: 0, isPercussion: false };
+    if (clean.includes('english_horn') || clean.includes('cor_anglais')) return { program: 69, bank: 0, isPercussion: false };
+    if (clean.includes('oboe') || clean.startsWith('ob')) return { program: 68, bank: 0, isPercussion: false };
+    if (clean.includes('clarinet') || clean.startsWith('cl') || clean.startsWith('bcl')) return { program: 71, bank: 0, isPercussion: false };
+    if (clean.includes('bassoon') || clean.startsWith('bsn') || clean.startsWith('cbsn') || clean.includes('fagott')) return { program: 70, bank: 0, isPercussion: false };
+    if (clean.includes('horn') || clean.startsWith('hn')) return { program: 60, bank: 0, isPercussion: false };
+    if (clean.includes('muted_trumpet')) return { program: 59, bank: 0, isPercussion: false };
+    if (clean.includes('trumpet') || clean.startsWith('tpt')) return { program: 56, bank: 0, isPercussion: false };
+    if (clean.includes('trombone') || clean.startsWith('tbn')) return { program: 57, bank: 0, isPercussion: false };
+    if (clean.includes('tuba') || clean.startsWith('tba')) return { program: 58, bank: 0, isPercussion: false };
+    if (clean.includes('timpani') || clean.startsWith('timp')) return { program: 47, bank: 0, isPercussion: false };
+    if (clean.includes('celesta')) return { program: 8, bank: 0, isPercussion: false };
+    if (clean.includes('glock')) return { program: 9, bank: 0, isPercussion: false };
+    if (clean.includes('vibraphone') || clean.includes('vibes')) return { program: 11, bank: 0, isPercussion: false };
+    if (clean.includes('marimba')) return { program: 12, bank: 0, isPercussion: false };
+    if (clean.includes('xylophone')) return { program: 13, bank: 0, isPercussion: false };
+    if (clean.includes('tubular') || clean.includes('chime') || clean.includes('bell')) return { program: 14, bank: 0, isPercussion: false };
+    if (clean.includes('harp') || clean.startsWith('hp')) return { program: 46, bank: 0, isPercussion: false };
+    if (clean.includes('pizz')) return { program: 45, bank: 0, isPercussion: false };
+    if (clean.includes('tremolo')) return { program: 44, bank: 0, isPercussion: false };
+    if (clean.includes('violin') || clean.startsWith('vln')) return { program: 40, bank: 0, isPercussion: false };
+    if (clean.includes('viola') || clean.startsWith('vla')) return { program: 41, bank: 0, isPercussion: false };
+    if (clean.includes('cello') || clean.startsWith('vc')) return { program: 42, bank: 0, isPercussion: false };
+    if (clean.includes('contrabass') || clean.includes('double_bass') || clean.startsWith('cb')) return { program: 43, bank: 0, isPercussion: false };
+    if (clean.includes('string')) return { program: 48, bank: 0, isPercussion: false };
+    if (clean.includes('choir') || clean.includes('soprano') || clean.includes('alto') || clean.includes('tenor') || clean.includes('vox') || clean.includes('voice')) {
+      return { program: 52, bank: 0, isPercussion: false };
+    }
+    if (clean.includes('organ')) return { program: 19, bank: 0, isPercussion: false };
+    if (clean.includes('piano') || clean.includes('grand')) return { program: 0, bank: 0, isPercussion: false };
     return { program: 0, bank: 0, isPercussion: false };
   }
 
-  public getMode(): SpessaAdapterMode { return this.mode; }
-  public getLoadedBankInfo(): LoadedSoundBankInfo | null { return this.activeBankInfo; }
-  public isLiveBankReady(): boolean {
-    return Boolean(this.activeBankInfo && this.mode === 'worklet' && this.workletSynth && this.workletBankLoaded);
+  public getMode(): SpessaAdapterMode {
+    return this.mode;
   }
+
+  public getLoadedBankInfo(): LoadedSoundBankInfo | null {
+    return this.activeBankInfo;
+  }
+
+  public isLiveBankReady(): boolean {
+    return Boolean(
+      this.activeBankInfo &&
+        this.mode === 'worklet' &&
+        this.workletSynth &&
+        this.workletBankLoaded
+    );
+  }
+
   public getAllocatedChannelCount(): number {
     if (this.workletSynth) {
-      return Math.max(this.workletChannelCount, Array.isArray(this.workletSynth.midiChannels) ? this.workletSynth.midiChannels.length : 16);
+      return Math.max(
+        this.workletChannelCount,
+        Array.isArray(this.workletSynth.midiChannels) ? this.workletSynth.midiChannels.length : 16
+      );
     }
-    return this.coreProcessor ? this.coreProcessor.midiChannels.length : Math.max(16, this.allocatedChannels.size);
+    if (this.coreProcessor) {
+      return this.coreProcessor.midiChannels.length;
+    }
+    return Math.max(16, this.allocatedChannels.size);
   }
+
   public getPresetCount(): number {
     if (this.workletSynth && Array.isArray(this.workletSynth.presetList) && this.workletSynth.presetList.length > 0) {
       return this.workletSynth.presetList.length;
     }
     return this.activeBankInfo?.presets.length ?? 0;
   }
-  public getVoiceCap(): number { return this.options.initialVoicesCap; }
-  public getActiveSoundBank(): BasicSoundBank | null { return this.activeSoundBank; }
-  public listPresets(): SpessaPresetInfo[] { return this.activeBankInfo ? [...this.activeBankInfo.presets] : []; }
-  public findPreset(program: number, bank: number = 0): SpessaPresetInfo | null {
-    if (!this.activeBankInfo) return null;
-    return this.activeBankInfo.presets.find((p) => p.program === program && p.bank === bank)
-      ?? this.activeBankInfo.presets.find((p) => p.program === program) ?? null;
+
+  public getVoiceCap(): number {
+    return this.options.initialVoicesCap;
   }
 
-  public async attachAudioContext(ctx: BaseAudioContext, destination?: AudioNode): Promise<SpessaAdapterMode> {
+  public getActiveSoundBank(): BasicSoundBank | null {
+    return this.activeSoundBank;
+  }
+
+  public listPresets(): SpessaPresetInfo[] {
+    return this.activeBankInfo ? [...this.activeBankInfo.presets] : [];
+  }
+
+  public findPreset(program: number, bank: number = 0): SpessaPresetInfo | null {
+    if (!this.activeBankInfo) return null;
+    const exact = this.activeBankInfo.presets.find(
+      (p) => p.program === program && p.bank === bank
+    );
+    if (exact) return exact;
+    return this.activeBankInfo.presets.find((p) => p.program === program) ?? null;
+  }
+
+  public async attachAudioContext(
+    ctx: BaseAudioContext,
+    destination?: AudioNode
+  ): Promise<SpessaAdapterMode> {
     this.sampleRate = ctx.sampleRate || 48000;
-    if (this.audioCtx === ctx && this.mode === 'worklet' && this.workletSynth && this.workletBankLoaded) {
+
+    if (
+      this.audioCtx === ctx &&
+      this.mode === 'worklet' &&
+      this.workletSynth &&
+      this.workletBankLoaded
+    ) {
       const dest = destination ?? ctx.destination;
       if (this.connectedDestination !== dest) {
-        try { if (this.connectedDestination) this.workletSynth.disconnect(this.connectedDestination); } catch {}
-        try { this.workletSynth.connect(dest); this.connectedDestination = dest; } catch {}
+        try {
+          if (this.connectedDestination) {
+            this.workletSynth.disconnect(this.connectedDestination);
+          }
+        } catch {
+          // Ignore disconnect failure on stale node
+        }
+        try {
+          this.workletSynth.connect(dest);
+          this.connectedDestination = dest;
+        } catch {
+          // Ignore reconnect failure
+        }
       }
       return 'worklet';
     }
+
     this.audioCtx = ctx;
+
     const customFactory = this.options.workletSynthFactory;
     if (!customFactory && (!this.options.enableWorklet || !SpessaSynthAdapter.isWorkletSupported(ctx))) {
       this.mode = 'core-offline';
       return 'core-offline';
     }
+
     try {
       if (!customFactory && !SpessaSynthAdapter.registeredContexts.has(ctx)) {
-        const aw = (ctx as AudioContext).audioWorklet;
-        const primaryUrl = this.options.workletModuleUrl ?? (typeof window !== 'undefined' && window.location?.protocol !== 'file:' ? '/spessasynth_processor.min.js' : null);
+        const audioWorklet = (ctx as AudioContext).audioWorklet;
         let loaded = false;
+        const primaryUrl =
+          this.options.workletModuleUrl ??
+          (typeof window !== 'undefined' && window.location?.protocol !== 'file:'
+            ? '/spessasynth_processor.min.js'
+            : null);
+
         if (primaryUrl) {
-          try { await aw.addModule(primaryUrl); loaded = true; } catch { loaded = false; }
+          try {
+            await audioWorklet.addModule(primaryUrl);
+            loaded = true;
+          } catch {
+            loaded = false;
+          }
         }
+
         if (!loaded) {
-          const fb = await this.resolveWorkletModuleUrl();
-          if (!fb) { this.mode = 'core-offline'; return 'core-offline'; }
-          await aw.addModule(fb);
+          const fallbackUrl = await this.resolveWorkletModuleUrl();
+          if (!fallbackUrl) {
+            this.mode = 'core-offline';
+            return 'core-offline';
+          }
+          await audioWorklet.addModule(fallbackUrl);
         }
         SpessaSynthAdapter.registeredContexts.add(ctx);
       }
-      const synthConfig = { eventsEnabled: false, convolverMode: false, decodedSampleBudget: this.options.decodedSampleBudgetBytes };
+
+      const synthConfig = {
+        eventsEnabled: false,
+        convolverMode: false,
+        decodedSampleBudget: this.options.decodedSampleBudgetBytes,
+      };
       const synth = customFactory
         ? customFactory(ctx, synthConfig)
         : new (await import('spessasynth_lib')).WorkletSynthesizer(ctx, synthConfig);
+
       const dest = destination ?? ctx.destination;
       synth.connect(dest);
       this.workletSynth = synth;
       this.workletBankLoaded = false;
-      this.workletChannelCount = Math.max(16, Array.isArray(synth.midiChannels) ? synth.midiChannels.length : 16);
+      this.workletChannelCount = Math.max(
+        16,
+        Array.isArray(synth.midiChannels) ? synth.midiChannels.length : 16
+      );
       this.connectedDestination = dest;
+
       await synth.isReady;
-      try { synth.setSystemParameter('voiceCap', this.options.initialVoicesCap); } catch {}
+      try {
+        synth.setSystemParameter('voiceCap', this.options.initialVoicesCap);
+      } catch {
+        // Ignore if mock or older synth lacks voiceCap system parameter
+      }
 
       let uploadBuf = this.pendingWorkletRawBuffer;
-      if (!uploadBuf && this.activeBankInfo && !customFactory) uploadBuf = await this.vault.get(this.activeBankInfo.id);
+      if (!uploadBuf && this.activeBankInfo && !customFactory) {
+        uploadBuf = await this.vault.get(this.activeBankInfo.id);
+      }
       if (uploadBuf && (this.currentBankKey || this.activeBankInfo)) {
         const bankKey = this.currentBankKey ?? `tenuto_bank_${++this.bankIdCounter}`;
         this.currentBankKey = bankKey;
-        await synth.soundBankManager.addSoundBank(uploadBuf.slice(0), bankKey, 0);
+        const rawCopy = uploadBuf.slice(0);
+        await synth.soundBankManager.addSoundBank(rawCopy, bankKey, 0);
         await synth.isReady;
         this.workletBankLoaded = true;
         this.pendingWorkletRawBuffer = null;
@@ -514,9 +955,16 @@ export class SpessaSynthAdapter {
         this.workletBankLoaded = true;
         this.reapplyChannelPrograms();
       }
+
       this.mode = 'worklet';
       return 'worklet';
-    } catch {
+    } catch (err) {
+      if (!isHeadlessTestEnv()) {
+        console.warn('[SpessaSynthAdapter] Live AudioWorklet attach failed, degrading to core-offline:', err);
+      }
+      if (this.pendingWorkletRawBuffer && this.pendingWorkletRawBuffer.byteLength === 0) {
+        this.pendingWorkletRawBuffer = null;
+      }
       this.workletSynth = null;
       this.workletBankLoaded = false;
       this.workletChannelCount = 16;
@@ -527,15 +975,31 @@ export class SpessaSynthAdapter {
   }
 
   private async resolveWorkletModuleUrl(): Promise<string | null> {
-    if (this.options.workletModuleUrl) return this.options.workletModuleUrl;
-    if (SpessaSynthAdapter.cachedWorkletBlobUrl) return SpessaSynthAdapter.cachedWorkletBlobUrl;
-    if (typeof Blob === 'undefined' || typeof URL?.createObjectURL !== 'function') return null;
-    try {
-      const rawMod = (await import('spessasynth_lib/dist/spessasynth_processor.min.js?raw')) as { default?: string };
-      if (!rawMod?.default) return null;
-      SpessaSynthAdapter.cachedWorkletBlobUrl = URL.createObjectURL(new Blob([rawMod.default], { type: 'application/javascript' }));
+    if (this.options.workletModuleUrl) {
+      return this.options.workletModuleUrl;
+    }
+    if (SpessaSynthAdapter.cachedWorkletBlobUrl) {
       return SpessaSynthAdapter.cachedWorkletBlobUrl;
-    } catch { return null; }
+    }
+    if (
+      typeof Blob === 'undefined' ||
+      typeof URL === 'undefined' ||
+      typeof URL.createObjectURL !== 'function'
+    ) {
+      return null;
+    }
+    try {
+      const rawMod = (await import(
+        'spessasynth_lib/dist/spessasynth_processor.min.js?raw'
+      )) as { default?: string };
+      const code = typeof rawMod?.default === 'string' ? rawMod.default : '';
+      if (code.length === 0) return null;
+      const url = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
+      SpessaSynthAdapter.cachedWorkletBlobUrl = url;
+      return url;
+    } catch {
+      return null;
+    }
   }
 
   public async loadSoundBankFromArrayBuffer(
@@ -543,22 +1007,31 @@ export class SpessaSynthAdapter {
     meta: { id?: string; name: string; source: SoundBankSourceKind; license?: string }
   ): Promise<LoadedSoundBankInfo> {
     const validation = validateSoundBankBuffer(buffer, this.options.maxBankBytes, meta.name);
-    if (!validation.valid) throw new Error(validation.error ?? 'Invalid SoundFont buffer.');
+    if (!validation.valid) {
+      throw new Error(validation.error ?? 'Invalid SoundFont buffer.');
+    }
+
     const parsedBank = SoundBankLoader.fromArrayBuffer(buffer.slice(0));
     const nextId = meta.id ?? `user_${Date.now()}_${this.bankIdCounter + 1}`;
-    const presets: SpessaPresetInfo[] = (parsedBank.presets ?? [])
+
+    const rawPresets = parsedBank.presets ?? [];
+    const presets: SpessaPresetInfo[] = rawPresets
       .map((p) => {
-        const isPercussion = Boolean(p.isDrum || p.isGMGSDrum);
+        const isDrum = Boolean(p.isDrum || p.isGMGSDrum);
+        const bankNum = isDrum ? 128 : (p.bankMSB ?? 0);
         return {
-          bank: isPercussion ? 128 : (p.bankMSB ?? 0),
+          bank: bankNum,
           program: p.program ?? 0,
           name: String(p.name ?? `Program ${p.program ?? 0}`).trim(),
-          isPercussion,
+          isPercussion: isDrum,
           bankId: nextId,
         };
       })
       .sort((a, b) => a.bank - b.bank || a.program - b.program);
-    if (presets.length === 0) throw new Error('SoundFont contains zero valid presets.');
+
+    if (presets.length === 0) {
+      throw new Error('SoundFont contains zero valid presets.');
+    }
 
     if (!this.coreProcessor) {
       this.coreProcessor = new SpessaSynthProcessor(this.sampleRate, {
@@ -568,16 +1041,31 @@ export class SpessaSynthAdapter {
       });
       this.coreProcessor.setSystemParameter('voiceCap', this.options.initialVoicesCap);
     }
+
     this.stopAll(true);
+
     const prevKey = this.currentBankKey;
     const nextBankKey = `tenuto_bank_${++this.bankIdCounter}`;
-    if (prevKey) { try { this.coreProcessor.soundBankManager.deleteSoundBank(prevKey, false); } catch {} }
+
+    if (prevKey) {
+      try {
+        this.coreProcessor.soundBankManager.deleteSoundBank(prevKey, false);
+      } catch {
+        // Ignore if already removed
+      }
+    }
     this.coreProcessor.soundBankManager.addSoundBank(parsedBank, nextBankKey, 0, false);
     await this.coreProcessor.ready;
 
     if (this.workletSynth) {
       this.workletBankLoaded = false;
-      if (prevKey) { try { await this.workletSynth.soundBankManager.deleteSoundBank(prevKey); } catch {} }
+      if (prevKey) {
+        try {
+          await this.workletSynth.soundBankManager.deleteSoundBank(prevKey);
+        } catch {
+          // Ignore
+        }
+      }
       await this.workletSynth.soundBankManager.addSoundBank(buffer.slice(0), nextBankKey, 0);
       await this.workletSynth.isReady;
       this.workletBankLoaded = true;
@@ -594,18 +1082,32 @@ export class SpessaSynthAdapter {
 
     this.currentBankKey = nextBankKey;
     this.activeSoundBank = parsedBank;
-    this.activeBankInfo = {
-      id: nextId, name: meta.name, source: meta.source, format: validation.format === 'sf3' ? 'sf3' : 'sf2',
-      byteLength: validation.byteLength, license: meta.license, presets, loadedAtMs: Date.now(),
+    const info: LoadedSoundBankInfo = {
+      id: nextId,
+      name: meta.name,
+      source: meta.source,
+      format: validation.format === 'sf3' ? 'sf3' : 'sf2',
+      byteLength: validation.byteLength,
+      license: meta.license,
+      presets,
+      loadedAtMs: Date.now(),
     };
+    this.activeBankInfo = info;
+
     this.reapplyChannelPrograms();
-    if (this.mode === 'uninitialized') this.mode = 'core-offline';
-    return this.activeBankInfo;
+    if (this.mode === 'uninitialized') {
+      this.mode = 'core-offline';
+    }
+
+    return info;
   }
 
   public async loadSoundBankFromFile(file: File): Promise<LoadedSoundBankInfo> {
-    return this.loadSoundBankFromArrayBuffer(await file.arrayBuffer(), {
-      id: `file_${file.name.replace(/[^a-zA-Z0-9_-]/g, '_')}`, name: file.name, source: 'file',
+    const buf = await file.arrayBuffer();
+    return this.loadSoundBankFromArrayBuffer(buf, {
+      id: `file_${file.name.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
+      name: file.name,
+      source: 'file',
     });
   }
 
@@ -621,49 +1123,97 @@ export class SpessaSynthAdapter {
     }
   ): Promise<LoadedSoundBankInfo> {
     const desc = BUILTIN_SOUNDBANKS[bankId];
-    if (!desc) throw new Error(`Unknown builtin soundbank: ${String(bankId)}`);
-    const usingDefaults = !(options?.urls && options.urls.length > 0);
-    const minBytes = options?.minRemoteBytes ?? (usingDefaults && !options?.fetchImpl && desc.format === 'sf3' ? MIN_REMOTE_SF3_BYTES : 24);
+    if (!desc) {
+      throw new Error(`Unknown builtin soundbank: ${String(bankId)}`);
+    }
+
+    const usingDefaultMirrors = !(options?.urls && options.urls.length > 0);
+    const minBytesRequired =
+      options?.minRemoteBytes ??
+      (usingDefaultMirrors && !options?.fetchImpl && desc.format === 'sf3'
+        ? MIN_REMOTE_SF3_BYTES
+        : 24);
 
     if (!options?.bypassCache) {
       const cached = await this.vault.get(desc.id);
-      if (cached && cached.byteLength >= minBytes && validateSoundBankBuffer(cached, this.options.maxBankBytes, `${desc.id}.${desc.format}`).valid) {
-        options?.onProgress?.(cached.byteLength, cached.byteLength);
-        return this.loadSoundBankFromArrayBuffer(cached, { id: desc.id, name: desc.name, source: 'builtin', license: desc.license });
+      if (cached) {
+        const cachedCheck = validateSoundBankBuffer(cached, this.options.maxBankBytes, `${desc.id}.${desc.format}`);
+        if (cachedCheck.valid && cached.byteLength >= minBytesRequired) {
+          options?.onProgress?.(cached.byteLength, cached.byteLength);
+          return this.loadSoundBankFromArrayBuffer(cached, {
+            id: desc.id,
+            name: desc.name,
+            source: 'builtin',
+            license: desc.license,
+          });
+        }
       }
     }
-    if (isHeadlessTestEnv() && usingDefaults && !options?.fetchImpl) {
-      throw new Error(`Skipping external SoundBank fetch for '${desc.name}' in headless test environment.`);
+
+    if (isHeadlessTestEnv() && usingDefaultMirrors && !options?.fetchImpl) {
+      throw new Error(
+        `Skipping external SoundBank fetch for '${desc.name}' in headless test environment.`
+      );
     }
+
     const fetcher = options?.fetchImpl ?? (typeof fetch === 'function' ? fetch : null);
-    if (!fetcher) throw new Error(`No fetch implementation available to load '${desc.name}'.`);
+    if (!fetcher) {
+      throw new Error(`No fetch implementation available to load '${desc.name}'.`);
+    }
+
     const urls = options?.urls && options.urls.length > 0 ? options.urls : desc.urls;
     let lastErr: unknown = null;
 
     for (const url of urls) {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 90000);
-      const onAbort = () => controller.abort();
-      options?.signal?.addEventListener('abort', onAbort, { once: true });
+      const onExternalAbort = () => controller.abort();
+      options?.signal?.addEventListener('abort', onExternalAbort, { once: true });
+
       try {
-        const resp = await fetcher(url, { mode: 'cors', credentials: 'omit', signal: controller.signal });
-        if (!resp.ok) { lastErr = new Error(`HTTP ${resp.status} fetching ${url}`); continue; }
+        const resp = await fetcher(url, {
+          mode: 'cors',
+          credentials: 'omit',
+          signal: controller.signal,
+        });
+        if (!resp.ok) {
+          lastErr = new Error(`HTTP ${resp.status} fetching ${url}`);
+          continue;
+        }
         const buf = await resp.arrayBuffer();
         const check = validateSoundBankBuffer(buf, this.options.maxBankBytes, url);
-        if (!check.valid) { lastErr = new Error(check.error ?? 'Invalid RIFF/sfbk'); continue; }
-        if (buf.byteLength < minBytes) { lastErr = new Error(`SoundBank too small (${buf.byteLength} < ${minBytes})`); continue; }
+        if (!check.valid) {
+          lastErr = new Error(check.error ?? `Invalid RIFF/sfbk payload from ${url}`);
+          continue;
+        }
+        if (buf.byteLength < minBytesRequired) {
+          lastErr = new Error(
+            `SoundBank payload from ${url} too small (${buf.byteLength} bytes < ${minBytesRequired} bytes)`
+          );
+          continue;
+        }
         options?.onProgress?.(buf.byteLength, buf.byteLength);
         await this.vault.put(desc.id, buf);
-        return await this.loadSoundBankFromArrayBuffer(buf, { id: desc.id, name: desc.name, source: 'builtin', license: desc.license });
+        return await this.loadSoundBankFromArrayBuffer(buf, {
+          id: desc.id,
+          name: desc.name,
+          source: 'builtin',
+          license: desc.license,
+        });
       } catch (err) {
         lastErr = err;
         if (options?.signal?.aborted) break;
       } finally {
         clearTimeout(timeoutId);
-        options?.signal?.removeEventListener('abort', onAbort);
+        options?.signal?.removeEventListener('abort', onExternalAbort);
       }
     }
-    throw new Error(`Failed to download SoundBank '${desc.name}': ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`);
+
+    throw new Error(
+      `Failed to download builtin SoundBank '${desc.name}': ${
+        lastErr instanceof Error ? lastErr.message : String(lastErr)
+      }`
+    );
   }
 
   public async ensureTier1Sf3Loaded(options?: {
@@ -673,39 +1223,55 @@ export class SpessaSynthAdapter {
     fetchImpl?: typeof fetch;
     minRemoteBytes?: number;
   }): Promise<LoadedSoundBankInfo | null> {
-    if (this.activeBankInfo) return this.activeBankInfo;
-    if (this.tier1LoadPromise) return this.tier1LoadPromise;
-    const task = (async () => {
+    if (this.activeBankInfo) {
+      return this.activeBankInfo;
+    }
+    if (this.tier1LoadPromise) {
+      return this.tier1LoadPromise;
+    }
+
+    const loadTask = (async (): Promise<LoadedSoundBankInfo | null> => {
       try {
         if (isHeadlessTestEnv() && !options?.fetchImpl && !(options?.urls && options.urls.length > 0)) {
           const cached = await this.vault.get('ms_basic');
           if (cached && validateSoundBankBuffer(cached, this.options.maxBankBytes, 'MS_Basic.sf3').valid) {
             return await this.loadSoundBankFromArrayBuffer(cached, {
-              id: BUILTIN_SOUNDBANKS.ms_basic.id, name: BUILTIN_SOUNDBANKS.ms_basic.name,
-              source: 'builtin', license: BUILTIN_SOUNDBANKS.ms_basic.license,
+              id: BUILTIN_SOUNDBANKS.ms_basic.id,
+              name: BUILTIN_SOUNDBANKS.ms_basic.name,
+              source: 'builtin',
+              license: BUILTIN_SOUNDBANKS.ms_basic.license,
             });
           }
           return null;
         }
         return await this.loadBuiltinSoundBank('ms_basic', options);
-      } catch {
+      } catch (err) {
+        if (!isHeadlessTestEnv()) {
+          console.warn('[SpessaSynthAdapter] Failed to load Tier 1 SoundFont bank:', err);
+        }
         return null;
       } finally {
         this.tier1LoadPromise = null;
       }
     })();
-    this.tier1LoadPromise = task;
-    return task;
+
+    this.tier1LoadPromise = loadTask;
+    return loadTask;
   }
 
   public ensureChannelAllocated(channel: number): number {
-    const ch = clampInt(channel, 0, 255, 0);
+    const ch = clampFiniteInt(channel, 0, 255, 0);
     if (this.coreProcessor) {
-      while (this.coreProcessor.midiChannels.length <= ch) this.coreProcessor.createMIDIChannel();
+      while (this.coreProcessor.midiChannels.length <= ch) {
+        this.coreProcessor.createMIDIChannel();
+      }
     }
     if (this.workletSynth) {
       if (Array.isArray(this.workletSynth.midiChannels)) {
-        this.workletChannelCount = Math.max(this.workletChannelCount, this.workletSynth.midiChannels.length);
+        this.workletChannelCount = Math.max(
+          this.workletChannelCount,
+          this.workletSynth.midiChannels.length
+        );
       }
       while (this.workletChannelCount <= ch) {
         this.workletSynth.addNewChannel();
@@ -718,23 +1284,39 @@ export class SpessaSynthAdapter {
   public allocateChannelForTrack(trackId: string, isPercussion: boolean = false): number {
     const key = trackId || 'orch';
     const existing = this.trackChannels.get(key);
-    if (existing !== undefined) return this.ensureChannelAllocated(existing);
-    let ch = isPercussion && !this.allocatedChannels.has(9) ? 9 : 0;
-    if (ch !== 9) {
-      while (this.allocatedChannels.has(ch) || (!isPercussion && ch === 9)) ch++;
+    if (existing !== undefined) {
+      return this.ensureChannelAllocated(existing);
     }
+
+    let ch: number;
+    if (isPercussion && !this.allocatedChannels.has(9)) {
+      ch = 9;
+    } else {
+      ch = 0;
+      while (this.allocatedChannels.has(ch) || (!isPercussion && ch === 9)) {
+        ch++;
+      }
+    }
+
     this.ensureChannelAllocated(ch);
     this.trackChannels.set(key, ch);
     this.allocatedChannels.add(ch);
     this.channelNienteActive.set(ch, false);
+
     this.controlChange(ch, 7, 100);
     this.controlChange(ch, 11, 127);
     this.controlChange(ch, 10, 64);
-    if (this.options.dryOnly) { this.controlChange(ch, 91, 0); this.controlChange(ch, 93, 0); }
+    if (this.options.dryOnly) {
+      this.controlChange(ch, 91, 0);
+      this.controlChange(ch, 93, 0);
+    }
     return ch;
   }
 
-  public getTrackChannel(trackId: string): number | undefined { return this.trackChannels.get(trackId); }
+  public getTrackChannel(trackId: string): number | undefined {
+    return this.trackChannels.get(trackId);
+  }
+
   public resetTrackChannelAssignments(): void {
     this.trackChannels.clear();
     this.allocatedChannels.clear();
@@ -743,18 +1325,32 @@ export class SpessaSynthAdapter {
     this.channelNienteActive.clear();
   }
 
-  public setChannelProgram(channel: number, program: number, bank: number = 0, isPercussion?: boolean): void {
+  public setChannelProgram(
+    channel: number,
+    program: number,
+    bank: number = 0,
+    isPercussion?: boolean
+  ): void {
     const ch = this.ensureChannelAllocated(channel);
-    const prog = clampInt(program, 0, 127, 0);
+    const prog = clampFiniteInt(program, 0, 127, 0);
     const drum = Boolean(isPercussion || bank === 128 || ch === 9);
-    let resolvedBank = drum ? 0 : clampInt(bank, 0, 127, 0);
-    if (!drum && resolvedBank !== 0 && this.activeBankInfo &&
-        !this.activeBankInfo.presets.some((p) => !p.isPercussion && p.bank === resolvedBank && p.program === prog)) {
-      resolvedBank = 0;
+    let resolvedBank = drum ? 0 : clampFiniteInt(bank, 0, 127, 0);
+
+    if (!drum && resolvedBank !== 0 && this.activeBankInfo) {
+      const exact = this.activeBankInfo.presets.some(
+        (p) => !p.isPercussion && p.bank === resolvedBank && p.program === prog
+      );
+      if (!exact) {
+        resolvedBank = 0;
+      }
     }
+
     this.channelPrograms.set(ch, { bank: resolvedBank, program: prog, isPercussion: drum });
+
     if (this.coreProcessor) {
-      if (drum && ch !== 9) this.coreProcessor.midiChannels[ch]?.setDrums?.(true);
+      if (drum && ch !== 9) {
+        this.coreProcessor.midiChannels[ch]?.setDrums?.(true);
+      }
       this.coreProcessor.controllerChange(ch, 0 as MIDIController, resolvedBank);
       this.coreProcessor.controllerChange(ch, 32 as MIDIController, 0);
       this.coreProcessor.programChange(ch, prog);
@@ -766,10 +1362,17 @@ export class SpessaSynthAdapter {
     if (this.workletSynth) {
       if (drum && ch !== 9) {
         const chProxy = this.workletSynth.midiChannels?.[ch];
-        if (chProxy && typeof chProxy.setDrums === 'function') chProxy.setDrums(true);
-        else {
-          const postFn = (this.workletSynth as unknown as { post?: (m: unknown) => void }).post;
-          postFn?.call(this.workletSynth, { channelNumber: ch, type: 'setDrums', data: true });
+        if (chProxy && typeof chProxy.setDrums === 'function') {
+          chProxy.setDrums(true);
+        } else {
+          const postFn = (this.workletSynth as unknown as { post?: (msg: unknown) => void }).post;
+          if (typeof postFn === 'function') {
+            postFn.call(this.workletSynth, {
+              channelNumber: ch,
+              type: 'setDrums',
+              data: true,
+            });
+          }
         }
       }
       this.workletSynth.controllerChange(ch, 0 as MIDIController, resolvedBank);
@@ -782,46 +1385,77 @@ export class SpessaSynthAdapter {
     }
   }
 
-  public noteOn(channel: number, midi: number, velocity: number, options?: { isNiente?: boolean }): void {
+  public noteOn(
+    channel: number,
+    midi: number,
+    velocity: number,
+    options?: { isNiente?: boolean }
+  ): void {
     const ch = this.ensureChannelAllocated(channel);
-    const note = clampInt(midi, 0, 127, 60);
-    const vel = clampInt(velocity, 1, 127, 80);
+    const note = clampFiniteInt(midi, 0, 127, 60);
+    const vel = clampFiniteInt(velocity, 1, 127, 80);
+
     if (!options?.isNiente) {
-      if ((this.channelCc7.get(ch) ?? 100) <= 0) this.controlChange(ch, 7, 100);
-      if ((this.channelCc11.get(ch) ?? 127) <= 0 || this.channelNienteActive.get(ch)) this.controlChange(ch, 11, 127);
+      if ((this.channelCc7.get(ch) ?? 100) <= 0) {
+        this.controlChange(ch, 7, 100);
+      }
+      if ((this.channelCc11.get(ch) ?? 127) <= 0 || this.channelNienteActive.get(ch)) {
+        this.controlChange(ch, 11, 127);
+      }
       this.channelNienteActive.set(ch, false);
     } else {
       this.channelNienteActive.set(ch, true);
     }
-    if (this.workletSynth) this.workletSynth.noteOn(ch, note, vel);
-    else if (this.coreProcessor) this.coreProcessor.noteOn(ch, note, vel);
+
+    if (this.workletSynth) {
+      this.workletSynth.noteOn(ch, note, vel);
+    } else if (this.coreProcessor) {
+      this.coreProcessor.noteOn(ch, note, vel);
+    }
   }
 
   public noteOff(channel: number, midi: number): void {
     const ch = this.ensureChannelAllocated(channel);
-    const note = clampInt(midi, 0, 127, 60);
-    if (this.workletSynth) this.workletSynth.noteOff(ch, note);
-    else if (this.coreProcessor) this.coreProcessor.noteOff(ch, note);
+    const note = clampFiniteInt(midi, 0, 127, 60);
+    if (this.workletSynth) {
+      this.workletSynth.noteOff(ch, note);
+    } else if (this.coreProcessor) {
+      this.coreProcessor.noteOff(ch, note);
+    }
   }
 
   public controlChange(channel: number, cc: number, value: number): void {
     const ch = this.ensureChannelAllocated(channel);
-    const c = clampInt(cc, 0, 127, 0);
-    const v = this.options.dryOnly && (c === 91 || c === 93) ? 0 : clampInt(value, 0, 127, 0);
-    if (c === 7) this.channelCc7.set(ch, v);
-    else if (c === 11) {
+    const c = clampFiniteInt(cc, 0, 127, 0);
+    const v =
+      this.options.dryOnly && (c === 91 || c === 93)
+        ? 0
+        : clampFiniteInt(value, 0, 127, 0);
+
+    if (c === 7) {
+      this.channelCc7.set(ch, v);
+    } else if (c === 11) {
       this.channelCc11.set(ch, v);
-      if (v > 0) this.channelNienteActive.set(ch, false);
+      if (v > 0) {
+        this.channelNienteActive.set(ch, false);
+      }
     }
-    if (this.workletSynth) this.workletSynth.controllerChange(ch, c as MIDIController, v);
-    else if (this.coreProcessor) this.coreProcessor.controllerChange(ch, c as MIDIController, v);
+
+    if (this.workletSynth) {
+      this.workletSynth.controllerChange(ch, c as MIDIController, v);
+    } else if (this.coreProcessor) {
+      this.coreProcessor.controllerChange(ch, c as MIDIController, v);
+    }
   }
 
   public pitchBend(channel: number, value14Bit: number): void {
     const ch = this.ensureChannelAllocated(channel);
-    const val = clampInt(value14Bit, 0, 16383, 8192);
-    if (this.workletSynth) this.workletSynth.pitchWheel(ch, val);
-    else if (this.coreProcessor) this.coreProcessor.pitchWheel(ch, val);
+    const val = clampFiniteInt(value14Bit, 0, 16383, 8192);
+    if (this.workletSynth) {
+      this.workletSynth.pitchWheel(ch, val);
+    } else if (this.coreProcessor) {
+      this.coreProcessor.pitchWheel(ch, val);
+    }
   }
 
   public stopAll(force: boolean = false): void {
@@ -833,17 +1467,34 @@ export class SpessaSynthAdapter {
     events: readonly SpessaMidiEvent[],
     durationSec: number,
     onChunk: (chunk: SpessaRenderChunk) => void | Promise<void>,
-    options?: { sampleRate?: number; splitChannels?: boolean; dryOnly?: boolean; tailSec?: number; chunkFrames?: number; signal?: AbortSignal }
+    options?: {
+      sampleRate?: number;
+      splitChannels?: boolean;
+      dryOnly?: boolean;
+      tailSec?: number;
+      chunkFrames?: number;
+      signal?: AbortSignal;
+    }
   ): Promise<{ sampleRate: number; totalFrames: number; totalChunks: number }> {
-    if (!this.activeSoundBank) throw new Error('Cannot render offline: no SoundFont bank is currently loaded.');
+    if (!this.activeSoundBank) {
+      throw new Error('Cannot render offline: no SoundFont bank is currently loaded.');
+    }
+
     const sr = options?.sampleRate && options.sampleRate > 0 ? options.sampleRate : this.sampleRate;
     const dryOnly = options?.dryOnly ?? this.options.dryOnly;
     const splitChannels = Boolean(options?.splitChannels);
-    const totalFrames = Math.max(128, Math.ceil((Math.max(0, durationSec) + Math.max(0, options?.tailSec ?? 0.75)) * sr));
-    const chunkFrames = Math.max(128, Math.floor((options?.chunkFrames ?? Math.max(128, Math.floor((sr * 4) / 128) * 128)) / 128) * 128);
+    const tailSec = Math.max(0, options?.tailSec ?? 0.75);
+    const totalFrames = Math.max(128, Math.ceil((Math.max(0, durationSec) + tailSec) * sr));
+    const defaultChunkFrames = Math.max(128, Math.floor((sr * 4) / 128) * 128);
+    const chunkFrames = Math.max(
+      128,
+      Math.floor((options?.chunkFrames ?? defaultChunkFrames) / 128) * 128
+    );
 
     const processor = new SpessaSynthProcessor(sr, {
-      eventsEnabled: false, effectsEnabled: !dryOnly, maxBufferSize: 128,
+      eventsEnabled: false,
+      effectsEnabled: !dryOnly,
+      maxBufferSize: 128,
       decodedSampleBudget: this.options.decodedSampleBudgetBytes,
     });
     processor.setSystemParameter('voiceCap', this.options.initialVoicesCap);
@@ -851,18 +1502,29 @@ export class SpessaSynthAdapter {
 
     try {
       await processor.ready;
-      let maxCh = 15;
-      const usedChannels = new Set<number>();
-      const sorted = events.map((event, idx) => {
-        const ch = Math.max(0, Math.floor(event.channel));
-        if (ch > maxCh) maxCh = ch;
-        usedChannels.add(ch);
-        return { frame: Math.max(0, Math.round(event.timeSec * sr)), order: EV_PRIO[event.type] * 1_000_000 + idx, event };
-      }).sort((a, b) => a.frame - b.frame || a.order - b.order);
 
-      while (processor.midiChannels.length <= maxCh) processor.createMIDIChannel();
+      let maxChannel = 15;
+      const usedChannels = new Set<number>();
+      const sorted: SortedScheduledEvent[] = events.map((event, idx) => {
+        const ch = Math.max(0, Math.floor(event.channel));
+        if (ch > maxChannel) maxChannel = ch;
+        usedChannels.add(ch);
+        return {
+          frame: Math.max(0, Math.round(event.timeSec * sr)),
+          order: eventOrderPriority(event) * 1_000_000 + idx,
+          event,
+        };
+      });
+      sorted.sort((a, b) => a.frame - b.frame || a.order - b.order);
+
+      while (processor.midiChannels.length <= maxChannel) {
+        processor.createMIDIChannel();
+      }
+
       for (const [ch, cfg] of this.channelPrograms.entries()) {
-        while (processor.midiChannels.length <= ch) processor.createMIDIChannel();
+        while (processor.midiChannels.length <= ch) {
+          processor.createMIDIChannel();
+        }
         processor.controllerChange(ch, 0 as MIDIController, cfg.bank);
         processor.programChange(ch, cfg.program);
         if (dryOnly) {
@@ -874,42 +1536,66 @@ export class SpessaSynthAdapter {
       const totalChunks = Math.ceil(totalFrames / chunkFrames);
       const leftBuf = new Float32Array(chunkFrames);
       const rightBuf = new Float32Array(chunkFrames);
+
       let channelOutputs: Float32Array[][] | undefined;
       let channelStemsMap: Map<number, { left: Float32Array; right: Float32Array }> | undefined;
       if (splitChannels) {
         const chCount = processor.midiChannels.length;
         channelOutputs = new Array<Float32Array[]>(chCount);
         channelStemsMap = new Map();
-        const dummyL = new Float32Array(chunkFrames), dummyR = new Float32Array(chunkFrames);
+        const dummyL = new Float32Array(chunkFrames);
+        const dummyR = new Float32Array(chunkFrames);
         for (let c = 0; c < chCount; c++) {
           if (usedChannels.has(c)) {
-            const chL = new Float32Array(chunkFrames), chR = new Float32Array(chunkFrames);
+            const chL = new Float32Array(chunkFrames);
+            const chR = new Float32Array(chunkFrames);
             channelOutputs[c] = [chL, chR];
             channelStemsMap.set(c, { left: chL, right: chR });
-          } else channelOutputs[c] = [dummyL, dummyR];
+          } else {
+            channelOutputs[c] = [dummyL, dummyR];
+          }
         }
       }
 
+      const QUANTUM = 128;
       let evIdx = 0;
       let absCursor = 0;
+
       for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
-        if (options?.signal?.aborted) throw new Error('Offline SoundFont render aborted.');
+        if (options?.signal?.aborted) {
+          throw new Error('Offline SoundFont render aborted.');
+        }
+
         const startFrame = chunkIndex * chunkFrames;
         const frameCount = Math.min(chunkFrames, totalFrames - startFrame);
         leftBuf.fill(0, 0, frameCount);
         rightBuf.fill(0, 0, frameCount);
         if (channelStemsMap) {
-          for (const pair of channelStemsMap.values()) { pair.left.fill(0, 0, frameCount); pair.right.fill(0, 0, frameCount); }
+          for (const pair of channelStemsMap.values()) {
+            pair.left.fill(0, 0, frameCount);
+            pair.right.fill(0, 0, frameCount);
+          }
         }
+
         let localCursor = 0;
         while (localCursor < frameCount) {
-          while (evIdx < sorted.length && sorted[evIdx].frame <= absCursor) dispatchMidiEvent(processor, sorted[evIdx++].event, dryOnly);
-          const nextEv = evIdx < sorted.length ? sorted[evIdx].frame : totalFrames;
-          const step = Math.min(128, frameCount - localCursor, Math.max(1, nextEv - absCursor));
+          while (evIdx < sorted.length && sorted[evIdx].frame <= absCursor) {
+            dispatchMidiEvent(processor, sorted[evIdx].event, dryOnly);
+            evIdx++;
+          }
+          const nextEvFrame = evIdx < sorted.length ? sorted[evIdx].frame : totalFrames;
+          const step = Math.min(
+            QUANTUM,
+            frameCount - localCursor,
+            Math.max(1, nextEvFrame - absCursor)
+          );
+
           processor.process(leftBuf, rightBuf, localCursor, step, channelOutputs);
+
           localCursor += step;
           absCursor += step;
         }
+
         for (let i = 0; i < frameCount; i++) {
           if (!Number.isFinite(leftBuf[i])) leftBuf[i] = 0;
           if (!Number.isFinite(rightBuf[i])) rightBuf[i] = 0;
@@ -922,59 +1608,122 @@ export class SpessaSynthAdapter {
             }
           }
         }
+
         await onChunk({
-          chunkIndex, totalChunks, startFrame, frameCount, sampleRate: sr,
+          chunkIndex,
+          totalChunks,
+          startFrame,
+          frameCount,
+          sampleRate: sr,
           left: frameCount === chunkFrames ? leftBuf : leftBuf.subarray(0, frameCount),
           right: frameCount === chunkFrames ? rightBuf : rightBuf.subarray(0, frameCount),
           channelStems: channelStemsMap,
         });
       }
+
       return { sampleRate: sr, totalFrames, totalChunks };
     } finally {
-      try { processor.soundBankManager.deleteSoundBank('offline_render', false); } catch {}
-      try { processor.destroy(); } catch {}
+      try {
+        processor.soundBankManager.deleteSoundBank('offline_render', false);
+      } catch {
+        // Ignore if already detached
+      }
+      try {
+        processor.destroy();
+      } catch {
+        // Ignore teardown errors
+      }
     }
   }
 
   public async renderEventsOffline(
     events: readonly SpessaMidiEvent[],
     durationSec: number,
-    options?: { sampleRate?: number; splitChannels?: boolean; dryOnly?: boolean; tailSec?: number }
+    options?: {
+      sampleRate?: number;
+      splitChannels?: boolean;
+      dryOnly?: boolean;
+      tailSec?: number;
+    }
   ): Promise<SpessaOfflineRenderResult> {
     const sr = options?.sampleRate && options.sampleRate > 0 ? options.sampleRate : this.sampleRate;
-    const totalFrames = Math.max(128, Math.ceil((Math.max(0, durationSec) + Math.max(0, options?.tailSec ?? 0.75)) * sr));
-    const usedChannels = new Set<number>(events.map((ev) => Math.max(0, Math.floor(ev.channel))));
-    const estBytes = totalFrames * (1 + (options?.splitChannels ? usedChannels.size : 0)) * 8;
-    if (estBytes > MAX_MONOLITHIC_OFFLINE_BYTES) throw new Error(`Offline render exceeds 128 MiB limit; use renderEventsInChunks().`);
+    const tailSec = Math.max(0, options?.tailSec ?? 0.75);
+    const totalFrames = Math.max(128, Math.ceil((Math.max(0, durationSec) + tailSec) * sr));
+    const usedChannels = new Set<number>();
+    for (const ev of events) {
+      usedChannels.add(Math.max(0, Math.floor(ev.channel)));
+    }
+
+    const totalChannelPairs = 1 + (options?.splitChannels ? usedChannels.size : 0);
+    const estimatedBytes = totalFrames * totalChannelPairs * 2 * 4;
+    if (estimatedBytes > MAX_MONOLITHIC_OFFLINE_BYTES) {
+      throw new Error(
+        `Monolithic renderEventsOffline would allocate ${(estimatedBytes / (1024 * 1024)).toFixed(1)} MiB (> 128 MiB limit). Use renderEventsInChunks() for long or split-channel renders.`
+      );
+    }
+
     const left = new Float32Array(totalFrames);
     const right = new Float32Array(totalFrames);
     let channelStems: Map<number, { left: Float32Array; right: Float32Array }> | undefined;
     if (options?.splitChannels) {
       channelStems = new Map();
-      for (const ch of usedChannels) channelStems.set(ch, { left: new Float32Array(totalFrames), right: new Float32Array(totalFrames) });
-    }
-    await this.renderEventsInChunks(events, durationSec, (chunk) => {
-      left.set(chunk.left.subarray(0, chunk.frameCount), chunk.startFrame);
-      right.set(chunk.right.subarray(0, chunk.frameCount), chunk.startFrame);
-      if (channelStems && chunk.channelStems) {
-        for (const [ch, pair] of chunk.channelStems.entries()) {
-          const dst = channelStems.get(ch);
-          if (dst) { dst.left.set(pair.left.subarray(0, chunk.frameCount), chunk.startFrame); dst.right.set(pair.right.subarray(0, chunk.frameCount), chunk.startFrame); }
-        }
+      for (const ch of usedChannels) {
+        channelStems.set(ch, {
+          left: new Float32Array(totalFrames),
+          right: new Float32Array(totalFrames),
+        });
       }
-    }, options);
-    return { sampleRate: sr, frameCount: totalFrames, left, right, channelStems };
+    }
+
+    await this.renderEventsInChunks(
+      events,
+      durationSec,
+      (chunk) => {
+        left.set(chunk.left.subarray(0, chunk.frameCount), chunk.startFrame);
+        right.set(chunk.right.subarray(0, chunk.frameCount), chunk.startFrame);
+        if (channelStems && chunk.channelStems) {
+          for (const [ch, pair] of chunk.channelStems.entries()) {
+            const dst = channelStems.get(ch);
+            if (dst) {
+              dst.left.set(pair.left.subarray(0, chunk.frameCount), chunk.startFrame);
+              dst.right.set(pair.right.subarray(0, chunk.frameCount), chunk.startFrame);
+            }
+          }
+        }
+      },
+      options
+    );
+
+    return {
+      sampleRate: sr,
+      frameCount: totalFrames,
+      left,
+      right,
+      channelStems,
+    };
   }
 
   public dispose(): void {
     this.stopAll(true);
-    try { if (this.workletSynth && this.connectedDestination) this.workletSynth.disconnect(this.connectedDestination); } catch {}
+    if (this.workletSynth && this.connectedDestination) {
+      try {
+        this.workletSynth.disconnect(this.connectedDestination);
+      } catch {
+        // Ignore
+      }
+    }
     this.workletSynth = null;
     this.workletBankLoaded = false;
     this.workletChannelCount = 16;
     this.connectedDestination = null;
-    try { this.coreProcessor?.destroy(); } catch {}
-    this.coreProcessor = null;
+    if (this.coreProcessor) {
+      try {
+        this.coreProcessor.destroy();
+      } catch {
+        // Ignore
+      }
+      this.coreProcessor = null;
+    }
     this.activeSoundBank = null;
     this.pendingWorkletRawBuffer = null;
     this.activeBankInfo = null;
@@ -989,8 +1738,10 @@ export class SpessaSynthAdapter {
   private reapplyChannelPrograms(): void {
     for (const [ch, cfg] of this.channelPrograms.entries()) {
       this.setChannelProgram(ch, cfg.program, cfg.bank, cfg.isPercussion);
-      this.controlChange(ch, 7, (this.channelCc7.get(ch) ?? 100) || 100);
-      this.controlChange(ch, 11, (this.channelCc11.get(ch) ?? 127) || 127);
+      const savedVol = this.channelCc7.get(ch) ?? 100;
+      const savedExpr = this.channelCc11.get(ch) ?? 127;
+      this.controlChange(ch, 7, savedVol > 0 ? savedVol : 100);
+      this.controlChange(ch, 11, savedExpr > 0 ? savedExpr : 127);
     }
   }
 }

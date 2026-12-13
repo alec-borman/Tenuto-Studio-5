@@ -1,7 +1,6 @@
 import React from 'react';
-import { BookOpen, Eye, EyeOff, Maximize2, Minimize2, Smartphone } from 'lucide-react';
+import { Smartphone } from 'lucide-react';
 import { PRESET_SCORES } from '../presets/presetScores';
-import { PUBLISHED_SONGS } from '../published/publishedSongs';
 import type { AudioTierStatus } from '../audio/orchestra/types';
 
 export type MainStudioView = 'piano_roll' | 'tab_flow' | 'session' | 'arrangement';
@@ -25,42 +24,36 @@ interface TransportProps {
   onSelectPreset?: (code: string) => void;
   onOpenPublishedSongs?: () => void;
   onExportWav?: () => void;
+  onExportScd?: () => void;
+  onExportStrudel?: () => void;
+  onExportMusicXml?: () => void;
   activeMainView?: MainStudioView;
   onMainViewChange?: (view: MainStudioView) => void;
   activeBottomDock?: BottomDockTab;
   onToggleBottomDock?: (tab: 'mixer' | 'devices' | 'inspector') => void;
   isCodeVisible?: boolean;
   onToggleCodeVisible?: () => void;
+  isMetronomeEnabled?: boolean;
+  onToggleMetronome?: () => void;
+  countInBars?: number;
+  onCountInBarsChange?: (bars: number) => void;
+  onTapTempo?: () => void;
+  onCaptureMidi?: () => void;
   isFullscreen?: boolean;
   onToggleFullscreen?: () => void;
   isIphonePortrait?: boolean;
   onToggleIphonePortrait?: () => void;
+  onPredownloadScore?: () => void;
+  predownloadState?: {
+    status: 'idle' | 'downloading' | 'ready' | 'error';
+    percent?: number;
+    label?: string;
+  };
   displayRefreshRateHz?: number;
   audioTierStatus?: AudioTierStatus;
 }
 
-const TIER_META: Record<AudioTierStatus, { label: string; cls: string }> = {
-  tier2_sfz: { label: 'Tier 2: SFZ', cls: 'text-emerald-300' },
-  tier1_sf3: { label: 'Tier 1: SF3', cls: 'text-sky-300' },
-  loading_sf3: { label: 'Loading SF3...', cls: 'text-amber-300' },
-  fallback_procedural: { label: 'Fallback: Procedural', cls: 'text-slate-400' },
-};
-
-const KEYS = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
-const SCALES = [
-  ['chromatic', 'Chromatic'],
-  ['major', 'Major'],
-  ['minor', 'Minor'],
-  ['harmonic_minor', 'Harmonic Minor'],
-  ['dorian', 'Dorian'],
-  ['phrygian', 'Phrygian'],
-  ['lydian', 'Lydian'],
-  ['mixolydian', 'Mixolydian'],
-  ['minor_pentatonic', 'Minor Pentatonic'],
-  ['blues', 'Blues'],
-];
-
-const Transport = React.memo(function Transport({
+function TransportInner({
   isPlaying,
   onTogglePlay,
   onStop,
@@ -78,35 +71,59 @@ const Transport = React.memo(function Transport({
   onSelectPreset,
   onOpenPublishedSongs,
   onExportWav,
+  onExportScd,
+  onExportStrudel,
+  onExportMusicXml,
   activeMainView = 'piano_roll',
   onMainViewChange,
   activeBottomDock = null,
   onToggleBottomDock,
   isCodeVisible = true,
   onToggleCodeVisible,
+  isMetronomeEnabled = false,
+  onToggleMetronome,
+  countInBars = 0,
+  onCountInBarsChange,
+  onTapTempo,
+  onCaptureMidi,
   isFullscreen = false,
   onToggleFullscreen,
   isIphonePortrait = false,
   onToggleIphonePortrait,
+  onPredownloadScore,
+  predownloadState,
   displayRefreshRateHz = 60,
   audioTierStatus = 'fallback_procedural',
 }: TransportProps) {
   const measureNum = Math.floor(currentBeat / 4) + 1;
   const beatInMeasure = Math.floor(currentBeat % 4) + 1;
-  const badge = TIER_META[audioTierStatus] ?? TIER_META.fallback_procedural;
-  const hasTier2 = Boolean(onMainViewChange || onToggleBottomDock || onToggleCodeVisible || onKeyScaleChange);
+  const audioTierBadgeMeta =
+    audioTierStatus === 'tier2_sfz'
+      ? { label: 'Tier 2: SFZ', className: 'text-emerald-300' }
+      : audioTierStatus === 'tier1_sf3'
+        ? { label: 'Tier 1: SF3', className: 'text-sky-300' }
+        : audioTierStatus === 'loading_sf3'
+          ? { label: 'Loading SF3...', className: 'text-amber-300' }
+          : { label: 'Fallback: Procedural', className: 'text-slate-400' };
+  const hasSecondTier = Boolean(
+    onMainViewChange || onToggleBottomDock || onToggleCodeVisible || onKeyScaleChange
+  );
 
   return (
-    <header className="w-full bg-[#0b1120] border-b border-slate-800/90 flex flex-col shrink-0 shadow-lg z-20 select-none">
-      {/* Row 1: Primary Transport & Studio Controls */}
-      <div className="min-h-11 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 w-full">
-        {/* Brand + Score Selector */}
-        <div className="flex items-center gap-2.5 shrink-0">
-          <div className="text-[13px] font-semibold tracking-wide text-slate-100 flex items-center whitespace-nowrap">
-            <span className="w-2 h-2 rounded-full bg-blue-500 mr-2 shadow-[0_0_8px_rgba(59,130,246,0.8)]" />
-            <span>Tenuto</span>
-            <span className="text-blue-400 font-bold px-1">Studio</span>
-            <span>5</span>
+    <header className="w-full bg-slate-900 border-b border-slate-800 flex flex-col shrink-0 shadow-lg z-20 relative select-none">
+      {/* Tier 1: Studio Control Bar (Wraps cleanly inside 393px iPhone 15 Pro portrait frame without clipping) */}
+      <div
+        className={`${
+          isIphonePortrait
+            ? 'min-h-10 py-1.5 px-2 flex flex-wrap items-center justify-between gap-1.5'
+            : 'h-11 px-3 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar'
+        } w-full`}
+      >
+        {/* Left: Brand & Demo Score Selector */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div className="font-ui text-xs font-semibold tracking-wider text-slate-200 flex items-center whitespace-nowrap">
+            <span className="w-2 h-2 rounded-full bg-blue-500 mr-1 shadow-[0_0_8px_#3b82f6]" />
+            Tenuto<span className="text-blue-500 font-bold px-0.5">Studio</span>5
           </div>
 
           {onSelectPreset && (
@@ -114,49 +131,50 @@ const Transport = React.memo(function Transport({
               aria-label="Load Preset Song"
               defaultValue=""
               onChange={(e) => {
-                const val = e.target.value;
-                if (val.startsWith('pub:')) {
-                  const s = PUBLISHED_SONGS.find((x) => `pub:${x.id}` === val);
-                  if (s) onSelectPreset(s.code);
-                } else {
-                  const p = PRESET_SCORES.find((x) => x.id === val);
-                  if (p) onSelectPreset(p.code);
-                }
-                e.target.value = '';
+                const preset = PRESET_SCORES.find((p) => p.id === e.target.value);
+                if (preset) onSelectPreset(preset.code);
               }}
-              className="bg-[#060b16] hover:bg-[#0b1325] border border-slate-700/80 text-slate-200 rounded-md text-xs px-2.5 py-1.5 max-w-[205px] truncate cursor-pointer outline-none focus:border-blue-500 transition-colors"
+              className={`bg-slate-950 border border-slate-700 hover:border-slate-600 text-slate-300 rounded-md outline-none focus:border-blue-500 transition-colors truncate cursor-pointer ${
+                isIphonePortrait
+                  ? 'max-w-[118px] text-[11px] px-1.5 py-0.5'
+                  : 'max-w-[200px] text-xs px-2 py-1'
+              }`}
             >
-              <option value="" disabled>Load Demo Score...</option>
-              {PUBLISHED_SONGS.length > 0 && (
-                <optgroup label="Published Compositions">
-                  {PUBLISHED_SONGS.map((s) => (
-                    <option key={`pub:${s.id}`} value={`pub:${s.id}`}>
-                      {s.title} (v{s.version})
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              <optgroup label="Studio Demo Scores">
-                {PRESET_SCORES.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.title} ({p.genre})
-                  </option>
-                ))}
-              </optgroup>
+              <option value="" disabled>
+                Load Demo Score...
+              </option>
+              {PRESET_SCORES.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {preset.title} ({preset.genre})
+                </option>
+              ))}
             </select>
+          )}
+
+          {onOpenPublishedSongs && (
+            <button
+              type="button"
+              data-testid="open-published-songs-btn"
+              aria-label="Open Published Songs and Version Diff"
+              onClick={onOpenPublishedSongs}
+              className="bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/50 text-indigo-200 text-xs font-semibold py-1 px-2.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="Browse published .txt compositions, inspect version history, and diff updates"
+            >
+              📜 Published
+            </button>
           )}
         </div>
 
-        {/* Center Playback Controls & Telemetry Readout */}
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+        {/* Center: Transport Action Buttons & Compact Clock Readout */}
+        <div className="flex flex-wrap items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={onTogglePlay}
             className={`${
-              isPlaying
-                ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-[0_0_12px_rgba(245,158,11,0.35)]'
-                : 'bg-blue-600 hover:bg-blue-500 text-white shadow-[0_0_12px_rgba(37,99,235,0.35)]'
-            } font-bold py-1.5 px-4 text-xs rounded-md uppercase tracking-wide cursor-pointer transition-colors whitespace-nowrap`}
+              isPlaying ? 'bg-amber-600 hover:bg-amber-500' : 'bg-blue-600 hover:bg-blue-500'
+            } transition-colors shadow-md text-white font-bold ${
+              isIphonePortrait ? 'py-1 px-3 text-[11px]' : 'py-1 px-4 text-xs'
+            } rounded-md uppercase tracking-wider cursor-pointer whitespace-nowrap shrink-0`}
           >
             {isPlaying ? 'Pause' : 'Play'}
           </button>
@@ -165,7 +183,7 @@ const Transport = React.memo(function Transport({
             <button
               type="button"
               onClick={onStop}
-              className="bg-[#182032] hover:bg-[#232f47] border border-slate-700/90 text-slate-200 font-semibold py-1.5 px-3 rounded-md text-xs uppercase tracking-wide cursor-pointer transition-colors whitespace-nowrap"
+              className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 font-semibold py-1 px-2.5 rounded-md text-xs uppercase transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               Stop
             </button>
@@ -177,56 +195,148 @@ const Transport = React.memo(function Transport({
               onClick={onToggleLoop}
               className={`${
                 isLooping
-                  ? 'bg-indigo-600/30 border-indigo-400/80 text-indigo-200'
-                  : 'bg-[#080d1a] hover:bg-[#10182b] border-slate-700/80 text-slate-300'
-              } border font-semibold py-1.5 px-3 rounded-md text-xs uppercase tracking-wide cursor-pointer transition-colors whitespace-nowrap`}
+                  ? 'bg-indigo-600/30 border-indigo-500 text-indigo-300'
+                  : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+              } border font-semibold py-1 px-2.5 rounded-md text-xs uppercase transition-colors cursor-pointer whitespace-nowrap shrink-0`}
             >
               Loop
             </button>
           )}
 
-          <div className="flex items-center gap-2 bg-[#060a14] border border-slate-800 rounded-md px-3 py-1.5 text-xs font-mono tabular-nums">
-            <span className="text-emerald-400 font-bold">{tempo} BPM</span>
-            <span className="text-slate-300">{timeSignature}</span>
-            <span className="text-slate-700" aria-hidden="true">|</span>
-            <span className="text-sky-400 font-bold">M{measureNum}:{beatInMeasure}</span>
-            <span className="text-slate-700" aria-hidden="true">|</span>
-            <span data-testid="display-refresh-rate-badge" className="text-cyan-400 font-semibold">
+          {onTapTempo && (
+            <button
+              type="button"
+              aria-label="Tap Tempo"
+              onClick={onTapTempo}
+              className="bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-300 font-semibold py-1 px-2 rounded-md text-xs uppercase transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="Tap repeatedly to set project BPM"
+            >
+              Tap
+            </button>
+          )}
+
+          {onToggleMetronome && (
+            <button
+              type="button"
+              aria-label="Toggle Metronome"
+              onClick={onToggleMetronome}
+              className={`${
+                isMetronomeEnabled
+                  ? 'bg-amber-500/25 border-amber-500 text-amber-300'
+                  : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+              } border font-semibold py-1 px-2 rounded-md text-xs uppercase transition-colors cursor-pointer whitespace-nowrap shrink-0`}
+              title="Toggle Metronome Click Track"
+            >
+              Click
+            </button>
+          )}
+
+          {onCountInBarsChange && (
+            <select
+              aria-label="Count-In Bars"
+              value={countInBars}
+              onChange={(e) => onCountInBarsChange(parseInt(e.target.value, 10))}
+              className="bg-slate-950 border border-slate-800 text-slate-300 text-xs rounded-md px-1.5 py-1 outline-none cursor-pointer whitespace-nowrap shrink-0"
+              title="Recording / Launch Count-In Bars"
+            >
+              <option value={0}>No Count-In</option>
+              <option value={1}>1 Bar In</option>
+              <option value={2}>2 Bars In</option>
+              <option value={4}>4 Bars In</option>
+            </select>
+          )}
+
+          {onCaptureMidi && (
+            <button
+              type="button"
+              aria-label="Capture MIDI"
+              onClick={onCaptureMidi}
+              className="bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/50 text-purple-300 font-semibold py-1 px-2.5 rounded-md text-xs uppercase transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="Retroactively capture notes into a new .ten measure"
+            >
+              Capture
+            </button>
+          )}
+
+          {/* Compact Clock & Tempo Pill */}
+          <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-md px-2.5 py-1 text-xs font-mono whitespace-nowrap shrink-0">
+            {!hasSecondTier && (
+              <>
+                <span className="text-slate-300 truncate max-w-[140px]" title={title}>
+                  {title}
+                </span>
+                <span className="text-slate-700">|</span>
+              </>
+            )}
+            <span className="text-emerald-400 font-semibold whitespace-nowrap">{tempo} BPM</span>
+            <span className="text-slate-400 whitespace-nowrap">{timeSignature}</span>
+            <span className="text-slate-700">|</span>
+            <span className="text-blue-400 font-semibold whitespace-nowrap">
+              M{measureNum}:{beatInMeasure}
+            </span>
+            <span className="text-slate-700">|</span>
+            <span
+              data-testid="display-refresh-rate-badge"
+              className="text-cyan-400 font-semibold whitespace-nowrap"
+              title={`Display VSync Refresh Rate: ${displayRefreshRateHz} Hz (${(1000 / Math.max(1, displayRefreshRateHz)).toFixed(2)} ms/frame)`}
+            >
               {displayRefreshRateHz} Hz
             </span>
-            <span className="text-slate-700" aria-hidden="true">|</span>
-            <span data-testid="audio-tier-badge" className={`${badge.cls} font-semibold`}>
-              {badge.label}
+            <span className="text-slate-700">|</span>
+            <span
+              data-testid="audio-tier-badge"
+              className={`${audioTierBadgeMeta.className} font-semibold whitespace-nowrap`}
+              title={`Active Orchestral Audio Tier: ${audioTierBadgeMeta.label}`}
+            >
+              {audioTierBadgeMeta.label}
             </span>
           </div>
         </div>
 
-        {/* Right Utility & Export Controls */}
+        {/* Right: Master Volume, Rotate iPhone 15 Pro & Export WAV */}
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
           {onMasterVolumeChange && !isIphonePortrait && (
-            <div className="flex items-center gap-2 bg-[#060a14] border border-slate-800 rounded-md px-2.5 py-1 text-[11px] font-mono tabular-nums">
-              <span className="text-slate-400">Vol</span>
+            <div className="flex items-center gap-1.5 bg-slate-950 border border-slate-800 rounded-md px-2 py-1 whitespace-nowrap">
+              <label htmlFor="master-volume-slider" className="text-[11px] font-mono text-slate-400">
+                Vol
+              </label>
               <input
+                id="master-volume-slider"
                 type="range"
                 aria-label="Master Volume"
-                min={0}
-                max={200}
+                min="0"
+                max="200"
                 value={masterVolume}
                 onChange={(e) => onMasterVolumeChange(parseInt(e.target.value, 10))}
-                className="w-16 accent-blue-500 cursor-pointer h-1.5"
+                className="w-16 accent-blue-500 cursor-pointer"
               />
-              <span className="text-slate-200 w-8 text-right">{masterVolume}%</span>
+              <span className="text-[11px] font-mono text-slate-300 w-8 text-right">
+                {masterVolume}%
+              </span>
             </div>
           )}
 
-          {onOpenPublishedSongs && (
+          {onPredownloadScore && (
             <button
               type="button"
-              onClick={onOpenPublishedSongs}
-              className="flex items-center gap-1.5 bg-violet-950/50 hover:bg-violet-900/50 border border-violet-500/40 text-violet-200 text-xs font-semibold py-1.5 px-2.5 rounded-md cursor-pointer transition-colors whitespace-nowrap"
+              data-testid="predownload-score-btn"
+              aria-label="Pre-Download Score Audio and Samples"
+              disabled={predownloadState?.status === 'downloading'}
+              onClick={onPredownloadScore}
+              className={`border text-xs font-semibold py-1 px-2.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                predownloadState?.status === 'ready'
+                  ? 'bg-teal-500/25 border-teal-400/60 text-teal-200'
+                  : predownloadState?.status === 'downloading'
+                    ? 'bg-amber-500/20 border-amber-400/50 text-amber-200 cursor-wait'
+                    : 'bg-sky-600/20 hover:bg-sky-600/30 border-sky-500/50 text-sky-200'
+              }`}
+              title="Pre-download all SoundFont samples and pre-bake all synth voices for offline / bad-internet playback"
             >
-              <BookOpen className="w-3.5 h-3.5" />
-              <span>Published</span>
+              {predownloadState?.status === 'downloading'
+                ? `⏳ ${predownloadState.label || `Caching ${predownloadState.percent ?? 0}%...`}`
+                : predownloadState?.status === 'ready'
+                  ? '✓ Cached Offline'
+                  : '⬇ Pre-Download'}
             </button>
           )}
 
@@ -234,9 +344,45 @@ const Transport = React.memo(function Transport({
             <button
               type="button"
               onClick={onExportWav}
-              className="bg-teal-950/60 hover:bg-teal-900/60 border border-teal-500/40 text-teal-300 text-xs font-semibold py-1.5 px-3 rounded-md cursor-pointer transition-colors whitespace-nowrap"
+              className="bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/50 text-emerald-300 text-xs font-semibold py-1 px-3 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               Export WAV
+            </button>
+          )}
+
+          {onExportScd && (
+            <button
+              type="button"
+              data-testid="export-scd-btn"
+              onClick={onExportScd}
+              title="Export score as a standalone SuperCollider (.scd) SynthDef + Pbind script"
+              className="bg-fuchsia-600/20 hover:bg-fuchsia-600/30 border border-fuchsia-500/50 text-fuchsia-300 text-xs font-semibold py-1 px-3 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              Export .scd
+            </button>
+          )}
+
+          {onExportStrudel && (
+            <button
+              type="button"
+              data-testid="export-strudel-btn"
+              onClick={onExportStrudel}
+              title="Export score as a Strudel / TidalCycles (.strudel) live-coding pattern script"
+              className="bg-teal-600/20 hover:bg-teal-600/30 border border-teal-500/50 text-teal-300 text-xs font-semibold py-1 px-3 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              Export .strudel
+            </button>
+          )}
+
+          {onExportMusicXml && (
+            <button
+              type="button"
+              data-testid="export-musicxml-btn"
+              onClick={onExportMusicXml}
+              title="Export score as a MusicXML 4.0 (.musicxml) engraving document for MuseScore / Dorico / Finale"
+              className="bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/50 text-amber-300 text-xs font-semibold py-1 px-3 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              Export .musicxml
             </button>
           )}
 
@@ -247,14 +393,21 @@ const Transport = React.memo(function Transport({
               aria-label="Rotate to iPhone 15 Pro Vertical Portrait Viewport"
               aria-pressed={isIphonePortrait}
               onClick={onToggleIphonePortrait}
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border cursor-pointer transition-colors whitespace-nowrap ${
+              className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors border cursor-pointer whitespace-nowrap shrink-0 ${
                 isIphonePortrait
-                  ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/60'
-                  : 'bg-[#080d1a] hover:bg-[#11192d] text-slate-200 border-slate-700/80'
+                  ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/50 shadow-xs'
+                  : 'bg-slate-950 hover:bg-slate-800 text-slate-300 border-slate-700'
               }`}
+              title="Rotate interface to vertical 9:16 portrait resolution (393×852 logical / 1179×2556 native 3x)"
             >
-              <Smartphone className={`w-3.5 h-3.5 ${isIphonePortrait ? 'rotate-0' : '-rotate-90'}`} />
-              <span>{isIphonePortrait ? 'Portrait 9:16' : 'Rotate Portrait 9:16'}</span>
+              <Smartphone
+                className={`w-3.5 h-3.5 transition-transform ${
+                  isIphonePortrait ? 'rotate-0 text-cyan-300' : '-rotate-90 text-slate-400'
+                }`}
+              />
+              <span>
+                {isIphonePortrait ? 'Portrait 9:16 (1179×2556)' : 'Rotate Portrait 9:16'}
+              </span>
             </button>
           )}
 
@@ -263,132 +416,161 @@ const Transport = React.memo(function Transport({
               type="button"
               aria-label="Toggle Fullscreen"
               onClick={onToggleFullscreen}
-              className="flex items-center gap-1.5 bg-[#080d1a] hover:bg-[#11192d] border border-slate-700/80 text-slate-200 text-xs font-medium py-1.5 px-2.5 rounded-md cursor-pointer transition-colors whitespace-nowrap"
+              className={`${
+                isFullscreen
+                  ? 'bg-blue-600/30 border-blue-500 text-blue-200'
+                  : 'bg-slate-950 hover:bg-slate-800 border-slate-700 text-slate-300'
+              } border text-xs font-semibold py-1 px-2.5 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0`}
+              title={isFullscreen ? 'Exit Fullscreen (Esc)' : 'Enter Fullscreen Studio Mode'}
             >
-              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-              <span>{isFullscreen ? 'Exit Full' : 'Fullscreen'}</span>
+              {isFullscreen ? '⤓ Exit Full' : '⛶ Fullscreen'}
             </button>
           )}
         </div>
       </div>
 
-      {/* Row 2: Secondary Context Bar (Code Toggle, Score Meta, Main Views, Bottom Docks) */}
-      {hasTier2 && (
-        <div className="min-h-10 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 bg-[#070c17] border-t border-slate-800/80 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
+      {/* Tier 2: Dedicated Studio Navigation, Score Title, Key/Scale Lock & Bottom Dock Bar */}
+      {hasSecondTier && (
+        <div
+          className={`${
+            isIphonePortrait
+              ? 'min-h-8 py-1 px-2 flex flex-wrap items-center justify-between gap-1'
+              : 'h-9 px-3 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar'
+          } w-full bg-slate-950/90 border-t border-slate-800/80`}
+        >
+          {/* Left: .ten Code Toggle, Active Score Title & Global Key/Scale Selectors */}
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             {onToggleCodeVisible && (
               <button
                 type="button"
                 aria-label="Toggle Code Editor"
                 onClick={onToggleCodeVisible}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-medium cursor-pointer transition-colors whitespace-nowrap ${
-                  isCodeVisible
-                    ? 'bg-blue-950/50 border-blue-600/60 text-blue-300 hover:bg-blue-900/50'
-                    : 'bg-[#0c1324] border-slate-700 text-slate-300 hover:text-white'
+                className={`px-2.5 py-0.5 rounded text-[11px] font-mono font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                  isCodeVisible !== false
+                    ? 'bg-blue-600/20 border-blue-500/60 text-blue-300'
+                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
                 }`}
+                title="Show/Hide Tenuto Code Editor"
               >
-                {isCodeVisible ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                <span>{isCodeVisible ? 'Hide .ten Code' : 'Show .ten Code'}</span>
+                {isCodeVisible !== false ? '◀ Hide .ten Code' : '▶ Show .ten Code'}
               </button>
             )}
 
-            <div className="flex items-center gap-1.5 bg-[#0b1120] border border-slate-800 rounded-md px-2.5 py-1 text-xs">
+            <div className="flex items-center gap-2 bg-slate-900 border border-slate-800 rounded px-2.5 py-0.5 text-[11px] font-mono whitespace-nowrap">
               <span className="text-slate-400">Score:</span>
-              <span className="text-slate-100 font-semibold truncate max-w-[240px]" title={title}>
+              <span className="text-slate-200 font-semibold truncate max-w-[220px]" title={title}>
                 {title}
               </span>
             </div>
 
             {onKeyScaleChange && (
-              <div className="flex items-center gap-1.5 bg-[#0b1120] border border-slate-800 rounded-md px-2 py-0.5 text-xs">
+              <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded px-2 py-0.5 text-[11px] font-mono whitespace-nowrap">
                 <span className="text-slate-400">Key:</span>
                 <select
                   aria-label="Key Signature"
-                  value={rootKey}
-                  onChange={(e) => onKeyScaleChange(e.target.value, scaleName)}
-                  className="bg-[#060a14] border border-slate-700/80 text-amber-300 font-semibold rounded px-1.5 py-0.5 cursor-pointer outline-none"
+                  value={rootKey || 'C'}
+                  onChange={(e) => onKeyScaleChange(e.target.value, scaleName || 'chromatic')}
+                  className="bg-slate-950 border border-slate-700 text-amber-300 text-[11px] rounded px-1.5 py-0.2 outline-none cursor-pointer"
                 >
-                  {KEYS.map((k) => (
-                    <option key={k} value={k}>{k}</option>
+                  {['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'].map((k) => (
+                    <option key={k} value={k}>
+                      {k}
+                    </option>
                   ))}
                 </select>
                 <select
                   aria-label="Scale Mode"
-                  value={scaleName}
-                  onChange={(e) => onKeyScaleChange(rootKey, e.target.value)}
-                  className="bg-[#060a14] border border-slate-700/80 text-sky-300 rounded px-1.5 py-0.5 cursor-pointer outline-none"
+                  value={scaleName || 'chromatic'}
+                  onChange={(e) => onKeyScaleChange(rootKey || 'C', e.target.value)}
+                  className="bg-slate-950 border border-slate-700 text-cyan-300 text-[11px] rounded px-1.5 py-0.2 outline-none cursor-pointer"
                 >
-                  {SCALES.map(([id, lbl]) => (
-                    <option key={id} value={id}>{lbl}</option>
-                  ))}
+                  <option value="chromatic">Chromatic</option>
+                  <option value="major">Major</option>
+                  <option value="minor">Minor</option>
+                  <option value="harmonic_minor">Harmonic Minor</option>
+                  <option value="dorian">Dorian</option>
+                  <option value="phrygian">Phrygian</option>
+                  <option value="lydian">Lydian</option>
+                  <option value="mixolydian">Mixolydian</option>
+                  <option value="minor_pentatonic">Minor Pentatonic</option>
+                  <option value="blues">Blues</option>
                 </select>
               </div>
             )}
           </div>
 
-          {/* Main Studio View Switcher */}
-          {onMainViewChange && (
-            <div
-              role="group"
-              aria-label="Main Studio View Switcher"
-              className="flex items-center bg-[#0b1120] border border-slate-800 rounded-md p-0.5 gap-0.5"
-            >
-              {([
-                ['piano_roll', 'Piano Roll'],
-                ['tab_flow', 'Tab / Chord Flow'],
-                ['session', 'Session'],
-                ['arrangement', 'Arrangement'],
-              ] as const).map(([id, lbl]) => (
-                <button
-                  key={id}
-                  type="button"
-                  aria-label={`Switch to ${lbl} View`}
-                  onClick={() => onMainViewChange(id)}
-                  className={`px-3 py-1 rounded text-xs cursor-pointer transition-colors whitespace-nowrap ${
-                    activeMainView === id
-                      ? 'bg-blue-600 text-white font-semibold shadow-sm'
-                      : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/60'
-                  }`}
-                >
-                  {lbl}
-                </button>
-              ))}
-            </div>
-          )}
+          {/* Center: Main Studio View Switcher (Piano Roll | Session | Arrangement) */}
+          <div className="flex items-center gap-2 shrink-0">
+            {onMainViewChange && (
+              <div
+                role="group"
+                aria-label="Main Studio View Switcher"
+                className="flex items-center bg-slate-900 border border-slate-800 rounded-md p-0.5 text-[11px] font-mono whitespace-nowrap"
+              >
+                {(
+                  [
+                    { id: 'piano_roll', label: 'Piano Roll' },
+                    { id: 'tab_flow', label: 'Tab / Chord Flow' },
+                    { id: 'session', label: 'Session' },
+                    { id: 'arrangement', label: 'Arrangement' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-label={`Switch to ${tab.label} View`}
+                    onClick={() => onMainViewChange(tab.id)}
+                    className={`px-3 py-0.5 rounded transition-colors cursor-pointer whitespace-nowrap ${
+                      (activeMainView || 'piano_roll') === tab.id
+                        ? 'bg-blue-600 text-white font-semibold shadow-xs'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
 
-          {/* Bottom Dock Switcher */}
-          {onToggleBottomDock && (
-            <div
-              role="group"
-              aria-label="Bottom Studio Dock Switcher"
-              className="flex items-center bg-[#0b1120] border border-slate-800 rounded-md px-2 py-0.5 gap-1"
-            >
-              <span className="text-[10px] font-mono uppercase tracking-wider text-slate-500 mr-0.5">DOCK:</span>
-              {([
-                ['mixer', 'Mixer'],
-                ['devices', 'Devices'],
-                ['inspector', 'Inspector'],
-              ] as const).map(([id, lbl]) => (
-                <button
-                  key={id}
-                  type="button"
-                  aria-label={`Toggle ${lbl} Dock`}
-                  onClick={() => onToggleBottomDock(id)}
-                  className={`px-2 py-0.5 rounded text-xs cursor-pointer transition-colors whitespace-nowrap ${
-                    activeBottomDock === id
-                      ? 'bg-indigo-600 text-white font-semibold'
-                      : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/60'
-                  }`}
-                >
-                  {lbl}
-                </button>
-              ))}
-            </div>
-          )}
+          {/* Right: Bottom Studio Dock Switcher (Mixer | Devices | Inspector) */}
+          <div className="flex items-center gap-2 shrink-0">
+            {onToggleBottomDock && (
+              <div
+                role="group"
+                aria-label="Bottom Studio Dock Switcher"
+                className="flex items-center bg-slate-900 border border-slate-800 rounded-md p-0.5 text-[11px] font-mono whitespace-nowrap"
+              >
+                <span className="text-[10px] text-slate-500 px-2 uppercase">Dock:</span>
+                {(
+                  [
+                    { id: 'mixer', label: 'Mixer' },
+                    { id: 'devices', label: 'Devices' },
+                    { id: 'inspector', label: 'Inspector' },
+                  ] as const
+                ).map((dock) => (
+                  <button
+                    key={dock.id}
+                    type="button"
+                    aria-label={`Toggle ${dock.label} Dock`}
+                    onClick={() => onToggleBottomDock(dock.id)}
+                    className={`px-2.5 py-0.5 rounded transition-colors cursor-pointer whitespace-nowrap ${
+                      activeBottomDock === dock.id
+                        ? 'bg-indigo-600 text-white font-semibold shadow-xs'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {dock.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </header>
   );
-});
+}
 
+const Transport = React.memo(TransportInner);
 export default Transport;

@@ -1098,11 +1098,11 @@ export class DocumentParser {
 
           if (sharedPhysics?.openVoice && chordEvents.length >= 3) {
             const sorted = [...chordEvents].sort((a, b) => a.pitch.midi - b.pitch.midi);
-            if (sorted[1] && sorted[1].pitch.midi <= 96) {
+            if (sorted[1] && sorted[1].pitch.midi >= 48) {
               sorted[1].pitch = {
                 ...sorted[1].pitch,
-                midi: sorted[1].pitch.midi + 12,
-                frequency: sorted[1].pitch.frequency * 2.0,
+                midi: sorted[1].pitch.midi - 12,
+                frequency: sorted[1].pitch.frequency * 0.5,
               };
             }
           }
