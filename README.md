@@ -1,4 +1,4 @@
-# TENUTO STUDIO 5 (`v5.7.6`)
+# TENUTO STUDIO 5 (`v5.7.8`)
 
 Declarative code-to-music DAW, Three-Tier Hybrid Orchestral & Multi-Engine Synthesizer Workstation, and 60+ FPS scrolling score player built around the **Tenuto 5.0 / 6.0** DSL (`.ten`).
 
@@ -28,7 +28,7 @@ git clone https://github.com/alec-borman/Tenuto-Studio-5.git
 cd Tenuto-Studio-5
 npm install
 npm run electron:build:mac
-open release/"Tenuto Studio 5-5.7.6-arm64.pkg"
+open release/"Tenuto Studio 5-5.7.8-arm64.pkg"
 ```
 
 ### Windows Desktop App (`.exe`)
@@ -61,8 +61,9 @@ npm run build         # Build production bundle (see repomix.config.json for rep
 - `src/mutator/` — `TopologicalMutator`, `MidiTransformAndGeneratorEngine`
 - `published/` — Versioned user compositions and revision diffs
 
-## Release Highlights (`v5.7.6`)
+## Release Highlights (`v5.7.8`)
 
+- **SpessaSynth Same-Pitch Re-Articulation & `.trem` Release Parity:** Fixed live WebAudio playback voice stacking and stuck sustained chords on overlapping same-pitch `.trem`/legato slices by releasing active voices immediately before same-pitch `noteOn` re-triggers in `dispatchSpessaLiveNote` and clamping overlapping same-pitch `noteOff` boundaries in `renderScoreInChunks`.
 - 48-track SoundFont channel allocation (`addNewChannel()` beyond 16, skipping GM drum channel 9 for melodic tracks), isolated `.niente` CC11 fades, safe GM CC1 vibrato modulation, and concert hall return bus routing through Tier 1 SF3/SF2 SoundFonts.
 - Real-time 60+ FPS virtualized Piano Roll & Tab/Chord Flow rendering, chunked streaming WAV export, and bounded Int16 SoundFont memory management.
 

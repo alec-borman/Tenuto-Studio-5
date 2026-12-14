@@ -4490,7 +4490,9 @@ describe('10. v5.7.6 48-Track SF3 Channel Allocation, .niente Isolation, NoteOn/
       }
     }
 
-    expect(noteOffTimes).toEqual([sched2!.offDelayMs]);
+    // Re-triggering the same (channel, midi) key releases the prior voice at sched2.onDelayMs
+    // without letting sched1's delayed offTimer cut off sched2 early; final release occurs at sched2.offDelayMs.
+    expect(noteOffTimes).toEqual([sched2!.onDelayMs, sched2!.offDelayMs]);
     const earlyCc11 = hn1Cc11Trajectory.filter((p) => p.ms <= 1050);
     expect(earlyCc11.length).toBeGreaterThanOrEqual(4);
     expect(earlyCc11[0].val).toBeLessThanOrEqual(8);
@@ -4934,6 +4936,84 @@ describe('10. v5.7.6 48-Track SF3 Channel Allocation, .niente Isolation, NoteOn/
     expect(mock.getChannelCount()).toBeGreaterThanOrEqual(49);
     expect(mock.noteOnCalls.length).toBe(timeline.length);
     expect(mock.noteOnCalls.some((n) => n.ch === 9)).toBe(false);
+
+    engine.dispose();
+    adapter.dispose();
+  });
+
+  it('10.9 releases stacked voices 1-to-1 across overlapping .trem chord chains so notes never stick after rest', async () => {
+    const mock = createMockWorkletSynth();
+    const adapter = new SpessaSynthAdapter({
+      sampleRate: 48000,
+      dryOnly: true,
+      workletSynthFactory: () => mock.synth as any,
+    });
+    await adapter.loadSoundBankFromArrayBuffer(buildMinimalValidSf2Buffer(), {
+      id: 'ms_basic_trem_release',
+      name: 'MS_Basic.sf3',
+      source: 'buffer',
+    });
+    const fakeCtx = { sampleRate: 48000, currentTime: 0.0, destination: {} } as unknown as BaseAudioContext;
+    await adapter.attachAudioContext(fakeCtx);
+
+    const engine = new StudioAudioEngine();
+    const queue: Array<{ delayMs: number; seq: number; fn: () => void }> = [];
+    let seq = 0;
+    const scheduleTimer = (fn: () => void, delayMs: number) => {
+      const entry = { delayMs, seq: seq++, fn };
+      queue.push(entry);
+      return entry as unknown as ReturnType<typeof setTimeout>;
+    };
+
+    // Simulate 8 consecutive overlapping .trem slices (each 500ms spaced, 550ms plannedDurSec -> 50ms overlap)
+    // across a 3-note violin chord [C#5=73, E5=76, A5=81], followed by silence.
+    const chordMidis = [73, 76, 81];
+    const sliceCount = 8;
+    for (let s = 0; s < sliceCount; s++) {
+      const startSec = 0.1 + s * 0.5;
+      const durSec = s < sliceCount - 1 ? 0.55 : 0.5;
+      for (const midi of chordMidis) {
+        engine.dispatchSpessaLiveNote(
+          fakeCtx,
+          {
+            event: { trackId: 'vln1', physics: { tremolo: true, legato: s > 0 } } as any,
+            def: { id: 'vln1', patch: 'violin' } as any,
+            style: 'standard',
+            patch: 'violin',
+            sfInstrument: 'violin',
+            startSec,
+            durSec,
+            freq: 440,
+            midi,
+            amp: 0.9,
+            pan: -0.5,
+            normalizedVelocity: 0.9,
+            startDynD: 0.85,
+            endDynD: 0.95,
+            startExprE: 0.9,
+            endExprE: 0.95,
+          } as any,
+          startSec,
+          durSec,
+          { adapterOverride: adapter, scheduleTimer, allowWhenStopped: true }
+        );
+      }
+    }
+
+    queue.sort((a, b) => a.delayMs - b.delayMs || a.seq - b.seq);
+    for (const task of queue) {
+      task.fn();
+    }
+
+    // Strict 1-to-1 noteOn/noteOff parity per pitch (8 noteOns == 8 noteOffs per pitch, 24 total)
+    expect(mock.noteOnCalls.length).toBe(sliceCount * chordMidis.length);
+    expect(mock.noteOffCalls.length).toBe(sliceCount * chordMidis.length);
+    for (const midi of chordMidis) {
+      const ons = mock.noteOnCalls.filter((c) => c.midi === midi).length;
+      const offs = mock.noteOffCalls.filter((c) => c.midi === midi).length;
+      expect(ons).toBe(sliceCount);
+      expect(offs).toBe(sliceCount);
+    }
 
     engine.dispose();
     adapter.dispose();

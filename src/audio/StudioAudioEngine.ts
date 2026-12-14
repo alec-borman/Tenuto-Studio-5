@@ -6466,7 +6466,14 @@ export class StudioAudioEngine {
         this.spessaChannelLastStartMs.set(ch!, scheduledStartAbsMs);
       }
 
-      this.spessaActiveNoteCounts.set(noteKey, (this.spessaActiveNoteCounts.get(noteKey) ?? 0) + 1);
+      const activeCount = this.spessaActiveNoteCounts.get(noteKey) ?? 0;
+      if (activeCount > 0) {
+        // Release any still-sustaining voice on this exact (channel, midi) key before
+        // re-triggering so overlapping legato/.trem slices never stack duplicate voices
+        // or leave stuck notes after the final noteOff.
+        spessa.noteOff(ch!, midi);
+      }
+      this.spessaActiveNoteCounts.set(noteKey, activeCount + 1);
       if (!isChordSibling) {
         spessa.controlChange(ch!, 7, cc7Vol);
         spessa.controlChange(ch!, 10, cc10Pan);
@@ -7014,6 +7021,7 @@ export class StudioAudioEngine {
     const nonOrchEvents: Array<{ startFrame: number; item: ScheduledNoteEvent }> = [];
     const spessaEvents: SpessaMidiEvent[] = [];
     const spessaTrackChannel = new Map<string, number>();
+    const spessaLastNoteOffByKey = new Map<string, SpessaMidiEvent>();
 
     const activeSpessaBank = this.spessaAdapter?.getActiveSoundBank() ?? null;
     const globalTier = score.meta?.soundfontTier
@@ -7076,6 +7084,13 @@ export class StudioAudioEngine {
             controller: 11,
             value: Math.min(127, offlineCc11),
           });
+          const offlineNoteKey = `${ch}:${item.midi}`;
+          const prevNoteOff = spessaLastNoteOffByKey.get(offlineNoteKey);
+          if (prevNoteOff && prevNoteOff.timeSec > item.startSec) {
+            // Clamp prior same-pitch noteOff to the new onset (noteOff priority 3 < noteOn priority 4)
+            // so legato/.trem overlap never damps the newly triggered stroke mid-note.
+            prevNoteOff.timeSec = item.startSec;
+          }
           spessaEvents.push({
             timeSec: item.startSec,
             channel: ch,
@@ -7083,12 +7098,14 @@ export class StudioAudioEngine {
             midi: item.midi,
             velocity: vel,
           });
-          spessaEvents.push({
+          const nextNoteOff: SpessaMidiEvent = {
             timeSec: item.startSec + item.durSec,
             channel: ch,
             type: 'noteOff',
             midi: item.midi,
-          });
+          };
+          spessaEvents.push(nextNoteOff);
+          spessaLastNoteOffByKey.set(offlineNoteKey, nextNoteOff);
           continue;
         }
 
