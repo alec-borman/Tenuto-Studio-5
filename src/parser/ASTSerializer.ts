@@ -771,7 +771,12 @@ export class ASTSerializer {
 
       if (mod.startsWith('roll(') && mod.endsWith(')')) {
         const inner = mod.slice(5, -1).trim().toLowerCase();
-        if (inner.endsWith('hz')) {
+        if (inner === '') {
+          physics.roll = 8;
+          physics.isRoll = true;
+          physics.rollMode = 'unmeasured';
+          physics.tremolo = true;
+        } else if (inner.endsWith('hz')) {
           const hz = parseFloat(inner.slice(0, -2).trim());
           if (!isNaN(hz) && hz > 0) {
             physics.rollRateHz = Math.max(4, Math.min(24, hz));

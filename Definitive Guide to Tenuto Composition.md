@@ -1,5 +1,5 @@
 # The Definitive Guide to Music Creation in Tenuto Studio 5 (`.ten`)
-### Synthesis Physics, Three-Tier Orchestral Acoustics & Stylistic Blueprints (`v5.7.8`)
+### Synthesis Physics, Three-Tier Orchestral Acoustics & Stylistic Blueprints (`v5.8.0`)
 
 > See [`TENUTO_GRAMMAR.md`](./TENUTO_GRAMMAR.md) for the compact syntax and patch tables. This guide focuses on musical sound-design principles, multi-engine modifiers, and nine ready-to-run `.ten` blueprints.
 
