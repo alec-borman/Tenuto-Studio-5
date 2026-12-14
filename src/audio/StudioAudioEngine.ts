@@ -100,6 +100,12 @@ import {
   type SpessaMidiEvent,
 } from './orchestra/SpessaSynthAdapter';
 import { SpessaSynthProcessor, type MIDIController } from 'spessasynth_core';
+import {
+  generateTimpaniRollStrokes,
+  hashTimpaniSeed,
+  renderTimpaniStrikePcm,
+  type TimpaniMalletHand,
+} from './orchestra/TimpaniRollEngine';
 
 const TENUTO_WORKLET_BUNDLE_CODE: string = '__TENUTO_WORKLET_BUNDLE_PLACEHOLDER__';
 
@@ -439,6 +445,15 @@ interface ScheduledNoteEvent {
   articulationPlan?: ArticulationPlan;
   trackSlot?: number;
   bypassOrchestraCore?: boolean;
+  timpaniRollStroke?: {
+    hand: TimpaniMalletHand;
+    index: number;
+    total: number;
+    isInterior: boolean;
+    isRelease: boolean;
+    detuneCents: number;
+    attackSec: number;
+  };
 }
 
 interface ActiveVoiceCleanup {
@@ -464,6 +479,7 @@ export class StudioAudioEngine {
   private activeVoiceMeta: Map<ActiveVoiceCleanup, { startTime: number; endTime: number }> =
     new Map();
   private activeChokeGroups: Map<string, ActiveVoiceCleanup> = new Map();
+  private timpaniStrikeBufferCache: Map<string, AudioBuffer> = new Map();
   private rafId: number | null = null;
   private schedulerIntervalId: number | null = null;
   private startContextTime: number = 0;
@@ -2787,11 +2803,13 @@ export class StudioAudioEngine {
 
     this.humanizeTimelinePhrasing(coalescedList);
 
+    const expandedList = this.expandTimpaniRollsInTimeline(coalescedList);
+
     if (hasOrchestra) {
       const orchIndices: number[] = [];
       const artInputs: ArticulationEventInput[] = [];
-      for (let i = 0; i < coalescedList.length; i++) {
-        const it = coalescedList[i];
+      for (let i = 0; i < expandedList.length; i++) {
+        const it = expandedList[i];
         if (it.enginePath !== 'orchestra' || it.bypassOrchestraCore) continue;
         orchIndices.push(i);
         artInputs.push({
@@ -2820,23 +2838,203 @@ export class StudioAudioEngine {
       if (artInputs.length > 0) {
         const plans = planArticulationTimeline(artInputs);
         for (let k = 0; k < orchIndices.length; k++) {
-          const item = coalescedList[orchIndices[k]];
+          const item = expandedList[orchIndices[k]];
           const plan = plans[k];
-          item.articulationPlan = plan;
-          item.startSec = plan.plannedStartSec;
-          item.durSec = plan.plannedDurSec;
-          item.pan = plan.plannedPan;
+          if (item.timpaniRollStroke) {
+            plan.plannedStartSec = item.startSec;
+            plan.plannedDurSec = item.durSec;
+            plan.plannedPan = item.pan;
+            plan.isLegatoTarget = false;
+            plan.sampleOffsetSec = 0;
+            item.articulationPlan = plan;
+          } else {
+            item.articulationPlan = plan;
+            item.startSec = plan.plannedStartSec;
+            item.durSec = plan.plannedDurSec;
+            item.pan = plan.plannedPan;
+          }
         }
       }
     }
 
-    coalescedList.sort((a, b) => a.startSec - b.startSec);
+    expandedList.sort((a, b) => a.startSec - b.startSec);
 
-    SamplerAndDrumRackEngine.applyDrumRackChokeGroups(coalescedList);
-    for (let idx = 0; idx < coalescedList.length; idx++) {
-      coalescedList[idx].voiceSeed = idx + 1;
+    SamplerAndDrumRackEngine.applyDrumRackChokeGroups(expandedList);
+    for (let idx = 0; idx < expandedList.length; idx++) {
+      expandedList[idx].voiceSeed = idx + 1;
     }
-    return coalescedList;
+    return expandedList;
+  }
+
+  private isTimpaniScheduledItem(item: ScheduledNoteEvent): boolean {
+    if (item.sfInstrument === 'timpani') return true;
+    const p = (item.patch || '').toLowerCase();
+    return p.includes('timpani');
+  }
+
+  private expandTimpaniRollsInTimeline(list: ScheduledNoteEvent[]): ScheduledNoteEvent[] {
+    const out: ScheduledNoteEvent[] = [];
+    let i = 0;
+
+    while (i < list.length) {
+      const curr = list[i];
+      const phys = curr.event.physics;
+      const isTimpaniRoll =
+        this.isTimpaniScheduledItem(curr) && Boolean(phys?.isRoll || phys?.tremolo);
+
+      if (!isTimpaniRoll) {
+        out.push(curr);
+        i++;
+        continue;
+      }
+
+      // Collect consecutive slices belonging to the same roll token on this track.
+      const group: ScheduledNoteEvent[] = [curr];
+      const groupId = phys?.rollGroupId;
+      let j = i + 1;
+      if (groupId !== undefined) {
+        while (j < list.length) {
+          const next = list[j];
+          if (
+            next.event.trackId === curr.event.trackId &&
+            next.event.physics?.rollGroupId === groupId &&
+            next.midi === curr.midi &&
+            next.gridKey === curr.gridKey
+          ) {
+            group.push(next);
+            j++;
+          } else {
+            break;
+          }
+        }
+      }
+
+      const first = group[0];
+      const last = group[group.length - 1];
+      const spanStartSec = first.startSec;
+      let spanEndSec = first.startSec + first.durSec;
+      for (let g = 1; g < group.length; g++) {
+        const endG = group[g].startSec + group[g].durSec;
+        if (endG > spanEndSec) spanEndSec = endG;
+      }
+      const spanDurSec = Math.max(0.05, spanEndSec - spanStartSec);
+
+      const nextSameTrack = j < list.length && list[j].event.trackId === first.event.trackId ? list[j] : null;
+      const isFollowedImmediately = Boolean(
+        nextSameTrack && Math.abs(nextSameTrack.startSec - spanEndSec) <= 0.085
+      );
+
+      const gridKey = (first.gridKey || '').toLowerCase();
+      const isGridTimp = first.style === 'grid' || Boolean(gridKey);
+      const timpMidi = isGridTimp
+        ? gridKey === 'ht'
+          ? 52
+          : gridKey === 'mt'
+            ? 48
+            : 45
+        : first.midi;
+
+      const startVel =
+        phys?.startVelocity ??
+        first.event.velocity ??
+        Math.round((first.normalizedVelocity ?? 0.68) * 127);
+      const endVel =
+        phys?.endVelocity ??
+        last.event.velocity ??
+        Math.round((last.normalizedVelocity ?? 0.68) * 127);
+
+      const strokes = generateTimpaniRollStrokes({
+        startSec: spanStartSec,
+        durSec: spanDurSec,
+        midi: timpMidi,
+        freq: isGridTimp ? undefined : first.freq,
+        basePan: first.pan,
+        amp: first.amp,
+        startAmp: first.startAmp,
+        endAmp: last.endAmp,
+        startVelocity: startVel,
+        endVelocity: endVel,
+        swell: first.swell,
+        curveType: first.curveType,
+        isFp: Boolean(phys?.fp),
+        isNiente: Boolean(phys?.niente),
+        startDynD: first.startDynD,
+        endDynD: last.endDynD,
+        startExprE: first.startExprE,
+        endExprE: last.endExprE,
+        requestedRateHz: phys?.rollRateHz,
+        explicitStrokeCount: phys?.rollExplicitCount,
+        isUnmeasured:
+          phys?.rollMode === 'unmeasured' ||
+          (!phys?.rollExplicitCount && !phys?.rollRateHz),
+        isFollowedImmediately,
+        seed: hashTimpaniSeed(
+          `${first.event.trackId || 'timp'}:${timpMidi}:${Math.round(spanStartSec * 1000)}`
+        ),
+      });
+
+      for (let s = 0; s < strokes.length; s++) {
+        const stroke = strokes[s];
+        const clonedPhysics = first.event.physics
+          ? {
+              ...first.event.physics,
+              velocity: stroke.velocity,
+              swell: undefined,
+              fp: false,
+              tremolo: false,
+              legato: s > 0,
+              detuneCents: (first.event.physics.detuneCents ?? 0) + stroke.detuneCents,
+            }
+          : undefined;
+        out.push({
+          ...first,
+          event: {
+            ...first.event,
+            velocity: stroke.velocity,
+            physics: clonedPhysics,
+          },
+          startSec: stroke.startSec,
+          durSec: stroke.durSec,
+          midi: stroke.midi,
+          freq: stroke.freq,
+          amp: stroke.amp,
+          startAmp: stroke.amp,
+          endAmp: stroke.amp,
+          swell: undefined,
+          pan: stroke.pan,
+          normalizedVelocity: stroke.normalizedVelocity,
+          cutoffHzOverride: stroke.cutoffHz,
+          startDynD: stroke.dynamicsD,
+          endDynD: stroke.dynamicsD,
+          startExprE: stroke.expressionE,
+          endExprE: stroke.expressionE,
+          dynamicsState: first.dynamicsState
+            ? {
+                ...first.dynamicsState,
+                dynamics: stroke.dynamicsD,
+                expression: stroke.expressionE,
+                velocity: stroke.normalizedVelocity,
+                accent: 'none',
+              }
+            : undefined,
+          isPhraseContinuation: s > 0,
+          hasNextConnectedNote: s < strokes.length - 1,
+          timpaniRollStroke: {
+            hand: stroke.hand,
+            index: stroke.strokeIndex,
+            total: stroke.totalStrokes,
+            isInterior: stroke.isInterior,
+            isRelease: stroke.isRelease,
+            detuneCents: stroke.detuneCents,
+            attackSec: stroke.attackSec,
+          },
+        });
+      }
+
+      i = j;
+    }
+
+    return out;
   }
 
   private getVoiceCacheKey(item: ScheduledNoteEvent, sampleRate: number, tempoBpm: number): string {
@@ -3578,7 +3776,14 @@ export class StudioAudioEngine {
         (key === 'k' || key === 'bd' || key === 'kick' || key === 'lt' || key === 'mt' || key === 'ht' || !key);
 
       if (isTimpaniStrike) {
-        const timpMidi = key === 'ht' ? 52 : key === 'mt' ? 48 : 45;
+        const timpMidi = item.timpaniRollStroke
+          ? item.midi
+          : key === 'ht'
+            ? 52
+            : key === 'mt'
+              ? 48
+              : 45;
+        const timpDur = Math.max(0.45, durSec);
         if (
           this.spessaAdapter &&
           this.spessaAdapter.isLiveBankReady() &&
@@ -3588,7 +3793,7 @@ export class StudioAudioEngine {
             ctx,
             { ...item, midi: timpMidi, sfInstrument: 'timpani', patch: 'timpani' },
             safeStart,
-            Math.max(0.38, durSec)
+            timpDur
           );
           return;
         }
@@ -3601,7 +3806,7 @@ export class StudioAudioEngine {
             timpSample,
             'timpani',
             safeStart,
-            Math.max(0.38, durSec),
+            timpDur,
             item.amp * 0.95,
             item.swell,
             item.startAmp,
@@ -3609,10 +3814,24 @@ export class StudioAudioEngine {
             item.event.physics,
             item.isPhraseContinuation,
             item.noteIndexInTrack,
-            item.normalizedVelocity
+            item.normalizedVelocity,
+            item.hasNextConnectedNote,
+            item.cutoffHzOverride
           );
           return;
         }
+        this.scheduleModalTimpaniStrike(
+          ctx,
+          voiceOut,
+          pannerNode,
+          timpMidi,
+          safeStart,
+          timpDur,
+          item.amp,
+          item.cutoffHzOverride,
+          item.timpaniRollStroke
+        );
+        return;
       }
 
       const chokeGroup = SamplerAndDrumRackEngine.getChokeGroupForDrumKey(key, item.midi);
@@ -4609,6 +4828,114 @@ export class StudioAudioEngine {
     this.activeVoices.add(cleanup);
     this.activeVoiceMeta.set(cleanup, { startTime: t0, endTime: stopAt });
     osc1.onended = () => cleanup.stopAndDisconnect();
+  }
+
+  private scheduleModalTimpaniStrike(
+    ctx: BaseAudioContext,
+    output: AudioNode,
+    pannerNode: StereoPannerNode | null,
+    midi: number,
+    startSec: number,
+    durSec: number,
+    amp: number,
+    cutoffHzOverride?: number,
+    rollStroke?: ScheduledNoteEvent['timpaniRollStroke']
+  ): void {
+    const sr = ctx.sampleRate || 44100;
+    const cutoffHz = cutoffHzOverride ?? 2200;
+    const isInterior = Boolean(rollStroke?.isInterior);
+    const detuneCents = rollStroke?.detuneCents ?? 0;
+    const attackSec = rollStroke?.attackSec ?? (isInterior ? 0.0085 : 0.0032);
+    const hand = rollStroke?.hand ?? 'R';
+    const renderDur = Math.max(0.45, Math.min(1.85, durSec));
+
+    if (typeof ctx.createBuffer === 'function' && typeof ctx.createBufferSource === 'function') {
+      const cutBucket = Math.round(cutoffHz / 140) * 140;
+      const durBucket = Math.round(renderDur * 5) / 5;
+      const cacheKey = `${sr}:${midi}:${cutBucket}:${isInterior ? 1 : 0}:${hand}:${durBucket}`;
+      let buf = this.timpaniStrikeBufferCache.get(cacheKey);
+      if (!buf) {
+        const pcm = renderTimpaniStrikePcm({
+          sampleRate: sr,
+          midi,
+          amp: 0.95,
+          durSec: renderDur,
+          cutoffHz: cutBucket,
+          attackSec,
+          isInteriorRoll: isInterior,
+          detuneCents,
+          seed: hashTimpaniSeed(cacheKey),
+        });
+        buf = ctx.createBuffer(1, pcm.length, sr);
+        buf.getChannelData(0).set(pcm);
+        if (this.timpaniStrikeBufferCache.size >= 64) {
+          const oldest = this.timpaniStrikeBufferCache.keys().next().value;
+          if (oldest !== undefined) this.timpaniStrikeBufferCache.delete(oldest);
+        }
+        this.timpaniStrikeBufferCache.set(cacheKey, buf);
+      }
+
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const envGain = ctx.createGain();
+      const gainLevel = Math.max(0.008, Math.min(1.45, amp * 1.15));
+      envGain.gain.setValueAtTime(gainLevel, startSec);
+      src.connect(envGain);
+      envGain.connect(output);
+      src.start(startSec);
+
+      let cleaned = false;
+      const cleanup: ActiveVoiceCleanup = {
+        fadeOutAndStop: (now: number) => {
+          if (cleaned) return;
+          try {
+            envGain.gain.cancelScheduledValues?.(now);
+            envGain.gain.setValueAtTime(Math.max(0.0001, gainLevel), now);
+            envGain.gain.linearRampToValueAtTime(0.0001, now + 0.035);
+            src.stop(now + 0.04);
+          } catch {
+            cleanup.stopAndDisconnect();
+          }
+        },
+        stopAndDisconnect: () => {
+          if (cleaned) return;
+          cleaned = true;
+          this.activeVoices.delete(cleanup);
+          this.activeVoiceMeta.delete(cleanup);
+          try {
+            src.stop();
+          } catch {
+            // Ignore
+          }
+          try {
+            src.disconnect();
+            envGain.disconnect();
+            pannerNode?.disconnect();
+          } catch {
+            // Ignore
+          }
+        },
+      };
+      this.activeVoices.add(cleanup);
+      this.activeVoiceMeta.set(cleanup, { startTime: startSec, endTime: startSec + renderDur + 0.05 });
+      src.onended = () => cleanup.stopAndDisconnect();
+      return;
+    }
+
+    // Minimal oscillator fallback if AudioContext mock lacks createBuffer
+    const baseFreq = 440 * Math.pow(2, (midi - 69 + detuneCents / 100) / 12);
+    const osc = ctx.createOscillator();
+    const env = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(baseFreq * (isInterior ? 1.02 : 1.06), startSec);
+    this.safeExpRamp(ctx, osc.frequency, baseFreq, startSec + 0.03, startSec);
+    env.gain.setValueAtTime(0.001, startSec);
+    env.gain.linearRampToValueAtTime(Math.max(0.01, amp), startSec + attackSec);
+    this.safeExpRamp(ctx, env.gain, 0.0001, startSec + renderDur, startSec + attackSec);
+    osc.connect(env);
+    env.connect(output);
+    osc.start(startSec);
+    osc.stop(startSec + renderDur + 0.02);
   }
 
   private scheduleDrumHit(
@@ -6335,16 +6662,25 @@ export class StudioAudioEngine {
 
       if (
         item.sfInstrument === 'timpani' &&
-        (key === 'k' || key === 'bd' || key === 'kick' || key === 'lt' || key === 'mt' || key === 'ht')
+        (key === 'k' || key === 'bd' || key === 'kick' || key === 'lt' || key === 'mt' || key === 'ht' || !key)
       ) {
-        const timpMidi = key === 'ht' ? 52 : key === 'mt' ? 48 : 45;
+        const timpMidi = item.timpaniRollStroke
+          ? item.midi
+          : key === 'ht'
+            ? 52
+            : key === 'mt'
+              ? 48
+              : 45;
         const timpSample = this.soundfontLoader.getCachedSampleForNote('timpani', timpMidi);
         if (timpSample) {
           const buf = timpSample.buffer;
           const ch0 = buf.getChannelData(0);
           const ch1 = buf.numberOfChannels > 1 ? buf.getChannelData(1) : ch0;
           const rateRatio = (buf.sampleRate / sampleRate) * timpSample.playbackRate;
-          const maxFrames = Math.min(noteFrames, Math.floor(0.85 * sampleRate));
+          const maxFrames = Math.min(noteFrames, Math.floor(Math.max(0.85, item.durSec) * sampleRate));
+          const atkFrames = item.timpaniRollStroke?.isInterior
+            ? Math.max(1, Math.round((item.timpaniRollStroke.attackSec ?? 0.008) * sampleRate))
+            : 1;
           let rPos = 0;
           for (let i = 0; i < maxFrames; i++) {
             const idx0 = Math.floor(rPos);
@@ -6352,14 +6688,35 @@ export class StudioAudioEngine {
             const frac = rPos - idx0;
             const s0 = ch0[idx0] + (ch0[idx0 + 1] - ch0[idx0]) * frac;
             const s1 = ch1[idx0] + (ch1[idx0 + 1] - ch1[idx0]) * frac;
-            const env = Math.exp(-(i / sampleRate) * 3.5);
-            bufL[i] += s0 * env * item.amp * 2.2 * gainL;
-            bufR[i] += s1 * env * item.amp * 2.2 * gainR;
+            const atk = i < atkFrames ? i / atkFrames : 1.0;
+            const env = atk * Math.exp(-(i / sampleRate) * 3.1);
+            bufL[i] += s0 * env * item.amp * 2.1 * gainL;
+            bufR[i] += s1 * env * item.amp * 2.1 * gainR;
             rPos += rateRatio;
           }
           applyNoteFx(maxFrames);
           return { bufL, bufR, vocodedPerNote };
         }
+
+        // Modal orchestral kettledrum synthesis fallback (never falls back to 808 kick)
+        const modalPcm = renderTimpaniStrikePcm({
+          sampleRate,
+          midi: timpMidi,
+          amp: item.amp * 1.15,
+          durSec: Math.min(noteFrames / sampleRate, Math.max(0.55, item.durSec)),
+          cutoffHz: item.cutoffHzOverride ?? 2200,
+          attackSec: item.timpaniRollStroke?.attackSec ?? 0.0032,
+          isInteriorRoll: Boolean(item.timpaniRollStroke?.isInterior),
+          detuneCents: item.timpaniRollStroke?.detuneCents ?? 0,
+          seed: item.voiceSeed ?? hashTimpaniSeed(`off:${timpMidi}:${Math.round(item.startSec * 1000)}`),
+        });
+        const frames = Math.min(noteFrames, modalPcm.length);
+        for (let i = 0; i < frames; i++) {
+          bufL[i] += modalPcm[i] * gainL;
+          bufR[i] += modalPcm[i] * gainR;
+        }
+        applyNoteFx(frames);
+        return { bufL, bufR, vocodedPerNote };
       }
 
       const isKick = key === 'k' || key === 'bd' || key === 'kick' || item.midi === 36;

@@ -208,7 +208,7 @@ export interface CompiledScore {
 
 export class DocumentParser {
   private static readonly FUSED_TOKEN_REGEX =
-    /^([a-gA-G][#b]*[0-9]*:[0-9.]+(?:\.(?:ppp|pp|p|mp|mf|fff|ff|f|sfz|rfz|fp|sfp|subp|sub_p|al_niente|dal_niente|niente|staccato|stacc|spiccato|spicc|tenuto|ten|marcato|marc|accent|legato|slur|pizzicato|pizz|arco|sul_ponticello|sul_pont|sul_tasto|tasto|flautando|col_legno_battuto|col_legno_tratto|col_legno|con_sordino|con_sord|sordino|senza_sordino|senza_sord|straight_mute|cup_mute|harmon_mute|stopped|gestopft|flutter_tongue|flutter|flz|harmonics|harmonic|flageolet|portamento|port|non_vib|senza_vib|nv|vibrato|vib|tremolo|trem|trill|tr|mordent|pedal|ped|fermata|crescendo|cresc|diminuendo|dim|decrescendo|decresc))+?)([a-gA-G][#b]*[0-9]+:[0-9.].*)$/;
+    /^([a-gA-G][#b]*[0-9]*:[0-9.]+(?:\.(?:ppp|pp|p|mp|mf|fff|ff|f|sfz|rfz|fp|sfp|subp|sub_p|al_niente|dal_niente|niente|staccato|stacc|spiccato|spicc|tenuto|ten|marcato|marc|accent|legato|slur|pizzicato|pizz|arco|sul_ponticello|sul_pont|sul_tasto|tasto|flautando|col_legno_battuto|col_legno_tratto|col_legno|con_sordino|con_sord|sordino|senza_sordino|senza_sord|straight_mute|cup_mute|harmon_mute|stopped|gestopft|flutter_tongue|flutter|flz|harmonics|harmonic|flageolet|portamento|port|non_vib|senza_vib|nv|vibrato|vib|tremolo|trem|roll|trill|tr|mordent|pedal|ped|fermata|crescendo|cresc|diminuendo|dim|decrescendo|decresc))+?)([a-gA-G][#b]*[0-9]+:[0-9.].*)$/;
 
   private static readonly TRACK_HEADER_LINE_REGEX =
     /^[ \t]*([a-zA-Z0-9_]+)[ \t]*:(?:[ \t]+|(?=<\[|\{|$))/;
@@ -1161,23 +1161,40 @@ export class DocumentParser {
             const baseVel = sharedPhysics?.velocity ?? 80;
 
             for (let r = 0; r < rollSubdiv; r++) {
+              const sliceProgress = rollSubdiv > 1 ? r / (rollSubdiv - 1) : 0;
               let subVel = baseVel;
               if (ratchetSpec) {
                 if (ratchetSpec.curve === 'up') {
                   const vStart = Math.max(20, Math.round(baseVel * 0.45));
                   const vEnd = Math.min(127, Math.round(baseVel * 1.15));
-                  subVel =
-                    rollSubdiv > 1
-                      ? Math.round(vStart + ((vEnd - vStart) * r) / (rollSubdiv - 1))
-                      : baseVel;
+                  subVel = Math.round(vStart + (vEnd - vStart) * sliceProgress);
                 } else if (ratchetSpec.curve === 'down') {
                   const vStart = baseVel;
                   const vEnd = Math.max(18, Math.round(baseVel * 0.25));
-                  subVel =
-                    rollSubdiv > 1
-                      ? Math.round(vStart + ((vEnd - vStart) * r) / (rollSubdiv - 1))
-                      : baseVel;
+                  subVel = Math.round(vStart + (vEnd - vStart) * sliceProgress);
                 }
+              } else if (
+                sharedPhysics?.startVelocity !== undefined &&
+                sharedPhysics?.endVelocity !== undefined
+              ) {
+                subVel = Math.max(
+                  1,
+                  Math.min(
+                    127,
+                    Math.round(
+                      sharedPhysics.startVelocity +
+                        (sharedPhysics.endVelocity - sharedPhysics.startVelocity) * sliceProgress
+                    )
+                  )
+                );
+              } else if (sharedPhysics?.swell === 'crescendo') {
+                const vStart = Math.max(20, Math.round(baseVel * 0.65));
+                const vEnd = Math.min(127, Math.round(baseVel * 1.45));
+                subVel = Math.round(vStart + (vEnd - vStart) * sliceProgress);
+              } else if (sharedPhysics?.swell === 'diminuendo') {
+                const vStart = baseVel;
+                const vEnd = Math.max(18, Math.round(baseVel * 0.42));
+                subVel = Math.round(vStart + (vEnd - vStart) * sliceProgress);
               }
 
               for (const baseEv of chordEvents) {
@@ -1192,11 +1209,28 @@ export class DocumentParser {
                         ...this.cloneEventPhysics(baseEv.physics),
                         velocity: subVel,
                         roll: undefined,
+                        isRoll: !ratchetSpec ? true : baseEv.physics.isRoll,
+                        rollGroupId: !ratchetSpec ? tokenGroupId : baseEv.physics.rollGroupId,
+                        rollIndex: !ratchetSpec ? r : baseEv.physics.rollIndex,
+                        rollTotal: !ratchetSpec ? rollSubdiv : baseEv.physics.rollTotal,
                         legato: r > 0 && !ratchetSpec ? true : baseEv.physics.legato,
                       }
                     : r > 0 && !ratchetSpec
-                      ? { legato: true, velocity: subVel }
-                      : { velocity: subVel },
+                      ? {
+                          legato: true,
+                          velocity: subVel,
+                          isRoll: true,
+                          rollGroupId: tokenGroupId,
+                          rollIndex: r,
+                          rollTotal: rollSubdiv,
+                        }
+                      : {
+                          velocity: subVel,
+                          isRoll: !ratchetSpec ? true : undefined,
+                          rollGroupId: !ratchetSpec ? tokenGroupId : undefined,
+                          rollIndex: !ratchetSpec ? r : undefined,
+                          rollTotal: !ratchetSpec ? rollSubdiv : undefined,
+                        },
                 };
                 this.eventSourceGroupIds.set(cloned, tokenGroupId);
                 events.push(cloned);
@@ -1384,23 +1418,40 @@ export class DocumentParser {
             const baseVel = ev.physics?.velocity ?? 80;
 
             for (let r = 0; r < rollCount; r++) {
+              const sliceProgress = rollCount > 1 ? r / (rollCount - 1) : 0;
               let subVel = baseVel;
               if (ratchetSpec) {
                 if (ratchetSpec.curve === 'up') {
                   const vStart = Math.max(20, Math.round(baseVel * 0.45));
                   const vEnd = Math.min(127, Math.round(baseVel * 1.15));
-                  subVel =
-                    rollCount > 1
-                      ? Math.round(vStart + ((vEnd - vStart) * r) / (rollCount - 1))
-                      : baseVel;
+                  subVel = Math.round(vStart + (vEnd - vStart) * sliceProgress);
                 } else if (ratchetSpec.curve === 'down') {
                   const vStart = baseVel;
                   const vEnd = Math.max(18, Math.round(baseVel * 0.25));
-                  subVel =
-                    rollCount > 1
-                      ? Math.round(vStart + ((vEnd - vStart) * r) / (rollCount - 1))
-                      : baseVel;
+                  subVel = Math.round(vStart + (vEnd - vStart) * sliceProgress);
                 }
+              } else if (
+                ev.physics?.startVelocity !== undefined &&
+                ev.physics?.endVelocity !== undefined
+              ) {
+                subVel = Math.max(
+                  1,
+                  Math.min(
+                    127,
+                    Math.round(
+                      ev.physics.startVelocity +
+                        (ev.physics.endVelocity - ev.physics.startVelocity) * sliceProgress
+                    )
+                  )
+                );
+              } else if (ev.physics?.swell === 'crescendo') {
+                const vStart = Math.max(20, Math.round(baseVel * 0.65));
+                const vEnd = Math.min(127, Math.round(baseVel * 1.45));
+                subVel = Math.round(vStart + (vEnd - vStart) * sliceProgress);
+              } else if (ev.physics?.swell === 'diminuendo') {
+                const vStart = baseVel;
+                const vEnd = Math.max(18, Math.round(baseVel * 0.42));
+                subVel = Math.round(vStart + (vEnd - vStart) * sliceProgress);
               }
 
               const rollEv: AtomicEvent = {
@@ -1414,11 +1465,28 @@ export class DocumentParser {
                       ...this.cloneEventPhysics(ev.physics),
                       velocity: subVel,
                       roll: undefined,
+                      isRoll: !ratchetSpec ? true : ev.physics.isRoll,
+                      rollGroupId: !ratchetSpec ? tokenGroupId : ev.physics.rollGroupId,
+                      rollIndex: !ratchetSpec ? r : ev.physics.rollIndex,
+                      rollTotal: !ratchetSpec ? rollCount : ev.physics.rollTotal,
                       legato: r > 0 && !ratchetSpec ? true : ev.physics.legato,
                     }
                   : r > 0 && !ratchetSpec
-                    ? { legato: true, velocity: subVel }
-                    : { velocity: subVel },
+                    ? {
+                        legato: true,
+                        velocity: subVel,
+                        isRoll: true,
+                        rollGroupId: tokenGroupId,
+                        rollIndex: r,
+                        rollTotal: rollCount,
+                      }
+                    : {
+                        velocity: subVel,
+                        isRoll: !ratchetSpec ? true : undefined,
+                        rollGroupId: !ratchetSpec ? tokenGroupId : undefined,
+                        rollIndex: !ratchetSpec ? r : undefined,
+                        rollTotal: !ratchetSpec ? rollCount : undefined,
+                      },
               };
               this.eventSourceGroupIds.set(rollEv, tokenGroupId);
               events.push(rollEv);

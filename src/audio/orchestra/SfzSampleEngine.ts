@@ -19,6 +19,7 @@ import {
   SfzInstrumentManifest,
   SfzRegion,
 } from './SfzManifestTypes';
+import { renderTimpaniRollZonePcm, renderTimpaniStrikePcm } from './TimpaniRollEngine';
 
 const INV_INT16 = 1 / 32768;
 export const SFZ_INV_INT16 = INV_INT16; // 0.000030517578125
@@ -331,11 +332,14 @@ export function synthesizeProceduralZone(
   const isStacc = region.sw_last === 25 || region.articulation === 'staccato' || region.articulation === 'stacc';
   const isTrem = region.sw_last === 27 || region.articulation === 'tremolo' || region.articulation === 'trem';
   const isRelease = region.trigger === 'release';
+  const isTimpaniZone = manifest.instrumentId.toLowerCase().includes('timpani');
   const isLooped =
     !isRelease &&
     !isPizz &&
     !isStacc &&
-    (region.loop_mode === 'loop_continuous' || region.loop_mode === 'loop_sustain');
+    (region.loop_mode === 'loop_continuous' ||
+      region.loop_mode === 'loop_sustain' ||
+      (isTimpaniZone && isTrem));
 
   let loopStart = -1;
   let loopEnd = -1;
@@ -343,6 +347,12 @@ export function synthesizeProceduralZone(
 
   if (isRelease) {
     totalFrames = Math.max(512, Math.round(0.14 * sr));
+  } else if (isTimpaniZone && isTrem) {
+    const attackFrames = Math.max(2048, Math.round(0.065 * sr));
+    const loopFrames = Math.max(4096, Math.round(0.76 * sr));
+    loopStart = attackFrames;
+    loopEnd = attackFrames + loopFrames;
+    totalFrames = loopEnd + 512;
   } else if (isLooped) {
     const attackFrames = Math.max(2048, Math.round(0.055 * sr));
     const loopCycles = Math.max(16, Math.round((0.65 * sr) / periodSamples));
@@ -351,7 +361,8 @@ export function synthesizeProceduralZone(
     loopEnd = attackFrames + loopFrames;
     totalFrames = loopEnd + 512;
   } else if (isPizz || isStacc || family === 'percussion' || family === 'harp') {
-    const durSec = family === 'harp' ? 1.1 : family === 'percussion' ? 0.9 : isPizz ? 0.55 : 0.35;
+    const durSec =
+      isTimpaniZone ? 1.35 : family === 'harp' ? 1.1 : family === 'percussion' ? 0.9 : isPizz ? 0.55 : 0.35;
     totalFrames = Math.max(2048, Math.round(durSec * sr));
   } else {
     totalFrames = Math.max(4096, Math.round(1.35 * sr));
@@ -419,9 +430,31 @@ export function synthesizeProceduralZone(
   const lockedOmega = (2 * Math.PI) / exactLoopPeriod;
   const omega = isLooped ? lockedOmega : twoPiF0OverSr;
 
-  const timpRatios = [1.0, 1.504, 1.997, 2.44];
-  const timpAmps = [0.55, 0.24, 0.14, 0.07];
-  const isTimpani = manifest.instrumentId.toLowerCase().includes('timpani');
+  const isTimpani = isTimpaniZone;
+  const timpaniPcm =
+    isTimpani && !isRelease
+      ? isTrem
+        ? renderTimpaniRollZonePcm({
+            sampleRate: sr,
+            midi: region.pitch_keycenter,
+            dynLevel,
+            totalFrames,
+            loopStart,
+            loopEnd,
+            seed,
+          })
+        : renderTimpaniStrikePcm({
+            sampleRate: sr,
+            midi: region.pitch_keycenter,
+            amp: 0.92,
+            durSec: totalFrames / sr,
+            cutoffHz: 950 + dynLevel * 2650,
+            attackSec: 0.0032,
+            isInteriorRoll: false,
+            detuneCents: region.seq_position > 1 ? 2.1 : -1.8,
+            seed,
+          })
+      : null;
 
   let noiseLp = 0;
 
@@ -434,13 +467,8 @@ export function synthesizeProceduralZone(
       const rawN = nextRand();
       noiseLp = noiseLp * 0.86 + rawN * 0.14;
       sig = (Math.sin(twoPiF0OverSr * 0.5 * i) * 0.18 + noiseLp * 0.55) * env;
-    } else if (isTimpani) {
-      const pitchDrop = 1 + 0.08 * Math.exp(-t * 32);
-      const env = Math.min(1, t / 0.004) * Math.exp(-t * 3.8);
-      for (let m = 0; m < timpRatios.length; m++) {
-        sig += timpAmps[m] * Math.sin(twoPiF0OverSr * timpRatios[m] * pitchDrop * i) * Math.exp(-t * m * 2.5);
-      }
-      sig *= env * 0.85;
+    } else if (timpaniPcm) {
+      sig = i < timpaniPcm.length ? timpaniPcm[i] : 0;
     } else {
       for (let h = 1; h <= maxHarmonics; h++) {
         let hDecay = 1.0;

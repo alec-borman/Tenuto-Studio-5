@@ -71,6 +71,13 @@ export interface EventPhysics {
   trill?: boolean;
   mordent?: boolean;
   roll?: number;
+  isRoll?: boolean;
+  rollMode?: 'unmeasured' | 'measured' | 'hz';
+  rollRateHz?: number;
+  rollExplicitCount?: number;
+  rollGroupId?: number;
+  rollIndex?: number;
+  rollTotal?: number;
   pan?: number;
   pushMs?: number;
   pullMs?: number;
@@ -652,9 +659,17 @@ export class ASTSerializer {
           case 'turn':
             physics.mordent = true;
             break;
+          case 'roll':
+            physics.roll = 8;
+            physics.isRoll = true;
+            physics.rollMode = 'unmeasured';
+            physics.tremolo = true;
+            break;
           case 'trem':
           case 'tremolo':
             physics.roll = 4;
+            physics.isRoll = true;
+            physics.rollMode = 'unmeasured';
             physics.tremolo = true;
             break;
           case 'cresc':
@@ -755,9 +770,25 @@ export class ASTSerializer {
       }
 
       if (mod.startsWith('roll(') && mod.endsWith(')')) {
-        const count = parseInt(mod.slice(5, -1), 10);
-        if (!isNaN(count) && count > 1) {
-          physics.roll = Math.min(16, count);
+        const inner = mod.slice(5, -1).trim().toLowerCase();
+        if (inner.endsWith('hz')) {
+          const hz = parseFloat(inner.slice(0, -2).trim());
+          if (!isNaN(hz) && hz > 0) {
+            physics.rollRateHz = Math.max(4, Math.min(24, hz));
+            physics.roll = 8;
+            physics.isRoll = true;
+            physics.rollMode = 'hz';
+            physics.tremolo = true;
+          }
+        } else {
+          const count = parseInt(inner, 10);
+          if (!isNaN(count) && count > 1) {
+            const clamped = Math.min(32, count);
+            physics.roll = clamped;
+            physics.isRoll = true;
+            physics.rollMode = 'measured';
+            physics.rollExplicitCount = clamped;
+          }
         }
       } else if ((mod.startsWith('chance(') || mod.startsWith('prob(')) && mod.endsWith(')')) {
         const inner = mod.slice(mod.indexOf('(') + 1, -1).trim();
