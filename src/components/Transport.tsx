@@ -18,6 +18,13 @@ import type { AudioTierStatus } from '../audio/orchestra/types';
 export type MainStudioView = 'piano_roll' | 'tab_flow' | 'session' | 'arrangement';
 export type BottomDockTab = 'mixer' | 'devices' | 'inspector' | null;
 
+function formatClockSec(sec: number): string {
+  const safe = Number.isFinite(sec) && sec > 0 ? sec : 0;
+  const mins = Math.floor(safe / 60);
+  const secs = Math.floor(safe % 60);
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
 interface TransportProps {
   isPlaying: boolean;
   onTogglePlay: () => void;
@@ -28,6 +35,11 @@ interface TransportProps {
   timeSignature?: string;
   title?: string;
   currentBeat?: number;
+  currentTimeSec?: number;
+  totalDurationSec?: number;
+  onScrubStart?: () => void;
+  onScrubMove?: (targetSec: number) => void;
+  onScrubCommit?: (targetSec: number) => void;
   rootKey?: string;
   scaleName?: string;
   onKeyScaleChange?: (newKey: string, newScale: string) => void;
@@ -73,6 +85,11 @@ function TransportInner({
   timeSignature = '4/4',
   title = 'Untitled Score',
   currentBeat = 0,
+  currentTimeSec = 0,
+  totalDurationSec = 0,
+  onScrubStart,
+  onScrubMove,
+  onScrubCommit,
   rootKey = 'C',
   scaleName = 'chromatic',
   onKeyScaleChange,
@@ -96,10 +113,14 @@ function TransportInner({
   onToggleIphonePortrait,
 }: TransportProps) {
   const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
+  const [scrubSec, setScrubSec] = useState<number | null>(null);
   const exportMenuRef = useRef<HTMLDivElement>(null);
+  const scrubSecRef = useRef<number | null>(null);
+  const isScrubbingRef = useRef<boolean>(false);
 
   const measureNum = Math.floor(currentBeat / 4) + 1;
   const beatInMeasure = Math.floor(currentBeat % 4) + 1;
+  const displayedSec = scrubSec !== null ? scrubSec : currentTimeSec;
   const hasSecondTier = Boolean(
     onMainViewChange || onToggleBottomDock || onToggleCodeVisible || onKeyScaleChange
   );
@@ -148,6 +169,24 @@ function TransportInner({
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [isExportMenuOpen]);
+
+  useEffect(() => {
+    if (scrubSec === null || !isScrubbingRef.current) return;
+    const handleGlobalPointerUp = () => {
+      if (!isScrubbingRef.current) return;
+      isScrubbingRef.current = false;
+      const finalSec = scrubSecRef.current ?? currentTimeSec;
+      scrubSecRef.current = null;
+      setScrubSec(null);
+      onScrubCommit?.(finalSec);
+    };
+    window.addEventListener('pointerup', handleGlobalPointerUp);
+    window.addEventListener('pointercancel', handleGlobalPointerUp);
+    return () => {
+      window.removeEventListener('pointerup', handleGlobalPointerUp);
+      window.removeEventListener('pointercancel', handleGlobalPointerUp);
+    };
+  }, [scrubSec, currentTimeSec, onScrubCommit]);
 
   return (
     <header className="w-full bg-slate-900 border-b border-slate-800 flex flex-col shrink-0 z-20 relative select-none">
@@ -257,6 +296,67 @@ function TransportInner({
               M{measureNum}:{beatInMeasure}
             </span>
           </div>
+
+          {totalDurationSec > 0 && onScrubCommit && (
+            <div className="flex items-center gap-1.5 pl-2 whitespace-nowrap shrink-0">
+              <input
+                type="range"
+                data-testid="transport-scrubber"
+                aria-label="Playback Position"
+                min={0}
+                max={totalDurationSec}
+                step={0.05}
+                value={Math.min(totalDurationSec, Math.max(0, displayedSec))}
+                onPointerDown={(e) => {
+                  isScrubbingRef.current = true;
+                  const val = parseFloat(e.currentTarget.value);
+                  scrubSecRef.current = val;
+                  setScrubSec(val);
+                  onScrubStart?.();
+                }}
+                onChange={(e) => {
+                  const val = parseFloat(e.target.value);
+                  scrubSecRef.current = val;
+                  setScrubSec(val);
+                  onScrubMove?.(val);
+                }}
+                onPointerUp={(e) => {
+                  if (!isScrubbingRef.current) return;
+                  isScrubbingRef.current = false;
+                  const finalSec = scrubSecRef.current ?? parseFloat(e.currentTarget.value);
+                  scrubSecRef.current = null;
+                  setScrubSec(null);
+                  onScrubCommit(finalSec);
+                }}
+                onKeyUp={(e) => {
+                  if (
+                    e.key === 'ArrowLeft' ||
+                    e.key === 'ArrowRight' ||
+                    e.key === 'ArrowUp' ||
+                    e.key === 'ArrowDown' ||
+                    e.key === 'Home' ||
+                    e.key === 'End' ||
+                    e.key === 'PageUp' ||
+                    e.key === 'PageDown'
+                  ) {
+                    const finalSec = parseFloat(e.currentTarget.value);
+                    scrubSecRef.current = null;
+                    setScrubSec(null);
+                    onScrubCommit(finalSec);
+                  }
+                }}
+                className={`${
+                  isIphonePortrait ? 'w-20' : 'w-28 lg:w-36'
+                } h-1.5 accent-blue-500 cursor-pointer`}
+              />
+              <span
+                data-testid="transport-time-readout"
+                className="text-[11px] font-mono tabular-nums text-slate-400"
+              >
+                {formatClockSec(displayedSec)} / {formatClockSec(totalDurationSec)}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Right: Master Volume, Export Menu, Portrait & Fullscreen */}

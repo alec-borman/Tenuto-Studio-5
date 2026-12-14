@@ -483,6 +483,10 @@ export class StudioAudioEngine {
   private rafId: number | null = null;
   private schedulerIntervalId: number | null = null;
   private startContextTime: number = 0;
+  private pausedAtSec: number = 0;
+  private lastTempoMap: Array<{ startWhole: number; tempo: number }> | undefined = undefined;
+  private lastRubato: RubatoSegment[] | undefined = undefined;
+  private lastBeatsPerBar: number = 4;
   private scoreDurationSec: number = 0;
   private totalQuarterBeats: number = 4;
   private tempoBpm: number = 120;
@@ -1866,35 +1870,112 @@ export class StudioAudioEngine {
     };
   }
 
+  public getPausedAtSeconds(): number {
+    return this.pausedAtSec;
+  }
+
+  public resetPlaybackPosition(): void {
+    this.pausedAtSec = 0;
+  }
+
+  public pause(): void {
+    const rawCurrentSec =
+      this.isPlaying && this.ctx
+        ? Math.max(0, this.ctx.currentTime - this.startContextTime)
+        : this.pausedAtSec;
+    const maxSec = this.scoreDurationSec > 0 ? this.scoreDurationSec : Infinity;
+    const clampedSec = Math.max(0, Math.min(maxSec, Number.isFinite(rawCurrentSec) ? rawCurrentSec : 0));
+
+    this.stop(false);
+    this.pausedAtSec = clampedSec;
+
+    const currentWhole = this.secondsToWholeNote(
+      clampedSec,
+      this.tempoBpm,
+      this.lastTempoMap,
+      this.lastRubato
+    );
+    const currentBeat = Math.min(this.totalQuarterBeats, currentWhole * 4);
+    const activeTempo = this.getTempoAtWholeNote(currentWhole, this.tempoBpm, this.lastTempoMap);
+    const currentMeasure = Math.floor(currentWhole) + 1;
+    const beatInMeasure = (currentWhole - Math.floor(currentWhole)) * this.lastBeatsPerBar + 1;
+
+    this.emitPlayheadTick(currentBeat, clampedSec, currentMeasure, beatInMeasure, false, activeTempo);
+    this.onProgress?.({
+      isPlaying: false,
+      currentQuarterBeat: currentBeat,
+      totalQuarterBeats: this.totalQuarterBeats,
+      currentTimeSec: clampedSec,
+      totalDurationSec: this.scoreDurationSec,
+      currentTempoBpm: activeTempo,
+    });
+  }
+
+  public async seekToSeconds(
+    score: CompiledScore,
+    targetSec: number,
+    resumePlayback?: boolean
+  ): Promise<void> {
+    const { totalQuarterBeats, totalSeconds } = this.calculateScoreDuration(score);
+    this.totalQuarterBeats = totalQuarterBeats;
+    this.scoreDurationSec = totalSeconds;
+    const baseTempo = Number(score.meta?.tempo) || 120;
+    this.tempoBpm = baseTempo;
+    this.lastTempoMap = score.meta?.tempoMap;
+    this.lastRubato = score.meta?.rubato;
+    const [beatsStr] = (score.meta?.time || '4/4').split('/');
+    this.lastBeatsPerBar = Math.max(1, parseInt(beatsStr, 10) || 4);
+
+    const clampedSec = Math.max(
+      0,
+      Math.min(totalSeconds, Number.isFinite(targetSec) ? targetSec : 0)
+    );
+    const shouldPlay = resumePlayback !== undefined ? resumePlayback : this.isPlaying;
+
+    if (shouldPlay) {
+      await this.playScore(score, clampedSec);
+      return;
+    }
+
+    this.stop(false);
+    this.pausedAtSec = clampedSec;
+
+    const currentWhole = this.secondsToWholeNote(
+      clampedSec,
+      baseTempo,
+      score.meta?.tempoMap,
+      score.meta?.rubato
+    );
+    const currentBeat = Math.min(totalQuarterBeats, currentWhole * 4);
+    const activeTempo = this.getTempoAtWholeNote(currentWhole, baseTempo, score.meta?.tempoMap);
+    const currentMeasure = Math.floor(currentWhole) + 1;
+    const beatInMeasure = (currentWhole - Math.floor(currentWhole)) * this.lastBeatsPerBar + 1;
+
+    this.emitPlayheadTick(currentBeat, clampedSec, currentMeasure, beatInMeasure, false, activeTempo);
+    this.onProgress?.({
+      isPlaying: false,
+      currentQuarterBeat: currentBeat,
+      totalQuarterBeats,
+      currentTimeSec: clampedSec,
+      totalDurationSec: totalSeconds,
+      currentTempoBpm: activeTempo,
+    });
+  }
+
   public async seekToMeasure(
     score: CompiledScore,
     measureNumber: number,
-    endMeasure?: number | null
+    _endMeasure?: number | null
   ): Promise<void> {
     const startWholeOffset = Math.max(0, measureNumber - 1);
-    const maxWholeOffset =
-      endMeasure && endMeasure >= measureNumber ? endMeasure : Infinity;
-
-    const shiftedEvents: AtomicEvent[] = [];
-    for (const ev of score.events) {
-      const st = ev.startTime ? ev.startTime.numerator / ev.startTime.denominator : 0;
-      if (st + 1e-6 >= startWholeOffset && st < maxWholeOffset - 1e-6) {
-        const shiftedWhole = Math.max(0, st - startWholeOffset);
-        shiftedEvents.push({
-          ...ev,
-          startTime: {
-            numerator: Math.round(shiftedWhole * 1920),
-            denominator: 1920,
-          },
-        });
-      }
-    }
-
-    const subScore: CompiledScore = {
-      ...score,
-      events: shiftedEvents,
-    };
-    await this.playScore(subScore);
+    const baseTempo = Number(score.meta?.tempo) || 120;
+    const targetSec = this.wholeNoteToSeconds(
+      startWholeOffset,
+      baseTempo,
+      score.meta?.tempoMap,
+      score.meta?.rubato
+    );
+    await this.seekToSeconds(score, targetSec, true);
   }
 
   public wholeNoteToSeconds(
@@ -5713,7 +5794,7 @@ export class StudioAudioEngine {
     };
   }
 
-  public async playScore(score: CompiledScore): Promise<void> {
+  public async playScore(score: CompiledScore, startOffsetSec?: number): Promise<void> {
     this.stop(false);
     const sessionId = ++this.playbackSessionId;
 
@@ -5727,21 +5808,33 @@ export class StudioAudioEngine {
     this.totalQuarterBeats = totalQuarterBeats;
     this.scoreDurationSec = totalSeconds;
     this.tempoBpm = Number(score.meta?.tempo) || 120;
+    this.lastTempoMap = score.meta?.tempoMap;
+    this.lastRubato = score.meta?.rubato;
+
+    const requestedOffset = startOffsetSec !== undefined ? startOffsetSec : this.pausedAtSec;
+    const effectiveOffsetSec = Math.max(
+      0,
+      Math.min(this.scoreDurationSec, Number.isFinite(requestedOffset) ? requestedOffset : 0)
+    );
+    this.pausedAtSec = 0;
+
+    const [beatsStr] = (score.meta?.time || '4/4').split('/');
+    const beatsPerBar = Math.max(1, parseInt(beatsStr, 10) || 4);
+    this.lastBeatsPerBar = beatsPerBar;
+    const useCountIn = this.countInBars > 0 && effectiveOffsetSec <= 0.001;
 
     const currentSig = this.computeScoreSignature(score);
     const hasPrebakedTimeline =
       this.prebakedScoreSignature === currentSig &&
       this.scheduledTimeline.length > 0 &&
-      this.countInBars === 0;
+      !useCountIn;
 
     if (!hasPrebakedTimeline) {
       this.scheduledTimeline = this.buildScheduledTimeline(score);
-      this.prebakedScoreSignature = this.countInBars === 0 ? currentSig : null;
+      this.prebakedScoreSignature = !useCountIn ? currentSig : null;
     }
 
-    const [beatsStr] = (score.meta?.time || '4/4').split('/');
-    const beatsPerBar = Math.max(1, parseInt(beatsStr, 10) || 4);
-    const countInSec = this.countInBars > 0 ? this.countInBars * beatsPerBar * (60 / this.tempoBpm) : 0;
+    const countInSec = useCountIn ? this.countInBars * beatsPerBar * (60 / this.tempoBpm) : 0;
     if (countInSec > 0) {
       for (const item of this.scheduledTimeline) {
         item.startSec += countInSec;
@@ -5749,17 +5842,37 @@ export class StudioAudioEngine {
       this.scoreDurationSec += countInSec;
     }
     const metronomeTicks =
-      this.isMetronomeEnabled || this.countInBars > 0
+      this.isMetronomeEnabled || useCountIn
         ? MetronomeAndCaptureEngine.buildMetronomeSchedule(
             this.totalQuarterBeats,
             this.tempoBpm,
             score.meta?.time || '4/4',
-            this.countInBars
+            useCountIn ? this.countInBars : 0
           )
         : [];
     let nextMetronomeIdx = 0;
     this.nextScheduleIndex = 0;
-    this.nextBakeScanIndex = 0;
+    if (effectiveOffsetSec > 0.001) {
+      const thresholdSec = effectiveOffsetSec - 0.002;
+      let lo = 0;
+      let hi = this.scheduledTimeline.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (this.scheduledTimeline[mid].startSec < thresholdSec) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+      this.nextScheduleIndex = lo;
+      while (
+        nextMetronomeIdx < metronomeTicks.length &&
+        metronomeTicks[nextMetronomeIdx].timeSec < thresholdSec
+      ) {
+        nextMetronomeIdx++;
+      }
+    }
+    this.nextBakeScanIndex = this.nextScheduleIndex;
     this.isPlaying = true;
 
     if (score.meta?.seating) {
@@ -5803,6 +5916,8 @@ export class StudioAudioEngine {
           if (spessaLiveOk && this.spessaAdapter.isLiveBankReady()) {
             spessaLiveActive = true;
             this.spessaAdapter.resetTrackChannelAssignments();
+            const firstItemByTrack = new Map<string, ScheduledNoteEvent>();
+            const latestBeforeOffsetByTrack = new Map<string, ScheduledNoteEvent>();
             for (let i = 0; i < this.scheduledTimeline.length; i++) {
               const it = this.scheduledTimeline[i];
               const isSpessaOrch =
@@ -5810,22 +5925,46 @@ export class StudioAudioEngine {
                 (it.enginePath === 'drum' && it.sfInstrument === 'timpani');
               if (!isSpessaOrch) continue;
               const tId = it.event.trackId || 'orch';
+              if (effectiveOffsetSec > 0.001 && it.startSec < effectiveOffsetSec) {
+                latestBeforeOffsetByTrack.set(tId, it);
+              }
               if (this.spessaLiveTrackChannels.has(tId)) continue;
+              firstItemByTrack.set(tId, it);
               const prog = SpessaSynthAdapter.resolveGmProgramForInstrument(
                 it.sfInstrument || it.patch || 'violin'
               );
               const ch = this.spessaAdapter.allocateChannelForTrack(tId, prog.isPercussion);
               this.spessaLiveTrackChannels.set(tId, ch);
               this.spessaAdapter.setChannelProgram(ch, prog.program, prog.bank, prog.isPercussion);
-              const initPan = Math.max(0, Math.min(127, Math.round(((it.pan ?? 0) + 1) * 63.5)));
+            }
+            for (const [tId, ch] of this.spessaLiveTrackChannels.entries()) {
+              const priorItem = latestBeforeOffsetByTrack.get(tId);
+              const stateItem = priorItem ?? firstItemByTrack.get(tId);
+              if (!stateItem) continue;
+              const initPan = Math.max(
+                0,
+                Math.min(127, Math.round(((stateItem.pan ?? 0) + 1) * 63.5))
+              );
               const initVol = Math.max(
                 1,
-                Math.min(127, Math.round(Math.min(1.0, Math.max(0.05, it.amp ?? 0.85)) * 118))
+                Math.min(127, Math.round(Math.min(1.0, Math.max(0.05, stateItem.amp ?? 0.85)) * 118))
               );
+              let initExpr = 127;
+              if (priorItem) {
+                const rawExpr = Number.isFinite(priorItem.endExprE)
+                  ? priorItem.endExprE!
+                  : Number.isFinite(priorItem.startExprE)
+                    ? priorItem.startExprE!
+                    : 1.0;
+                initExpr = Math.max(0, Math.min(127, Math.round(rawExpr * 127)));
+                if (!priorItem.event.physics?.niente && initExpr <= 0) {
+                  initExpr = 127;
+                }
+              }
               this.spessaAdapter.controlChange(ch, 10, initPan);
               this.spessaAdapter.controlChange(ch, 7, initVol);
               this.spessaAdapter.controlChange(ch, 1, 0);
-              this.spessaAdapter.controlChange(ch, 11, 127);
+              this.spessaAdapter.controlChange(ch, 11, initExpr);
             }
           }
         }
@@ -5985,13 +6124,13 @@ export class StudioAudioEngine {
       typeof ctx.createBufferSource === 'function'
     ) {
       const baseStart = ctx.currentTime + 0.04;
-      this.startContextTime = baseStart;
+      this.startContextTime = baseStart - effectiveOffsetSec;
 
       const src = ctx.createBufferSource();
       src.buffer = this.cachedMasterMixBuffer;
       const outNode = this.masterGain ?? ctx.destination;
       src.connect(outNode);
-      src.start(baseStart + countInSec);
+      src.start(baseStart + countInSec, effectiveOffsetSec);
 
       const handle: ActiveVoiceCleanup = {
         stopAndDisconnect: () => {
@@ -6011,7 +6150,7 @@ export class StudioAudioEngine {
       this.activeVoices.add(handle);
       this.activeVoiceMeta.set(handle, {
         startTime: baseStart + countInSec,
-        endTime: baseStart + countInSec + this.scoreDurationSec,
+        endTime: baseStart + countInSec + Math.max(0, this.scoreDurationSec - effectiveOffsetSec),
       });
 
       const monitorMasterStream = () => {
@@ -6040,7 +6179,7 @@ export class StudioAudioEngine {
 
         if (elapsed >= this.scoreDurationSec) {
           if (this.isLooping) {
-            this.playScore(score);
+            this.playScore(score, 0);
             return;
           }
           this.stop(true);
@@ -6061,8 +6200,8 @@ export class StudioAudioEngine {
           ctx,
           this.scheduledTimeline,
           this.tempoBpm,
-          0,
-          8.0
+          effectiveOffsetSec,
+          effectiveOffsetSec + 8.0
         );
         if (startupBakes.length > 0) {
           await Promise.race([
@@ -6075,8 +6214,8 @@ export class StudioAudioEngine {
           ctx,
           this.scheduledTimeline,
           this.tempoBpm,
-          0,
-          2.5,
+          effectiveOffsetSec,
+          effectiveOffsetSec + 2.5,
           12,
           55
         );
@@ -6087,7 +6226,7 @@ export class StudioAudioEngine {
 
     const epochNow = ctx.currentTime;
     const baseStart = epochNow + 0.05;
-    this.startContextTime = baseStart;
+    this.startContextTime = baseStart - effectiveOffsetSec;
     this.workletEpochContextTime = epochNow;
     if (this.timelineHasOrchestralTracks && this.orchestralWorkletReady && this.orchestralWorkletNode) {
       try {
@@ -6344,6 +6483,7 @@ export class StudioAudioEngine {
     }
 
     if (notify) {
+      this.pausedAtSec = 0;
       this.emitPlayheadTick(0, 0, 1, 1, false, this.tempoBpm);
       this.onProgress?.({
         isPlaying: false,

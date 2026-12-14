@@ -144,7 +144,7 @@ type TransportPropType = Parameters<typeof Transport>[0];
 
 type PlayheadBoundTransportProps = Omit<
   TransportPropType,
-  'currentBeat' | 'displayRefreshRateHz' | 'audioTierStatus'
+  'currentBeat' | 'currentTimeSec' | 'displayRefreshRateHz' | 'audioTierStatus'
 > & {
   playheadBus: PlayheadBus;
   idleRefreshRateHz: number;
@@ -157,10 +157,11 @@ const PlayheadBoundTransport = React.memo(function PlayheadBoundTransport({
   studioAudio,
   ...rest
 }: PlayheadBoundTransportProps) {
-  const [clock, setClock] = useState<{ beat: number; hz: number }>(() => {
+  const [clock, setClock] = useState<{ beat: number; timeSec: number; hz: number }>(() => {
     const snap = playheadBus.getSnapshot();
     return {
       beat: Math.floor(snap.quarterBeat),
+      timeSec: Math.round((snap.seconds || 0) * 10) / 10,
       hz: snap.isPlaying && snap.refreshRateHz > 0 ? snap.refreshRateHz : idleRefreshRateHz,
     };
   });
@@ -178,17 +179,20 @@ const PlayheadBoundTransport = React.memo(function PlayheadBoundTransport({
   useEffect(() => {
     const sync = (snap: Readonly<PlayheadSnapshot>) => {
       const nextBeat = Math.floor(snap.quarterBeat);
+      const nextTimeSec = Math.round((snap.seconds || 0) * 10) / 10;
       const nextHz =
         snap.isPlaying && snap.refreshRateHz > 0 ? snap.refreshRateHz : idleRefreshRateHz;
       setClock((prev) =>
-        prev.beat === nextBeat && prev.hz === nextHz ? prev : { beat: nextBeat, hz: nextHz }
+        prev.beat === nextBeat && prev.timeSec === nextTimeSec && prev.hz === nextHz
+          ? prev
+          : { beat: nextBeat, timeSec: nextTimeSec, hz: nextHz }
       );
     };
 
-    const unsubBeat = playheadBus.subscribeBeat(sync, true);
+    const unsubFrame = playheadBus.subscribeFrame(sync, true);
     const unsubMeta = playheadBus.subscribeTransportMeta(sync, false);
     return () => {
-      unsubBeat();
+      unsubFrame();
       unsubMeta();
     };
   }, [playheadBus, idleRefreshRateHz]);
@@ -197,6 +201,7 @@ const PlayheadBoundTransport = React.memo(function PlayheadBoundTransport({
     <Transport
       {...rest}
       currentBeat={clock.beat}
+      currentTimeSec={clock.timeSec}
       displayRefreshRateHz={clock.hz}
       audioTierStatus={audioTierStatus}
     />
@@ -798,10 +803,9 @@ export default function SplitWorkspace() {
         console.warn('Playback warning:', err);
       }
     } else {
-      studioAudio.stop();
-      playheadBus.reset(compiledScoreRef.current?.meta?.tempo);
+      studioAudio.pause();
     }
-  }, [studioAudio, audioManager, playbackOrchestrator, flushPendingCompile, playheadBus]);
+  }, [studioAudio, audioManager, playbackOrchestrator, flushPendingCompile]);
 
   const togglePlayRef = useRef(handleTogglePlay);
   togglePlayRef.current = handleTogglePlay;
@@ -844,9 +848,60 @@ export default function SplitWorkspace() {
 
   const handleStop = useCallback(() => {
     studioAudio.stop();
+    studioAudio.resetPlaybackPosition();
     playheadBus.reset(compiledScoreRef.current?.meta?.tempo);
     setIsPlaying(false);
   }, [studioAudio, playheadBus]);
+
+  const totalDurationSec = useMemo(() => {
+    if (!compiledScoreState) return 0;
+    return studioAudio.calculateScoreDuration(compiledScoreState).totalSeconds;
+  }, [compiledScoreState, studioAudio]);
+
+  const wasPlayingBeforeScrubRef = useRef<boolean>(false);
+
+  const handleScrubStart = useCallback(() => {
+    wasPlayingBeforeScrubRef.current = isPlayingRef.current;
+    if (isPlayingRef.current) {
+      studioAudio.pause();
+      setIsPlaying(false);
+    }
+  }, [studioAudio]);
+
+  const handleScrubMove = useCallback(
+    (targetSec: number) => {
+      const score = compiledScoreRef.current;
+      if (!score) return;
+      const baseTempo = Number(score.meta?.tempo) || 120;
+      const clampedSec = Math.max(0, Number.isFinite(targetSec) ? targetSec : 0);
+      const whole = studioAudio.secondsToWholeNote(
+        clampedSec,
+        baseTempo,
+        score.meta?.tempoMap,
+        score.meta?.rubato
+      );
+      playheadBus.seek(whole * 4, clampedSec);
+    },
+    [studioAudio, playheadBus]
+  );
+
+  const handleScrubCommit = useCallback(
+    async (targetSec: number) => {
+      const score = flushPendingCompile();
+      const shouldResume = wasPlayingBeforeScrubRef.current;
+      wasPlayingBeforeScrubRef.current = false;
+      if (shouldResume) {
+        studioAudio.unlockAudioContext();
+        setIsPlaying(true);
+      }
+      try {
+        await studioAudio.seekToSeconds(score, targetSec, shouldResume);
+      } catch {
+        // Ignore WebAudio absence in headless JSDOM tests
+      }
+    },
+    [studioAudio, flushPendingCompile]
+  );
 
   const handleToggleLoop = useCallback(() => {
     const next = !isLoopingRef.current;
@@ -1259,7 +1314,18 @@ export default function SplitWorkspace() {
 
   const handleSeekToMeasure = useCallback(
     async (measureNumber: number) => {
-      playheadBus.seek(Math.max(0, (measureNumber - 1) * 4));
+      const score = compiledScoreRef.current;
+      const startWhole = Math.max(0, measureNumber - 1);
+      const baseTempo = Number(score?.meta?.tempo) || 120;
+      const targetSec = score
+        ? studioAudio.wholeNoteToSeconds(
+            startWhole,
+            baseTempo,
+            score.meta?.tempoMap,
+            score.meta?.rubato
+          )
+        : startWhole * (240 / baseTempo);
+      playheadBus.seek(startWhole * 4, targetSec);
       if (isPlayingRef.current) {
         studioAudio.unlockAudioContext();
         try {
@@ -1268,6 +1334,8 @@ export default function SplitWorkspace() {
         } catch {
           // Ignore WebAudio absence in headless JSDOM tests
         }
+      } else if (score) {
+        await studioAudio.seekToSeconds(score, targetSec, false);
       }
     },
     [playheadBus, studioAudio, flushPendingCompile]
@@ -1900,6 +1968,10 @@ export default function SplitWorkspace() {
               isPlaying={isPlaying}
               onTogglePlay={handleTogglePlay}
               onStop={handleStop}
+              totalDurationSec={totalDurationSec}
+              onScrubStart={handleScrubStart}
+              onScrubMove={handleScrubMove}
+              onScrubCommit={handleScrubCommit}
               isLooping={isLooping}
               onToggleLoop={handleToggleLoop}
               tempo={scoreMeta.tempo}

@@ -1,4 +1,4 @@
-# TENUTO STUDIO 5 (`v5.8.0`)
+# TENUTO STUDIO 5 (`v5.8.2`)
 
 Declarative code-to-music DAW, Three-Tier Hybrid Orchestral & Multi-Engine Synthesizer Workstation, and 60+ FPS scrolling score player built around the **Tenuto 5.0 / 6.0** DSL (`.ten`).
 
@@ -28,7 +28,7 @@ git clone https://github.com/alec-borman/Tenuto-Studio-5.git
 cd Tenuto-Studio-5
 npm install
 npm run electron:build:mac
-open release/"Tenuto Studio 5-5.8.0-arm64.pkg"
+open release/"Tenuto Studio 5-5.8.2-arm64.pkg"
 ```
 
 ### Windows Desktop App (`.exe`)
@@ -61,8 +61,9 @@ npm run build         # Build production bundle (see repomix.config.json for rep
 - `src/mutator/` — `TopologicalMutator`, `MidiTransformAndGeneratorEngine`
 - `published/` — Versioned user compositions and revision diffs
 
-## Release Highlights (`v5.8.0`)
+## Release Highlights (`v5.8.2`)
 
+- **Offset-Based Playback Scrubbing & Pause/Resume:** Replaced destructive sub-score slicing with zero-rebuild offset seeking (`playScore(score, startOffsetSec)`, `seekToSeconds`, `pause`) on the cached timeline, restoring SpessaSynth channel expression/pan/volume state at arbitrary offsets and adding a 60 FPS pointer-draggable Transport scrub bar with `M:SS / M:SS` clock readout.
 - **Empty-Argument `.roll()` Modifier Support:** Fixed `ASTSerializer.parseModifiersToPhysics` so `.roll()` with empty parentheses resolves identically to bare `.roll` (`isRoll: true`, `rollMode: 'unmeasured'`, `tremolo: true`), enabling full `TimpaniRollEngine` expansion in both live playback and offline WAV export.
 - **SpessaSynth Same-Pitch Re-Articulation & `.trem` Release Parity:** Fixed live WebAudio playback voice stacking and stuck sustained chords on overlapping same-pitch `.trem`/legato slices by releasing active voices immediately before same-pitch `noteOn` re-triggers in `dispatchSpessaLiveNote` and clamping overlapping same-pitch `noteOff` boundaries in `renderScoreInChunks`.
 - 48-track SoundFont channel allocation (`addNewChannel()` beyond 16, skipping GM drum channel 9 for melodic tracks), isolated `.niente` CC11 fades, safe GM CC1 vibrato modulation, and concert hall return bus routing through Tier 1 SF3/SF2 SoundFonts.
